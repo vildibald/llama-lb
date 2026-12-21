@@ -17,3 +17,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C compiler. `ma
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.
 
 `make lint` and `make test` must pass before every commit. CI runs both and builds the Docker image.
+
+## Web UI
+
+The UI in `ui/` is plain HTML, CSS and JavaScript modules, without a build step. A debug build reads the files from disk, so a reload of the page shows a change; a release build embeds them. `ui/vendor` has uPlot 1.6.32, unchanged from npm.

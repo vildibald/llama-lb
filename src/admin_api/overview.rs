@@ -57,6 +57,7 @@ fn overview(app: &App) -> Value {
         "ts": now,
         "backends": backends,
         "openrouter": openrouter,
+        "traffic": app.metrics.traffic(now),
         "holders": slots::holders(&snapshot),
     })
 }

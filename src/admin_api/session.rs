@@ -78,21 +78,15 @@ fn signed_in(app: &App, admin: &Admin) -> Result<Response, AdminError> {
     let hours = app.live.snapshot().config().security.jwt_ttl_hours;
     let ttl = i64::from(hours) * 3600;
     let token = app.sessions.issue(admin, ttl)?;
-    let cookie = cookie(app, &token, ttl);
+    let cookie = cookie(&token, ttl);
     let body = json!({"username": admin.username, "token": token});
     Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
 
-fn cookie(app: &App, token: &str, max_age: i64) -> String {
-    let snapshot = app.live.snapshot();
-    let base = snapshot
-        .config()
-        .server
-        .public_base_path
-        .trim_end_matches('/');
-    format!(
-        "{COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Path={base}/admin; Max-Age={max_age}"
-    )
+/// Without a path, the cookie belongs to the directory of the URL as the browser sees it, which is
+/// right even when a proxy adds a path. All requests that set it are in the same directory.
+fn cookie(token: &str, max_age: i64) -> String {
+    format!("{COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Max-Age={max_age}")
 }
 
 impl Session {
@@ -162,7 +156,7 @@ pub async fn logout(
     Extension(session): Extension<Session>,
 ) -> Response {
     app.sessions.revoke(&session.claims);
-    let cookie = cookie(&app, "", 0);
+    let cookie = cookie("", 0);
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
 }
 
@@ -245,13 +239,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        for attribute in [
-            "HttpOnly",
-            "Secure",
-            "SameSite=Strict",
-            "Path=/admin",
-            "Max-Age=43200",
-        ] {
+        for attribute in ["HttpOnly", "Secure", "SameSite=Strict", "Max-Age=43200"] {
             assert!(cookie.contains(attribute), "{cookie}");
         }
         let cookie = cookie.split(';').next().unwrap();
@@ -338,7 +326,7 @@ mod tests {
         let server = server().await;
         let (other, token) = (sign_in(&server).await, sign_in(&server).await);
         let change = |current: &str, new: &str| {
-            let request = server.http.post(server.url("/admin/api/me/password"));
+            let request = server.http.post(server.url("/admin/api/password"));
             request
                 .bearer_auth(&token)
                 .json(&json!({"current": current, "new": new}))

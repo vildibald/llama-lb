@@ -1,5 +1,9 @@
 # Administration
 
+## Web UI
+
+The admin UI is at `/admin/`. Create a user first with `llama-lb admin add NAME`. It is part of the binary and loads nothing from other servers. It works below a sub-path too.
+
 ## Command line
 
 Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Docker, run them in the container: `docker exec -it llama-lb llama-lb admin add viliam`.

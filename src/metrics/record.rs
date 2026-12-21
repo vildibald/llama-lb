@@ -1,7 +1,7 @@
 //! Collects what is known about a request and hands it over when the request ends.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -14,12 +14,14 @@ use tokio::{
 use super::{Meter, Sample};
 use crate::{
     config::Api,
-    db::{Stats, now_ms},
+    db::{MINUTE_MS, Stats, now_ms},
     router::RouteKind,
 };
 
 /// Requests kept per target for the live numbers.
 const RECENT: usize = 500;
+const TRAFFIC_MS: i64 = 5 * MINUTE_MS;
+const TRAFFIC_SLICE_MS: i64 = 5000;
 /// Requests waiting to be saved.
 const LOG_QUEUE: usize = 10_000;
 /// Model names come from clients and can have any length.
@@ -62,10 +64,49 @@ pub struct Speeds {
     pub ttft_ms: Stats,
 }
 
+/// What became of the requests in a short time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Traffic {
+    pub requests: u32,
+    /// Served by a backend of the requested model.
+    pub primary: u32,
+    pub model_fallback: u32,
+    pub openrouter: u32,
+    /// Refused because every slot was in use.
+    pub busy: u32,
+    /// Server errors.
+    pub failed: u32,
+}
+
+impl Traffic {
+    const fn count(&mut self, record: &Record) {
+        self.requests += 1;
+        match record.route {
+            _ if record.status == 429 => self.busy += 1,
+            _ if record.status >= 500 => self.failed += 1,
+            Some(RouteKind::Primary) => self.primary += 1,
+            Some(RouteKind::ModelFallback) => self.model_fallback += 1,
+            Some(RouteKind::OpenRouter) => self.openrouter += 1,
+            None => {}
+        }
+    }
+
+    const fn add(&mut self, other: &Self) {
+        self.requests += other.requests;
+        self.primary += other.primary;
+        self.model_fallback += other.model_fallback;
+        self.openrouter += other.openrouter;
+        self.busy += other.busy;
+        self.failed += other.failed;
+    }
+}
+
 /// Receives the records of all requests.
 #[derive(Debug)]
 pub struct Metrics {
     recent: Mutex<HashMap<String, VecDeque<Record>>>,
+    /// By the start of their time slice.
+    traffic: Mutex<BTreeMap<i64, Traffic>>,
     log: mpsc::Sender<Record>,
 }
 
@@ -75,12 +116,25 @@ impl Metrics {
         let (log, records) = mpsc::channel(LOG_QUEUE);
         let metrics = Self {
             recent: Mutex::default(),
+            traffic: Mutex::default(),
             log,
         };
         (Arc::new(metrics), records)
     }
 
+    /// Requests that finished in the last five minutes.
+    pub fn traffic(&self, now: i64) -> Traffic {
+        let mut sum = Traffic::default();
+        let slices = self.traffic.lock().unwrap_or_else(PoisonError::into_inner);
+        for slice in slices.range(now - TRAFFIC_MS..).map(|(_, slice)| slice) {
+            sum.add(slice);
+        }
+        drop(slices);
+        sum
+    }
+
     fn add(&self, record: Record) {
+        self.count(&record);
         // Losing a line of the log is better than making a request wait for the disk.
         if let Err(TrySendError::Full(_)) = self.log.try_send(record.clone()) {
             tracing::warn!("the request log cannot keep up, a request was not logged");
@@ -95,6 +149,22 @@ impl Metrics {
         }
         ring.push_back(record);
         drop(recent);
+    }
+
+    fn count(&self, record: &Record) {
+        let end = record.finished_at();
+        let mut slices = self.traffic.lock().unwrap_or_else(PoisonError::into_inner);
+        slices
+            .entry(end - end.rem_euclid(TRAFFIC_SLICE_MS))
+            .or_default()
+            .count(record);
+        while slices
+            .first_key_value()
+            .is_some_and(|(start, _)| *start < end - TRAFFIC_MS)
+        {
+            slices.pop_first();
+        }
+        drop(slices);
     }
 
     /// Speeds of the requests that finished on a target since a time, up to the last 500.
@@ -242,6 +312,45 @@ mod tests {
             logged += 1;
         }
         assert_eq!(logged, LOG_QUEUE);
+    }
+
+    #[test]
+    fn counts_the_traffic_of_the_last_minutes() {
+        let (metrics, _log) = Metrics::new();
+        let template = recording(&Metrics::new().0).record.clone();
+        let at = |ts, status, route| Record {
+            ts,
+            route,
+            status,
+            ..template.clone()
+        };
+        let now = 100 * MINUTE_MS;
+        for (ts, status, route) in [
+            (now - 6 * MINUTE_MS, 200, Some(RouteKind::Primary)),
+            (now - 4 * MINUTE_MS, 200, Some(RouteKind::Primary)),
+            (now - 3 * MINUTE_MS, 200, Some(RouteKind::ModelFallback)),
+            (now - 2 * MINUTE_MS, 200, Some(RouteKind::OpenRouter)),
+            (now - 1000, 429, None),
+            (now - 1000, 502, Some(RouteKind::Primary)),
+            (now - 1000, 404, None),
+        ] {
+            metrics.count(&at(ts, status, route));
+        }
+        let traffic = Traffic {
+            requests: 6,
+            primary: 1,
+            model_fallback: 1,
+            openrouter: 1,
+            busy: 1,
+            failed: 1,
+        };
+        assert_eq!(metrics.traffic(now), traffic);
+        assert_eq!(metrics.traffic(now + 10 * MINUTE_MS), Traffic::default());
+        assert_eq!(
+            metrics.traffic.lock().unwrap().len(),
+            4,
+            "old ones are dropped"
+        );
     }
 
     #[test]

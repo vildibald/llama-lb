@@ -4,3 +4,4 @@
 !build.rs
 !migrations
 !src
+!ui

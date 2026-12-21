@@ -1,0 +1,84 @@
+import { api, SIGNED_OUT } from "./api.js";
+import { h, message } from "./dom.js";
+import { account } from "./pages/account.js";
+import { dashboard } from "./pages/dashboard.js";
+import { login } from "./pages/login.js";
+
+/** Pages by the first part of the URL's hash. The rest of it are their parameters. */
+const PAGES = {
+  dashboard: { title: "Dashboard", render: dashboard },
+  account: { title: "Account", render: account },
+};
+
+const root = document.getElementById("app");
+let user = null;
+let leave = new AbortController();
+
+/** The page and its parameters, from a hash such as `#logs?status=error`. */
+function location_() {
+  const [name, params] = location.hash.slice(1).split("?");
+  return { name: PAGES[name] ? name : "dashboard", params: new URLSearchParams(params) };
+}
+
+/** Everything a page started ends through its signal when another page opens. */
+function nextPage() {
+  leave.abort();
+  leave = new AbortController();
+  return leave.signal;
+}
+
+function show() {
+  if (!user) return;
+  const { name, params } = location_();
+  const page = PAGES[name];
+  const signal = nextPage();
+  document.title = `${page.title} · llama-lb`;
+  const main = h("main", { id: "main", tabindex: "-1" }, h("h1", {}, page.title));
+  const links = Object.entries(PAGES).map(([id, { title }]) =>
+    h("a", { href: `#${id}`, "aria-current": id === name ? "page" : null }, title));
+  root.replaceChildren(
+    h("header", {},
+      h("a", { class: "brand", href: "#dashboard" }, "llama-lb"),
+      h("nav", { "aria-label": "Pages" }, links),
+      h("span", { class: "user" }, user.username)),
+    main,
+  );
+  const context = {
+    params,
+    signal,
+    user,
+    /** Keeps filters in the URL without opening the page again. */
+    remember(values) {
+      const set = Object.entries(values).filter(([, value]) => value);
+      const search = new URLSearchParams(set).toString();
+      history.replaceState(null, "", `#${name}${search ? `?${search}` : ""}`);
+    },
+  };
+  Promise.resolve(page.render(main, context)).catch((error) => {
+    if (!signal.aborted) main.append(message("error", error.message));
+  });
+}
+
+function showLogin(note) {
+  user = null;
+  nextPage();
+  document.title = "Log in · llama-lb";
+  root.replaceChildren(login(start, note));
+}
+
+async function start() {
+  try {
+    user = await api("me");
+    show();
+  } catch (error) {
+    if (error.status !== 401) showLogin(error.message);
+    else if (!root.childElementCount) showLogin();
+    throw error;
+  }
+}
+
+window.addEventListener("hashchange", show);
+window.addEventListener(SIGNED_OUT, () => {
+  if (user) showLogin("Your session has ended.");
+});
+start().catch(() => {});
