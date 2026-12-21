@@ -6,5 +6,6 @@
 # Local runtime state
 /data
 /config.yaml
+.env
 *.sqlite*
 /target-*
