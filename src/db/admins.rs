@@ -25,6 +25,32 @@ impl Db {
             .context("reading admin users")
     }
 
+    pub async fn admin_by_name(&self, username: &str) -> Result<Option<Admin>> {
+        sqlx::query_as("SELECT * FROM admin_users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await
+            .context("reading an admin user")
+    }
+
+    pub async fn admin_by_id(&self, id: i64) -> Result<Option<Admin>> {
+        sqlx::query_as("SELECT * FROM admin_users WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("reading an admin user")
+    }
+
+    pub async fn note_login(&self, id: i64) -> Result<()> {
+        sqlx::query("UPDATE admin_users SET last_login_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .context("saving the login")?;
+        Ok(())
+    }
+
     pub async fn add_admin(&self, username: &str, password_hash: &str) -> Result<()> {
         ensure!(
             !username.is_empty() && !username.contains(char::is_whitespace),

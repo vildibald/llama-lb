@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use axum::http::{HeaderMap, header};
 
 use crate::{
-    auth::api_key,
+    auth::{api_key, limit::Limiter, session::Sessions},
     config::ApiKey,
     db::Db,
     error::ApiError,
@@ -27,6 +27,9 @@ pub struct App {
     pub db: Db,
     pub http: reqwest::Client,
     pub metrics: Arc<Metrics>,
+    pub sessions: Sessions,
+    /// Failed logins to the admin UI.
+    pub logins: Limiter,
     /// When `last_used_at` was last written, per API key.
     last_used: Mutex<HashMap<String, Instant>>,
 }
@@ -47,6 +50,8 @@ impl App {
             .build()
             .context("creating the HTTP client")?;
         Ok(Self {
+            sessions: Sessions::new(&live.keys.jwt)?,
+            logins: Limiter::default(),
             live,
             db,
             http,

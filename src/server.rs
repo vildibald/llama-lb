@@ -9,13 +9,27 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::{proxy, state::App};
+use crate::{admin_api, proxy, state::App};
 
+/// All routes. With a base path they exist both below it and at the root, so it does not matter
+/// whether the reverse proxy removes the path.
 pub fn app(app: Arc<App>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .merge(proxy::routes())
-        .with_state(app)
+        .merge(admin_api::routes(&app));
+    let snapshot = app.live.snapshot();
+    let base = snapshot
+        .config()
+        .server
+        .public_base_path
+        .trim_end_matches('/');
+    let routes = if base.is_empty() {
+        routes
+    } else {
+        routes.clone().nest(base, routes)
+    };
+    routes.with_state(app)
 }
 
 /// Serves until SIGTERM or Ctrl-C, then lets running requests finish.
@@ -28,14 +42,32 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
         .await
         .with_context(|| format!("listening on {addr}"))?;
     tracing::info!(%addr, "listening");
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-            tracing::info!("shutting down");
-        })
-        .await
-        .context("serving")
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        tracing::info!("shutting down");
+    })
+    .await
+    .context("serving")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::TestServer;
+
+    #[tokio::test]
+    async fn answers_with_and_without_the_base_path() {
+        let server = TestServer::start(|c| c.server.public_base_path = "/llm/".into()).await;
+        for path in ["/healthz", "/llm/healthz"] {
+            assert_eq!(server.get(path).await.status(), 200, "{path}");
+        }
+        assert_eq!(server.get("/llm/v1/models").await.status(), 200);
+        assert_eq!(server.get("/other/healthz").await.status(), 404);
+    }
 }

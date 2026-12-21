@@ -48,7 +48,8 @@ impl TestServer {
         let app = Arc::new(App::new(live, db, metrics).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let service = server::app(Arc::clone(&app));
+        let service =
+            server::app(Arc::clone(&app)).into_make_service_with_connect_info::<SocketAddr>();
         let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
         Self {
             app,
