@@ -51,8 +51,9 @@ impl Step {
 /// The effort a client asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Effort {
-    field: Field,
-    /// Index in `LEVELS`.
+    /// Every field with a level. Some clients set two, and they have to agree.
+    fields: Vec<Field>,
+    /// Index in `LEVELS`, of the first field.
     level: usize,
     /// The parts of the body that a step can change, as the client sent them.
     original: Vec<(&'static str, Option<Value>)>,
@@ -61,20 +62,22 @@ pub struct Effort {
 impl Effort {
     /// `None` without an effort, or with one that is no known level.
     pub fn of(body: &Map<String, Value>) -> Option<Self> {
-        FIELDS.into_iter().find_map(|field| {
-            let (parent, name) = field;
-            let object = match parent {
-                Some(parent) => body.get(parent)?.as_object()?,
-                None => body,
-            };
-            let requested = object.get(name)?.as_str()?;
-            let level = LEVELS.iter().position(|&level| level == requested)?;
-            let changed = [parent.unwrap_or(name), THINKING];
-            Some(Self {
-                field,
-                level,
-                original: changed.map(|key| (key, body.get(key).cloned())).into(),
-            })
+        let found: Vec<_> = FIELDS
+            .into_iter()
+            .filter_map(|field| Some((field, level(body, field)?)))
+            .collect();
+        let &(_, level) = found.first()?;
+        let fields: Vec<_> = found.into_iter().map(|(field, _)| field).collect();
+        let original = fields
+            .iter()
+            .map(|&(parent, name)| parent.unwrap_or(name))
+            .chain([THINKING])
+            .map(|key| (key, body.get(key).cloned()))
+            .collect();
+        Some(Self {
+            fields,
+            level,
+            original,
         })
     }
 
@@ -84,7 +87,7 @@ impl Effort {
 
     /// What to try: the requested level, the higher ones, nearest first, and then the lower ones.
     fn steps(&self) -> impl Iterator<Item = Step> {
-        let is_anthropic = self.field == ANTHROPIC;
+        let is_anthropic = self.fields.contains(&ANTHROPIC);
         let off = (is_anthropic && self.level == 0).then_some(Step::ThinkingOff);
         let higher = LEVELS.into_iter().skip(self.level + 1);
         let lower = LEVELS.into_iter().take(self.level).rev();
@@ -100,21 +103,23 @@ impl Effort {
 
     pub fn apply(&self, body: &mut Map<String, Value>, step: Step) {
         self.restore(body);
-        let (parent, name) = self.field;
-        let object = match parent {
-            Some(parent) => body.get_mut(parent).and_then(Value::as_object_mut),
-            None => Some(&mut *body),
-        };
-        let Some(object) = object else { return };
-        match step {
-            Step::Level(level) => {
-                object.insert(name.to_owned(), level.into());
-            }
-            Step::ThinkingOff => {
+        if step == self.requested() {
+            return;
+        }
+        for &(parent, name) in &self.fields {
+            let object = match parent {
+                Some(parent) => body.get_mut(parent).and_then(Value::as_object_mut),
+                None => Some(&mut *body),
+            };
+            let Some(object) = object else { continue };
+            match step {
+                Step::Level(level) => object.insert(name.to_owned(), level.into()),
                 // Engines refuse an effort next to disabled thinking.
-                object.remove(name);
-                body.insert(THINKING.to_owned(), json!({"type": "disabled"}));
-            }
+                Step::ThinkingOff => object.remove(name),
+            };
+        }
+        if step == Step::ThinkingOff {
+            body.insert(THINKING.to_owned(), json!({"type": "disabled"}));
         }
     }
 
@@ -127,6 +132,16 @@ impl Effort {
             };
         }
     }
+}
+
+/// The index in `LEVELS` of what a field has.
+fn level(body: &Map<String, Value>, (parent, name): Field) -> Option<usize> {
+    let object = match parent {
+        Some(parent) => body.get(parent)?.as_object()?,
+        None => body,
+    };
+    let requested = object.get(name)?.as_str()?;
+    LEVELS.iter().position(|&level| level == requested)
 }
 
 /// Whether a status can mean that the effort was rejected; the body then has to be looked at.
@@ -151,7 +166,8 @@ pub fn is_rejection(error: &[u8], step: Step) -> bool {
 struct Refusal {
     url: String,
     model: String,
-    field: Field,
+    /// All of them, because an engine can refuse a level in one field and take it in another.
+    fields: Vec<Field>,
     step: Step,
 }
 
@@ -160,7 +176,7 @@ impl Refusal {
         Self {
             url: url.to_owned(),
             model: model.to_owned(),
-            field: effort.field,
+            fields: effort.fields.clone(),
             step,
         }
     }
@@ -274,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn changes_all_fields_together() {
+        let original = json!({
+            "reasoning_effort": "medium",
+            "chat_template_kwargs": {"reasoning_effort": "medium", "x": 1},
+        });
+        let mut changed = body(original.clone());
+        let effort = Effort::of(&changed).unwrap();
+        effort.apply(&mut changed, Step::Level("high"));
+        let expected = original.to_string().replace("medium", "high");
+        assert_eq!(Value::Object(changed.clone()).to_string(), expected);
+        effort.restore(&mut changed);
+        assert_eq!(Value::Object(changed), original);
+
+        // The first try is what the client sent, even if its fields differ.
+        let original = body(json!({"reasoning_effort": "low", "reasoning": {"effort": "max"}}));
+        let mut changed = original.clone();
+        let effort = Effort::of(&changed).unwrap();
+        effort.apply(&mut changed, effort.requested());
+        assert_eq!(changed, original);
+    }
+
+    #[test]
     fn turning_thinking_off_replaces_the_effort_and_can_be_undone() {
         for original in [
             json!({"output_config": {"effort": "none", "format": {}}}),
@@ -349,6 +387,12 @@ mod tests {
             assert_eq!(order(target, &effort, now)[0], "medium");
         }
         assert_eq!(order(TARGET, &anthropic("medium"), now)[0], "medium");
+        let both = json!({
+            "reasoning_effort": "medium",
+            "chat_template_kwargs": {"reasoning_effort": "medium"},
+        });
+        let both = Effort::of(&body(both)).unwrap();
+        assert_eq!(order(TARGET, &both, now)[0], "medium");
 
         assert_eq!(order(TARGET, &effort, now + MEMORY)[0], "medium");
         refusals.learn(TARGET, &effort, &[], Step::Level("medium"), now);

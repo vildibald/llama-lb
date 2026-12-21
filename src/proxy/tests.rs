@@ -343,6 +343,22 @@ async fn no_effort_becomes_disabled_thinking_in_the_anthropic_format() {
 }
 
 #[tokio::test]
+async fn an_effort_in_two_fields_is_replaced_in_both() {
+    let mock = Mock::start().await;
+    mock.efforts(&["low", "high"]);
+    let server = with_backends([&mock; 3]).await;
+    let mut body = chat("model-a", false);
+    body["reasoning_effort"] = "medium".into();
+    body["chat_template_kwargs"] = json!({"reasoning_effort": "medium"});
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-effort"], "high");
+    let sent = &mock.requests()[1].body;
+    assert_eq!(sent["reasoning_effort"], "high");
+    assert_eq!(sent["chat_template_kwargs"]["reasoning_effort"], "high");
+}
+
+#[tokio::test]
 async fn a_changed_engine_does_not_fail_because_of_old_refusals() {
     let mock = Mock::start().await;
     mock.efforts(&["high"]);

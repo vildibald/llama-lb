@@ -190,13 +190,16 @@ async fn generate(
 
 fn effort_rejection(shared: &Shared, body: &Value) -> Option<Value> {
     let accepted = (*shared.efforts.lock().unwrap())?;
-    let effort = body["reasoning_effort"]
-        .as_str()
-        .or_else(|| body["output_config"]["effort"].as_str())
-        .or_else(|| body["thinking"]["type"].as_str())?;
-    (!accepted.contains(&effort)).then(
-        || json!({"error": {"message": format!("effort or thinking: '{effort}' is not supported")}}),
-    )
+    let effort = [
+        &body["reasoning_effort"],
+        &body["chat_template_kwargs"]["reasoning_effort"],
+        &body["output_config"]["effort"],
+        &body["thinking"]["type"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|effort| !accepted.contains(effort))?;
+    Some(json!({"error": {"message": format!("effort or thinking: '{effort}' is not supported")}}))
 }
 
 async fn released(shared: &Shared) {
