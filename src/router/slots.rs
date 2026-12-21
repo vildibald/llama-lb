@@ -13,6 +13,7 @@ use std::{
 
 use tokio::sync::Notify;
 
+use super::health::HealthCell;
 use crate::config::Config;
 
 /// The slots of one backend.
@@ -22,6 +23,7 @@ pub struct Pool {
     capacity: AtomicU32,
     in_flight: AtomicU32,
     released: Arc<Notify>,
+    pub health: HealthCell,
 }
 
 impl Pool {
@@ -31,6 +33,7 @@ impl Pool {
             capacity: AtomicU32::new(0),
             in_flight: AtomicU32::new(0),
             released: Arc::clone(released),
+            health: HealthCell::default(),
         }
     }
 

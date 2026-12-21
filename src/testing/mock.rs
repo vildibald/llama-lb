@@ -12,7 +12,7 @@ use axum::{
     extract::{OriginalUri, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ pub struct Seen {
 struct Shared {
     seen: Mutex<Vec<Seen>>,
     behaviour: Mutex<Behaviour>,
+    health: Mutex<(u16, Value)>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
     hold: watch::Sender<bool>,
 }
@@ -53,6 +54,7 @@ impl Mock {
                 status: 200,
                 break_off: false,
             }),
+            health: Mutex::new((200, Value::Null)),
             hold: watch::Sender::new(false),
         });
         let app = Router::new()
@@ -63,6 +65,8 @@ impl Mock {
                 "/v1/messages/count_tokens",
                 post(async || Json(json!({"input_tokens": 10}))),
             )
+            .route("/health", get(health))
+            .route("/v1/models", get(async || "[]"))
             .with_state(Arc::clone(&shared));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -82,6 +86,11 @@ impl Mock {
         self.shared.hold.send_replace(hold);
     }
 
+    /// The answer to health checks.
+    pub fn health(&self, status: u16, body: Value) {
+        *self.shared.health.lock().unwrap() = (status, body);
+    }
+
     /// Any status but 200 is answered with a plain error.
     pub fn status(&self, status: u16) {
         self.shared.behaviour.lock().unwrap().status = status;
@@ -97,6 +106,11 @@ impl Drop for Mock {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+async fn health(State(shared): State<Arc<Shared>>) -> Response {
+    let (status, body) = shared.health.lock().unwrap().clone();
+    (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
 }
 
 const TOKENS: usize = 3;

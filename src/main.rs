@@ -12,6 +12,7 @@ mod config;
 mod crypto;
 mod db;
 mod error;
+mod health;
 mod healthcheck;
 mod live;
 mod logging;

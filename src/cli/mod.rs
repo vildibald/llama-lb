@@ -16,7 +16,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::{
     config::{self, Config},
     db::Db,
-    healthcheck,
+    health, healthcheck,
     live::Live,
     logging, server,
     state::App,
@@ -92,8 +92,10 @@ impl Cli {
         let live = Arc::new(Live::load(&self.config, config, db.clone()).await?);
         let watcher = tokio::spawn(Arc::clone(&live).watch(hangup));
         let app = Arc::new(App::new(live, db.clone())?);
+        let health = tokio::spawn(health::run(Arc::clone(&app)));
         let result = server::serve(listen, app).await;
         watcher.abort();
+        health.abort();
         db.close().await;
         result
     }
