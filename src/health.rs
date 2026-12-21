@@ -209,9 +209,14 @@ mod tests {
             .post("/v1/chat/completions", &chat("model-a", false))
             .await;
         assert_eq!(response.status(), 200);
-        task.abort();
 
-        let events = server.app.db.backend_events(Some("a1"), 10).await.unwrap();
+        // An event is saved after the state has changed, and stopping the checks would lose it.
+        let events = async || server.app.db.backend_events(Some("a1"), 10).await.unwrap();
+        while events().await.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        task.abort();
+        let events = events().await;
         let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(kinds, ["up", "down", "up"]);
         assert!(events[1].detail.as_ref().unwrap().contains("500"));
