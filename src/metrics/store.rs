@@ -54,6 +54,18 @@ pub async fn write_log(
     }
 }
 
+/// Saves the slot usage of the past minutes, and with `current` also of the running one.
+pub async fn save_slot_usage(app: &App, current: bool) {
+    let snapshot = app.live.snapshot();
+    let usage = &snapshot.pools().usage;
+    let rows = usage.take(now_ms(), current);
+    if let Err(error) = app.db.add_slot_minutes(&rows).await {
+        tracing::error!("{error:#}");
+        // The next minute tries again.
+        usage.restore(rows);
+    }
+}
+
 /// Rolls up every minute and deletes old history. Runs until it is aborted.
 pub async fn maintain(app: Arc<App>) {
     let mut prune = interval(PRUNE_INTERVAL);
@@ -66,6 +78,7 @@ pub async fn maintain(app: Arc<App>) {
                 if let Err(error) = app.db.roll_up(now_ms()).await {
                     tracing::error!("{error:#}");
                 }
+                save_slot_usage(&app, false).await;
             }
             _ = prune.tick() => {
                 let retention = app.live.snapshot().config().retention.clone();

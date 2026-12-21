@@ -4,11 +4,13 @@ mod health;
 mod plan;
 mod select;
 mod slots;
+mod usage;
 
 pub use health::{Health, State};
 pub use plan::Plan;
 pub use select::{candidates, pick};
 pub use slots::{Pool, Pools, SlotGuard};
+pub use usage::{Holder, Usage};
 
 /// How a request came to its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

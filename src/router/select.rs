@@ -6,7 +6,7 @@ use crate::{
     live::Snapshot,
 };
 
-/// Takes a slot on the least loaded backend that serves `model` in the format `api`.
+/// Takes a slot for an API key on the least loaded backend that serves `model` in the format `api`.
 ///
 /// Backends in `tried` already failed for this request.
 pub fn pick<'a>(
@@ -14,10 +14,11 @@ pub fn pick<'a>(
     model: &str,
     api: Api,
     tried: &[String],
+    api_key_id: &str,
 ) -> Option<(&'a Backend, SlotGuard)> {
     candidates(snapshot, model, api, tried)
         .into_iter()
-        .find_map(|(backend, pool)| Some((backend, pool.try_acquire()?)))
+        .find_map(|(backend, pool)| Some((backend, pool.try_acquire(api_key_id, model)?)))
 }
 
 /// The backends that could serve a request, least loaded first, whether or not a slot is free.
@@ -97,7 +98,7 @@ mod tests {
 
     /// Ids in the order they are picked while every request keeps running.
     fn fill(snapshot: &Snapshot, model: &str) -> Vec<String> {
-        std::iter::repeat_with(|| pick(snapshot, model, Api::OpenAi, &[]))
+        std::iter::repeat_with(|| pick(snapshot, model, Api::OpenAi, &[], "laptop"))
             .map_while(|picked| picked)
             .map(|(backend, guard)| {
                 std::mem::forget(guard);
@@ -113,11 +114,11 @@ mod tests {
         for _ in 0..2 {
             // From any position of the cursor.
             let guards: Vec<_> = (0..6)
-                .map(|_| pick(&snapshot, "model-a", Api::OpenAi, &[]).unwrap())
+                .map(|_| pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").unwrap())
                 .collect();
             let ids: Vec<_> = guards.iter().map(|(b, _)| b.id.as_str()).collect();
             assert_eq!(ids, ["a1", "a2", "a1", "a1", "a2", "a1"]);
-            assert!(pick(&snapshot, "model-a", Api::OpenAi, &[]).is_none());
+            assert!(pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").is_none());
         }
     }
 
@@ -126,7 +127,7 @@ mod tests {
         let snapshot = snapshot(|c| c.backends[1].slots = 4);
         let ids: Vec<_> = (0..4)
             .map(|_| {
-                pick(&snapshot, "model-a", Api::OpenAi, &[])
+                pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop")
                     .unwrap()
                     .0
                     .id
@@ -142,16 +143,25 @@ mod tests {
             c.backends[0].enabled = false;
             c.backends[1].api = vec![Api::Anthropic];
         });
-        assert!(pick(&snapshot, "model-a", Api::OpenAi, &[]).is_none());
-        assert!(pick(&snapshot, "model-a", Api::Anthropic, &["a2".into()]).is_none());
+        assert!(pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").is_none());
+        assert!(
+            pick(
+                &snapshot,
+                "model-a",
+                Api::Anthropic,
+                &["a2".into()],
+                "laptop"
+            )
+            .is_none()
+        );
         assert_eq!(
-            pick(&snapshot, "model-a", Api::Anthropic, &[])
+            pick(&snapshot, "model-a", Api::Anthropic, &[], "laptop")
                 .unwrap()
                 .0
                 .id,
             "a2"
         );
-        assert!(pick(&snapshot, "nope", Api::OpenAi, &[]).is_none());
+        assert!(pick(&snapshot, "nope", Api::OpenAi, &[], "laptop").is_none());
         assert_eq!(fill(&snapshot, "model-b"), ["b1"; 4]);
     }
 }

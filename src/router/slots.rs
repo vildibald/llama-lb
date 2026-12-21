@@ -13,8 +13,8 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::health::HealthCell;
-use crate::config::Config;
+use super::{Holder, Usage, health::HealthCell};
+use crate::{config::Config, db::now_ms};
 
 /// The slots of one backend.
 #[derive(Debug)]
@@ -23,16 +23,18 @@ pub struct Pool {
     capacity: AtomicU32,
     in_flight: AtomicU32,
     released: Arc<Notify>,
+    usage: Arc<Usage>,
     pub health: HealthCell,
 }
 
 impl Pool {
-    fn new(id: &str, released: &Arc<Notify>) -> Self {
+    fn new(id: &str, released: &Arc<Notify>, usage: &Arc<Usage>) -> Self {
         Self {
             id: id.to_owned(),
             capacity: AtomicU32::new(0),
             in_flight: AtomicU32::new(0),
             released: Arc::clone(released),
+            usage: Arc::clone(usage),
             health: HealthCell::default(),
         }
     }
@@ -45,8 +47,8 @@ impl Pool {
         self.in_flight.load(Ordering::Acquire)
     }
 
-    /// Takes a slot if one is free. It is released when the guard is dropped.
-    pub fn try_acquire(self: &Arc<Self>) -> Option<SlotGuard> {
+    /// Takes a slot for an API key if one is free. It is released when the guard is dropped.
+    pub fn try_acquire(self: &Arc<Self>, api_key_id: &str, model: &str) -> Option<SlotGuard> {
         let mut used = self.in_flight();
         while used < self.capacity() {
             match self.in_flight.compare_exchange_weak(
@@ -56,8 +58,15 @@ impl Pool {
                 Ordering::Acquire,
             ) {
                 Ok(_) => {
+                    let holder = Holder {
+                        api_key_id: api_key_id.to_owned(),
+                        backend_id: self.id.clone(),
+                        model: model.to_owned(),
+                    };
+                    self.usage.acquire(&holder, now_ms());
                     return Some(SlotGuard {
                         pool: Arc::clone(self),
+                        holder,
                     });
                 }
                 Err(now) => used = now,
@@ -71,6 +80,7 @@ impl Pool {
 #[derive(Debug)]
 pub struct SlotGuard {
     pool: Arc<Pool>,
+    holder: Holder,
 }
 
 impl SlotGuard {
@@ -81,6 +91,7 @@ impl SlotGuard {
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
+        self.pool.usage.release(&self.holder, now_ms());
         self.pool.in_flight.fetch_sub(1, Ordering::AcqRel);
         self.pool.released.notify_waiters();
     }
@@ -94,6 +105,7 @@ pub struct Pools {
     pub cursor: AtomicUsize,
     /// Signalled whenever a slot becomes free on any backend.
     pub released: Arc<Notify>,
+    pub usage: Arc<Usage>,
 }
 
 impl Pools {
@@ -107,9 +119,9 @@ impl Pools {
             .backends
             .iter()
             .map(|backend| {
-                let pool = by_id
-                    .entry(backend.id.clone())
-                    .or_insert_with(|| Arc::new(Pool::new(&backend.id, &self.released)));
+                let pool = by_id.entry(backend.id.clone()).or_insert_with(|| {
+                    Arc::new(Pool::new(&backend.id, &self.released, &self.usage))
+                });
                 // Below the number of running requests, this only stops new ones.
                 pool.capacity.store(backend.slots, Ordering::Release);
                 Arc::clone(pool)
@@ -128,9 +140,9 @@ mod tests {
     #[test]
     fn a_slot_is_free_again_after_the_guard_is_dropped() {
         let pool = Arc::clone(&Pools::default().sync(&config())[1]);
-        let first = pool.try_acquire().unwrap();
-        let second = pool.try_acquire().unwrap();
-        assert!(pool.try_acquire().is_none());
+        let first = pool.try_acquire("laptop", "model-a").unwrap();
+        let second = pool.try_acquire("laptop", "model-a").unwrap();
+        assert!(pool.try_acquire("laptop", "model-a").is_none());
         assert_eq!((pool.in_flight(), pool.capacity()), (2, 2));
         drop(first);
         assert_eq!(pool.in_flight(), 1);
@@ -144,13 +156,15 @@ mod tests {
         let pools = Pools::default();
         let mut config = config();
         let before = pools.sync(&config);
-        let guards: Vec<_> = (0..3).map(|_| before[0].try_acquire().unwrap()).collect();
+        let guards: Vec<_> = (0..3)
+            .map(|_| before[0].try_acquire("laptop", "model-a").unwrap())
+            .collect();
 
         config.backends[0].slots = 2;
         let after = pools.sync(&config);
         assert!(Arc::ptr_eq(&before[0], &after[0]));
         assert_eq!((after[0].in_flight(), after[0].capacity()), (3, 2));
-        assert!(after[0].try_acquire().is_none());
+        assert!(after[0].try_acquire("laptop", "model-a").is_none());
 
         // Removed and added again while requests run.
         let backend = config.backends.remove(0);
@@ -171,7 +185,7 @@ mod tests {
                 let (pool, running, served) = (pool.clone(), running.clone(), served.clone());
                 tokio::spawn(async move {
                     for _ in 0..200 {
-                        if let Some(guard) = pool.try_acquire() {
+                        if let Some(guard) = pool.try_acquire("laptop", "model-a") {
                             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                             assert!(now <= 4, "{now} requests in 4 slots");
                             tokio::task::yield_now().await;

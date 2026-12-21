@@ -102,13 +102,14 @@ impl Cli {
         let app = Arc::new(App::new(live, db.clone(), metrics)?);
         let maintenance = tokio::spawn(metrics::maintain(Arc::clone(&app)));
         let health = tokio::spawn(health::run(Arc::clone(&app)));
-        let result = server::serve(listen, app).await;
+        let result = server::serve(listen, Arc::clone(&app)).await;
         watcher.abort();
         health.abort();
         maintenance.abort();
         // The last requests are saved before the database closes.
         let _ = stop.send(());
         writer.await?;
+        metrics::save_slot_usage(&app, true).await;
         db.close().await;
         result
     }
