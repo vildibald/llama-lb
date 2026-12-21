@@ -1,5 +1,6 @@
 //! The API for clients.
 
+mod effort;
 mod forward;
 mod relay;
 #[cfg(test)]

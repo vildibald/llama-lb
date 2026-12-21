@@ -10,7 +10,10 @@ use axum::{
 use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 
-use super::relay::{self, Format};
+use super::{
+    effort::{self, Effort},
+    relay::{self, Format},
+};
 use crate::{
     config::{Api, Backend, Model, Secret},
     error::ApiError,
@@ -22,6 +25,8 @@ use crate::{
 
 const TARGET_HEADER: HeaderName = HeaderName::from_static("x-llama-lb-target");
 const ROUTE_HEADER: HeaderName = HeaderName::from_static("x-llama-lb-route");
+/// The effort that was used, when the model rejected the requested one.
+const EFFORT_HEADER: HeaderName = HeaderName::from_static("x-llama-lb-effort");
 
 /// Client headers that mean something to an engine. Everything else, credentials above all, stays
 /// here; without `accept-encoding`, answers arrive uncompressed.
@@ -298,11 +303,59 @@ async fn send(
     body: &mut Map<String, Value>,
 ) -> Result<reqwest::Response, SendError> {
     body.insert("model".to_owned(), target.model.into());
-    let result = try_send(app, target, headers, body).await;
+    let result = match Effort::requested(body) {
+        Some(effort) => {
+            let result = send_with_effort(app, target, headers, body, effort).await;
+            // Another target may accept what this one did not.
+            effort.restore(body);
+            result
+        }
+        None => try_send(app, target, headers, body).await,
+    };
     if let Err(error) = &result {
         tracing::warn!(to = target.name, "request failed: {error}");
     }
     result
+}
+
+/// Tries other efforts when the model rejects the requested one. If it accepts none, the client
+/// gets the first error.
+async fn send_with_effort(
+    app: &App,
+    target: &Target<'_>,
+    headers: &HeaderMap,
+    body: &mut Map<String, Value>,
+    effort: Effort,
+) -> Result<reqwest::Response, SendError> {
+    let response = try_send(app, target, headers, body).await?;
+    let (first, is_rejected) = check_effort(response).await?;
+    if !is_rejected {
+        return Ok(first);
+    }
+    for level in effort.alternatives() {
+        effort.set(body, level);
+        let response = try_send(app, target, headers, body).await?;
+        let (mut response, is_rejected) = check_effort(response).await?;
+        if !is_rejected {
+            let level = HeaderValue::from_static(level);
+            response.headers_mut().insert(EFFORT_HEADER, level);
+            return Ok(response);
+        }
+    }
+    Ok(first)
+}
+
+/// Whether the answer rejects the effort. Returns the answer too, since looking at it consumes it.
+async fn check_effort(response: reqwest::Response) -> Result<(reqwest::Response, bool), SendError> {
+    if !effort::may_be_rejection(response.status()) {
+        return Ok((response, false));
+    }
+    let mut copy = Response::new(());
+    *copy.status_mut() = response.status();
+    *copy.headers_mut() = response.headers().clone();
+    let body = response.bytes().await.map_err(send_error)?;
+    let is_rejected = effort::is_rejection(&body);
+    Ok((copy.map(|()| body).into(), is_rejected))
 }
 
 async fn try_send(
@@ -320,22 +373,24 @@ async fn try_send(
     if let Some(key) = target.api_key {
         request = request.bearer_auth(key.expose());
     }
-    let response = request.send().await.map_err(|error| {
-        // With its causes, which say what actually went wrong.
-        let reason = |error| format!("{:#}", anyhow::Error::from(error));
-        if error.is_connect() {
-            SendError::Connect(reason(error.without_url()))
-        } else if error.is_timeout() {
-            SendError::TimedOut
-        } else {
-            SendError::Lost(reason(error.without_url()))
-        }
-    })?;
+    let response = request.send().await.map_err(send_error)?;
     // The answers of an engine that is starting or stopping, and of a proxy in front of a dead one.
     if matches!(response.status().as_u16(), 502 | 503) {
         return Err(SendError::Status(response.status()));
     }
     Ok(response)
+}
+
+fn send_error(error: reqwest::Error) -> SendError {
+    // With its causes, which say what actually went wrong.
+    let reason = |error| format!("{:#}", anyhow::Error::from(error));
+    if error.is_connect() {
+        SendError::Connect(reason(error.without_url()))
+    } else if error.is_timeout() {
+        SendError::TimedOut
+    } else {
+        SendError::Lost(reason(error.without_url()))
+    }
 }
 
 /// Passes the answer on. The slot is held until the body has been sent or the client is gone.

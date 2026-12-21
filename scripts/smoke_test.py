@@ -171,6 +171,17 @@ def generate(path, key, model, **fields):
     return expect(request(path, body, {**bearer(key), "anthropic-version": "2023-06-01"}))
 
 
+def efforts(path, key, model, fields):
+    """Every level has to work, if need be as another one."""
+    used = []
+    for level in ("low", "medium", "high", "xhigh", "max"):
+        body = {"messages": MESSAGES, "max_tokens": 16, **fields(level)}
+        response = generate(path, key, model, **body)
+        replaced = response.headers.get("x-llama-lb-effort")
+        used.append(f"{level} as {replaced}" if replaced else level)
+    return ", ".join(used)
+
+
 def chat(key, model):
     response = generate("/v1/chat/completions", key, model, messages=MESSAGES)
     text = response.json()["choices"][0]["message"]["content"]
@@ -189,8 +200,7 @@ def chat_stream(key, model):
 
 
 def chat_with_effort(key, model):
-    fields = {"messages": MESSAGES, "reasoning_effort": "low"}
-    return served_by(generate("/v1/chat/completions", key, model, **fields))
+    return efforts("/v1/chat/completions", key, model, lambda level: {"reasoning_effort": level})
 
 
 def completion(key, model):
@@ -217,8 +227,7 @@ def message_stream(key, model):
 
 
 def message_with_effort(key, model):
-    fields = {"messages": MESSAGES, "output_config": {"effort": "low"}}
-    return served_by(generate("/v1/messages", key, model, **fields))
+    return efforts("/v1/messages", key, model, lambda level: {"output_config": {"effort": level}})
 
 
 def count_tokens(key, model):
