@@ -1,7 +1,10 @@
 //! A running llama-lb for tests.
 
-use std::{fs, net::SocketAddr, sync::Arc};
+mod mock;
 
+use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
+
+use serde_json::Value;
 use tempfile::TempDir;
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -12,6 +15,8 @@ use crate::{
     server,
     state::App,
 };
+
+pub use mock::Mock;
 
 /// The API key of the test config.
 pub const KEY: &str = "test";
@@ -34,7 +39,7 @@ impl TestServer {
         fs::write(&path, include_str!("../tests/fixtures/config.yaml")).unwrap();
         let db = Db::open(&dir.path().join("test.sqlite")).await.unwrap();
         let live = Arc::new(Live::load(&path, file, db.clone()).await.unwrap());
-        let app = Arc::new(App::new(live, db));
+        let app = Arc::new(App::new(live, db).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let service = server::app(Arc::clone(&app));
@@ -57,10 +62,38 @@ impl TestServer {
         let request = self.http.get(self.url(path)).bearer_auth(KEY);
         request.send().await.unwrap()
     }
+
+    pub async fn post(&self, path: &str, body: &Value) -> reqwest::Response {
+        let request = self.http.post(self.url(path)).bearer_auth(KEY).json(body);
+        request.send().await.unwrap()
+    }
+
+    /// Slots in use on all backends.
+    pub fn in_flight(&self) -> u32 {
+        let snapshot = self.app.live.snapshot();
+        snapshot.backends().map(|(_, pool)| pool.in_flight()).sum()
+    }
 }
 
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Waits for something that happens in another task.
+pub async fn eventually(condition: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("did not happen within 5 seconds");
+}
+
+/// A URL where nothing listens.
+pub async fn dead_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
 }
