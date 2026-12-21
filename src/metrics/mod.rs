@@ -3,7 +3,9 @@
 mod measure;
 mod record;
 mod sse;
+mod store;
 
 pub use measure::{Meter, Sample, Source};
 pub use record::{Metrics, Record, Recording};
 pub use sse::{Splitter, data};
+pub use store::{maintain, write_log};

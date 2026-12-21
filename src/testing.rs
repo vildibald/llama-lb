@@ -6,12 +6,13 @@ use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 use crate::{
     config::{Config, testing::config},
     db::Db,
     live::Live,
+    metrics::{Metrics, write_log},
     server,
     state::App,
 };
@@ -26,6 +27,7 @@ pub struct TestServer {
     pub http: reqwest::Client,
     addr: SocketAddr,
     task: JoinHandle<()>,
+    _stop: oneshot::Sender<()>,
     _dir: TempDir,
 }
 
@@ -39,7 +41,11 @@ impl TestServer {
         fs::write(&path, include_str!("../tests/fixtures/config.yaml")).unwrap();
         let db = Db::open(&dir.path().join("test.sqlite")).await.unwrap();
         let live = Arc::new(Live::load(&path, file, db.clone()).await.unwrap());
-        let app = Arc::new(App::new(live, db).unwrap());
+        let (metrics, records) = Metrics::new();
+        // Never fires, so the writer runs as long as the test.
+        let (stop, stopped) = oneshot::channel();
+        tokio::spawn(write_log(db.clone(), records, stopped));
+        let app = Arc::new(App::new(live, db, metrics).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let service = server::app(Arc::clone(&app));
@@ -49,6 +55,7 @@ impl TestServer {
             http: reqwest::Client::new(),
             addr,
             task,
+            _stop: stop,
             _dir: dir,
         }
     }

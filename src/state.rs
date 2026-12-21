@@ -38,7 +38,7 @@ pub struct Caller {
 }
 
 impl App {
-    pub fn new(live: Arc<Live>, db: Db) -> Result<Self> {
+    pub fn new(live: Arc<Live>, db: Db, metrics: Arc<Metrics>) -> Result<Self> {
         let silence = live.snapshot().config().server.request_timeout_secs;
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
@@ -50,7 +50,7 @@ impl App {
             live,
             db,
             http,
-            metrics: Arc::default(),
+            metrics,
             last_used: Mutex::default(),
         })
     }

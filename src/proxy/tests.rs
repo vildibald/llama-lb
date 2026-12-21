@@ -576,3 +576,25 @@ async fn records_disconnects_and_broken_answers() {
     assert_eq!(records[0].status, 499);
     assert!(records[1].error.as_ref().unwrap().starts_with("cut off"));
 }
+
+#[tokio::test]
+async fn logs_served_and_refused_requests() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    server.post("/v1/messages", &chat("model-a", false)).await;
+    server.post("/v1/messages", &chat("nope", false)).await;
+    // Neither a generation nor a client that is known.
+    server
+        .post("/v1/messages/count_tokens", &chat("model-a", false))
+        .await;
+    let anonymous = server
+        .http
+        .post(server.url("/v1/messages"))
+        .json(&json!({}));
+    anonymous.send().await.unwrap();
+    while server.app.db.count_requests().await < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(server.app.db.count_requests().await, 2);
+}
