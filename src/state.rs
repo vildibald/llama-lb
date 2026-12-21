@@ -21,6 +21,9 @@ use crate::{
 
 /// A machine in the local network or a VPN either answers within this time or is down.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// llama-server and Node close a connection after 5 idle seconds. A request that is sent just then
+/// would be lost, so connections are given up before that.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 const LAST_USED_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct App {
@@ -48,6 +51,7 @@ impl App {
         let silence = live.snapshot().config().server.request_timeout_secs;
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            .pool_idle_timeout(IDLE_TIMEOUT)
             // Not a limit on the whole answer: a long generation is fine while tokens arrive.
             .read_timeout(Duration::from_secs(silence))
             .build()
