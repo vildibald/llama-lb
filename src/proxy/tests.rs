@@ -598,3 +598,46 @@ async fn logs_served_and_refused_requests() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.app.db.count_requests().await, 2);
 }
+
+#[tokio::test]
+async fn slot_usage_belongs_to_the_api_key_and_the_serving_model() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.backends[0].enabled = false;
+        c.backends[1].enabled = false;
+        c.backends[2].base_url = url;
+        let mut other = c.api_keys[0].clone();
+        other.id = "phone".into();
+        other.key_sha256 = crate::auth::api_key::hash("other");
+        c.api_keys.push(other);
+    })
+    .await;
+    // Asks for model-a, but model-b serves it.
+    let first = server.post("/v1/messages", &chat("model-a", true)).await;
+    let second = server.post("/v1/messages", &chat("model-b", true)).await;
+    let request = server
+        .http
+        .post(server.url("/v1/messages"))
+        .bearer_auth("other");
+    let third = request.json(&chat("model-b", true)).send().await.unwrap();
+
+    let snapshot = server.app.live.snapshot();
+    let usage = &snapshot.pools().usage;
+    let live: Vec<_> = usage
+        .live()
+        .into_iter()
+        .map(|(holder, slots)| (holder.api_key_id, holder.backend_id, holder.model, slots))
+        .collect();
+    let row = |key: &str, slots| (key.to_owned(), "b1".to_owned(), "model-b".to_owned(), slots);
+    assert_eq!(live, [row("laptop", 2), row("phone", 1)]);
+    assert_eq!(server.in_flight(), 3);
+
+    drop((first, second, third));
+    eventually(|| server.in_flight() == 0).await;
+    assert_eq!(usage.live(), []);
+    crate::metrics::save_slot_usage(&server.app, true).await;
+    let saved = server.app.db.slot_minutes(0, i64::MAX).await.unwrap();
+    assert_eq!(saved.iter().map(|m| m.requests).sum::<i64>(), 3);
+}

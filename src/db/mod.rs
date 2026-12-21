@@ -4,6 +4,7 @@ mod admins;
 mod events;
 mod log;
 mod overrides;
+mod slots;
 
 use std::{
     path::Path,
@@ -20,6 +21,7 @@ pub use admins::Admin;
 pub use events::BackendEvent;
 pub use log::{MINUTE_MS, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
+pub use slots::SlotMinute;
 
 /// The time format of every table: Unix milliseconds.
 pub fn now_ms() -> i64 {

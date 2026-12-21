@@ -133,6 +133,10 @@ impl Db {
                 before(stats_days),
             ),
             (
+                "DELETE FROM slot_usage_minute WHERE minute < ?",
+                before(stats_days),
+            ),
+            (
                 "DELETE FROM backend_events WHERE ts < ?",
                 before(stats_days),
             ),

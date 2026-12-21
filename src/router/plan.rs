@@ -56,7 +56,7 @@ impl<'a> Plan<'a> {
 
     fn choose(&self) -> Option<Choice<'a>> {
         self.models().into_iter().find_map(|(name, route)| {
-            let (backend, slot) = pick(self.snapshot, name, self.api, &self.tried)?;
+            let (backend, slot) = pick(self.snapshot, name, self.api, &self.tried, &self.key.id)?;
             Some(Choice {
                 backend,
                 slot,
@@ -141,7 +141,7 @@ mod tests {
 
     fn take(snapshot: &Snapshot, model: &str, slots: usize) -> Vec<SlotGuard> {
         (0..slots)
-            .map(|_| pick(snapshot, model, Api::OpenAi, &[]).unwrap().1)
+            .map(|_| pick(snapshot, model, Api::OpenAi, &[], "laptop").unwrap().1)
             .collect()
     }
 
