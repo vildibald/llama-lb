@@ -203,6 +203,13 @@ def chat_with_effort(key, model):
     return efforts("/v1/chat/completions", key, model, lambda level: {"reasoning_effort": level})
 
 
+def chat_with_two_efforts(key, model):
+    def fields(level):
+        return {"reasoning_effort": level, "chat_template_kwargs": {"reasoning_effort": level}}
+
+    return efforts("/v1/chat/completions", key, model, fields)
+
+
 def completion(key, model):
     response = generate("/v1/completions", key, model, prompt="1, 2, 3,", max_tokens=8)
     ensure(response.json()["choices"][0]["text"], "the answer is empty")
@@ -242,6 +249,7 @@ MODEL_CHECKS = [
     chat,
     chat_stream,
     chat_with_effort,
+    chat_with_two_efforts,
     completion,
     message,
     message_stream,

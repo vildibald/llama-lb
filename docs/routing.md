@@ -22,9 +22,9 @@ Not every model knows every level. When a model rejects the requested one, llama
 
 The Anthropic format has no level `none`. When an engine rejects it there, llama-lb removes the effort and sends `"thinking": {"type": "disabled"}` instead, before it tries the higher levels.
 
-Rejected levels are remembered for an hour, per backend, model, endpoint and field, so later requests go straight to a level that works. They are kept in memory only, and are still tried when everything else fails.
+Rejected levels are remembered for an hour, per backend, model, endpoint and set of fields, so later requests go straight to a level that works. They are kept in memory only, and are still tried when everything else fails.
 
-This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the error for the level it asked for. Levels with other names are passed on and never replaced.
+This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. When a client sets several of them, all are changed together. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the error for the level it asked for. Levels with other names are passed on and never replaced.
 
 ## Health checks
 
