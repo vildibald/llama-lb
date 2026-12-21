@@ -15,9 +15,10 @@ use tokio::{
 };
 
 use crate::{
-    config::{self, Config, Merged, merge},
+    config::{self, Backend, Config, Merged, merge},
     crypto::Keys,
     db::{Change, Db, Stored},
+    router::{Pool, Pools},
 };
 
 /// How soon the server notices a change made by the CLI.
@@ -28,6 +29,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub struct Snapshot {
     pub merged: Merged,
     version: i64,
+    /// In the order of `config.backends`.
+    slots: Vec<Arc<Pool>>,
+    pools: Arc<Pools>,
 }
 
 pub struct Live {
@@ -36,6 +40,7 @@ pub struct Live {
     pub keys: Keys,
     /// The YAML file as last read. Holding the lock serializes every change of the config.
     file: Mutex<Config>,
+    pools: Arc<Pools>,
     current: ArcSwap<Snapshot>,
 }
 
@@ -51,13 +56,15 @@ pub enum ChangeError {
 impl Live {
     pub async fn load(path: &Path, file: Config, db: Db) -> Result<Self, ChangeError> {
         let keys = Keys::derive(&file.security.secret)?;
-        let snapshot = Snapshot::new(&file, &db.stored_config().await?, &keys)?;
+        let pools = Arc::new(Pools::default());
+        let accepted = Accepted::new(&file, &db.stored_config().await?, &keys)?;
         Ok(Self {
             path: path.to_owned(),
             db,
             keys,
             file: Mutex::new(file),
-            current: ArcSwap::from_pointee(snapshot),
+            current: ArcSwap::from_pointee(accepted.into_snapshot(&pools)),
+            pools,
         })
     }
 
@@ -78,9 +85,9 @@ impl Live {
             new.database = file.database.clone();
             new.security = file.security.clone();
         }
-        let snapshot = Snapshot::new(&new, &self.db.stored_config().await?, &self.keys)?;
+        let accepted = Accepted::new(&new, &self.db.stored_config().await?, &self.keys)?;
         *file = new;
-        self.current.store(Arc::new(snapshot));
+        self.install(accepted);
         drop(file);
         Ok(())
     }
@@ -94,11 +101,17 @@ impl Live {
         }
         let stored = Stored::read(&mut tx).await?;
         // An early return drops the transaction, which rolls it back.
-        let snapshot = Arc::new(Snapshot::new(&file, &stored, &self.keys)?);
+        let accepted = Accepted::new(&file, &stored, &self.keys)?;
         tx.commit().await.map_err(anyhow::Error::from)?;
-        self.current.store(Arc::clone(&snapshot));
+        let snapshot = self.install(accepted);
         drop(file);
         Ok(snapshot)
+    }
+
+    fn install(&self, accepted: Accepted) -> Arc<Snapshot> {
+        let snapshot = Arc::new(accepted.into_snapshot(&self.pools));
+        self.current.store(Arc::clone(&snapshot));
+        snapshot
     }
 
     /// Picks up changes that another process stored.
@@ -107,8 +120,8 @@ impl Live {
             return Ok(false);
         }
         let file = self.file.lock().await;
-        let snapshot = Snapshot::new(&file, &self.db.stored_config().await?, &self.keys)?;
-        self.current.store(Arc::new(snapshot));
+        let accepted = Accepted::new(&file, &self.db.stored_config().await?, &self.keys)?;
+        self.install(accepted);
         drop(file);
         Ok(true)
     }
@@ -145,12 +158,46 @@ impl Live {
     }
 }
 
-impl Snapshot {
+/// A valid config that is not in use yet.
+struct Accepted {
+    merged: Merged,
+    version: i64,
+}
+
+impl Accepted {
     fn new(file: &Config, stored: &Stored, keys: &Keys) -> Result<Self, ChangeError> {
         Ok(Self {
             merged: merge(file, stored, keys).map_err(ChangeError::Invalid)?,
             version: stored.version,
         })
+    }
+
+    fn into_snapshot(self, pools: &Arc<Pools>) -> Snapshot {
+        Snapshot {
+            slots: pools.sync(&self.merged.config),
+            pools: Arc::clone(pools),
+            merged: self.merged,
+            version: self.version,
+        }
+    }
+}
+
+impl Snapshot {
+    #[cfg(test)]
+    pub fn for_test(config: Config, pools: &Arc<Pools>) -> Self {
+        let merged = Merged {
+            config,
+            origins: crate::config::Origins::default(),
+        };
+        Accepted { merged, version: 0 }.into_snapshot(pools)
+    }
+
+    pub fn pools(&self) -> &Pools {
+        &self.pools
+    }
+
+    pub fn backends(&self) -> impl Iterator<Item = (&Backend, &Arc<Pool>)> {
+        self.config().backends.iter().zip(&self.slots)
     }
 
     pub const fn config(&self) -> &Config {
@@ -232,6 +279,7 @@ mod tests {
             origin(&live, Kind::Backend, "a1").overridden,
             ["slots".to_owned()].into()
         );
+        assert_eq!(live.snapshot().backends().next().unwrap().1.capacity(), 8);
         // A running request is not affected.
         assert_eq!(before.config().backends[0].slots, 4);
 

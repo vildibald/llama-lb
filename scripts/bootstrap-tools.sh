@@ -6,7 +6,7 @@
 set -eu
 
 TOOLS_DIR=${TOOLS_DIR:-.bin}
-MIN_RUST=1.85
+MIN_RUST=1.94
 
 [ "${SKIP_TOOLS:-0}" = 1 ] && exit 0
 

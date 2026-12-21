@@ -1,6 +1,6 @@
 # Building
 
-Linux and macOS are supported. You need Rust 1.85 or newer and a C compiler. `make tools` checks for both and downloads a missing Rust toolchain into `.bin`.
+Linux and macOS are supported. You need Rust 1.94 or newer and a C compiler. `make tools` checks for both and downloads a missing Rust toolchain into `.bin`.
 
 | Command | |
 |---|---|
