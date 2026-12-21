@@ -20,7 +20,7 @@ use sqlx::{
 pub use admins::Admin;
 pub use log::{LogFilter, MINUTE_MS, Period, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
-pub use slots::SlotMinute;
+pub use slots::{SlotFilter, SlotMinute, SlotUsage};
 
 /// The time format of every table: Unix milliseconds.
 pub fn now_ms() -> i64 {

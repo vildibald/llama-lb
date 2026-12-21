@@ -8,6 +8,7 @@ mod overview;
 mod probe;
 mod session;
 mod settings;
+mod slots;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,8 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/overview", get(overview::get))
         .route("/events", get(overview::events))
         .route("/stats", get(history::stats))
+        .route("/slot-usage", get(slots::history))
+        .route("/slot-usage/live", get(slots::live))
         .route("/logs", get(history::logs))
         .route("/backend-events", get(history::backend_events))
         .layer(middleware::from_fn_with_state(

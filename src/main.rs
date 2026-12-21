@@ -1,7 +1,5 @@
 //! Slot-aware load balancer and API gateway for self-hosted LLM engines.
 
-#![allow(dead_code, reason = "history is written but not read yet, see #21")]
-
 mod admin_api;
 mod auth;
 mod cli;

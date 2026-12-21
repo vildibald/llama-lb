@@ -14,7 +14,7 @@ use futures::{Stream, stream};
 use serde_json::{Value, json};
 use tokio::time::{MissedTickBehavior, interval};
 
-use super::session::Session;
+use super::{session::Session, slots};
 use crate::{
     db::{MINUTE_MS, now_ms},
     state::App,
@@ -53,7 +53,12 @@ fn overview(app: &App) -> Value {
             json!({"id": account.id, "target": target, "speeds": speeds})
         })
         .collect();
-    json!({"ts": now, "backends": backends, "openrouter": openrouter})
+    json!({
+        "ts": now,
+        "backends": backends,
+        "openrouter": openrouter,
+        "holders": slots::holders(&snapshot),
+    })
 }
 
 /// Sends the overview now and every two seconds.

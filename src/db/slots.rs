@@ -1,9 +1,10 @@
 //! Slot usage per API key and minute.
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use sqlx::FromRow;
 
-use super::Db;
+use super::{Db, Period};
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct SlotMinute {
@@ -15,6 +16,28 @@ pub struct SlotMinute {
     pub slot_ms: i64,
     pub peak: i64,
     pub requests: i64,
+}
+
+/// Slot usage summed up over a step.
+#[derive(Debug, FromRow)]
+pub struct SlotUsage {
+    pub api_key_id: String,
+    pub backend_id: String,
+    pub model: String,
+    /// Start of the step.
+    pub ts: i64,
+    /// One slot held for one minute is 1.
+    pub slot_minutes: f64,
+    pub peak: i64,
+    pub requests: i64,
+}
+
+/// Unset fields do not limit the result.
+#[derive(Debug, Default, Deserialize)]
+pub struct SlotFilter {
+    pub key: Option<String>,
+    pub backend: Option<String>,
+    pub model: Option<String>,
 }
 
 impl Db {
@@ -46,7 +69,30 @@ impl Db {
         tx.commit().await.context("saving slot usage")
     }
 
+    /// Usage per key, backend and model in every step that has any.
+    pub async fn slot_usage(&self, period: Period, filter: &SlotFilter) -> Result<Vec<SlotUsage>> {
+        sqlx::query_as(
+            "SELECT api_key_id, backend_id, model, ?1 + (minute - ?1) / ?3 * ?3 AS ts,
+                 sum(slot_ms) / 60000.0 AS slot_minutes, max(peak) AS peak,
+                 sum(requests) AS requests
+             FROM slot_usage_minute
+             WHERE minute >= ?1 AND minute < ?2 AND (?4 IS NULL OR api_key_id = ?4)
+                 AND (?5 IS NULL OR backend_id = ?5) AND (?6 IS NULL OR model = ?6)
+             GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4",
+        )
+        .bind(period.from)
+        .bind(period.to)
+        .bind(period.step)
+        .bind(&filter.key)
+        .bind(&filter.backend)
+        .bind(&filter.model)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading slot usage")
+    }
+
     /// Minutes in `from..to`, in order.
+    #[cfg(test)]
     pub async fn slot_minutes(&self, from: i64, to: i64) -> Result<Vec<SlotMinute>> {
         sqlx::query_as(
             "SELECT * FROM slot_usage_minute WHERE minute >= ? AND minute < ? ORDER BY minute",

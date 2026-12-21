@@ -2,7 +2,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::{
-    db::{MINUTE_MS, minute_of, now_ms, testing::record},
+    db::{MINUTE_MS, SlotMinute, minute_of, now_ms, testing::record},
     testing::{Mock, TestServer, chat},
 };
 
@@ -498,4 +498,97 @@ async fn backend_events_are_listed_newest_first() {
             .len(),
         1
     );
+}
+
+#[tokio::test]
+async fn live_slot_usage_names_the_holder() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let admin = Admin::on(TestServer::start(|c| c.backends[2].base_url = url).await).await;
+    let running = admin
+        .server
+        .post("/v1/messages", &chat("model-b", true))
+        .await;
+    let holder = json!([{
+        "api_key_id": "laptop", "name": "Laptop", "backend_id": "b1", "model": "model-b", "slots": 1,
+    }]);
+    let live = admin.get("/slot-usage/live").await;
+    assert_eq!(live["holders"], holder);
+    let backend = &live["backends"][2];
+    assert_eq!(
+        (&backend["slots"], &backend["free"]),
+        (&json!(4), &json!(3))
+    );
+    assert_eq!(admin.get("/overview").await["holders"], holder);
+    drop(running);
+}
+
+#[tokio::test]
+async fn slot_usage_adds_up_for_every_step_and_counts_idle_time() {
+    let admin = Admin::start().await;
+    let start = minute_of(now_ms()) - 60 * MINUTE_MS;
+    let row = |key: &str, minute: i64, slot_minutes: i64, peak| SlotMinute {
+        api_key_id: key.into(),
+        backend_id: "a1".into(),
+        model: "model-a".into(),
+        minute: start + minute * MINUTE_MS,
+        slot_ms: slot_minutes * MINUTE_MS,
+        peak,
+        requests: 1,
+    };
+    // One key was deleted and one never was in the config.
+    let (_, phone) = admin.post("/keys", json!({"name": "Phone"})).await;
+    assert_eq!(phone["id"], "phone");
+    assert_eq!(admin.delete("/keys/phone").await, 204);
+    let rows = [
+        row("laptop", 0, 3, 4),
+        row("laptop", 1, 1, 1),
+        row("laptop", 9, 2, 2),
+        row("phone", 0, 1, 1),
+        row("gone", 0, 1, 1),
+    ];
+    admin.server.app.db.add_slot_minutes(&rows).await.unwrap();
+
+    let to = start + 10 * MINUTE_MS;
+    let get = async |minutes: i64, filter: &str| {
+        let step = minutes * MINUTE_MS;
+        let path = format!("/slot-usage?from={start}&to={to}&step={step}&{filter}");
+        admin.get(&path).await
+    };
+    let close = |value: &Value, expected: f64| {
+        let value = value.as_f64().unwrap();
+        assert!((value - expected).abs() < 1e-9, "{value} is not {expected}");
+    };
+    for minutes in [1, 4, 10, 60] {
+        let usage = get(minutes, "key=laptop").await;
+        let item = &usage["items"][0];
+        close(&item["avg_slots"], 0.6);
+        close(&item["slot_hours"], 0.1);
+        assert_eq!((&item["peak"], &item["requests"]), (&json!(4), &json!(3)));
+    }
+    let usage = get(4, "").await;
+    let laptop = &usage["items"][1];
+    let points = laptop["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2, "the idle step is left out");
+    close(&points[0]["avg_slots"], 1.0);
+    // The last step has only two minutes.
+    assert_eq!(points[1]["ts"], start + 8 * MINUTE_MS);
+    close(&points[1]["avg_slots"], 1.0);
+    assert_eq!(
+        usage["keys"],
+        json!({
+            "laptop": {"name": "Laptop", "deleted": false},
+            "phone": {"name": "Phone", "deleted": true},
+            "gone": {"name": "gone", "deleted": true},
+        })
+    );
+    assert_eq!(
+        get(1, "backend=a1&model=model-a").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(get(1, "backend=b1").await["items"], json!([]));
 }
