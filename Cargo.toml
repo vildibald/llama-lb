@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 # Error context in the binary.
 anyhow = "1"
+# The config in use, read by every request and swapped on a change.
+arc-swap = "1.9"
 # HTTP server and routing.
 axum = "0.8"
 # Decoding of the configured secret.
@@ -32,9 +34,11 @@ serde_yaml_ng = "0.10"
 sha2 = "0.11"
 # SQLite is bundled. macros: only for `migrate!`; queries are checked at run time, so builds need
 # no DATABASE_URL.
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "json"] }
+# Typed errors where the caller has to tell cases apart.
+thiserror = "2"
 # signal: graceful shutdown on SIGTERM and Ctrl-C.
-tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 # Structured logging.
 tracing = "0.1"
 # env-filter: log level from RUST_LOG. json: log_format in the config.

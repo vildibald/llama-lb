@@ -1,12 +1,26 @@
 //! SQLite storage.
 
-use std::{path::Path, time::Duration};
+mod overrides;
+
+use std::{
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result};
 use sqlx::{
-    SqlitePool,
+    Sqlite, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
+
+pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
+
+/// The time format of every table: Unix milliseconds.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 #[derive(Debug, Clone)]
 pub struct Db {
@@ -35,6 +49,29 @@ impl Db {
             .await
             .with_context(|| format!("migrating the database {}", path.display()))?;
         Ok(Self { pool })
+    }
+
+    /// Opens an existing database without changing it, not even its schema.
+    pub async fn open_read_only(path: &Path) -> Result<Self> {
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let pool = SqlitePool::connect_with(options)
+            .await
+            .with_context(|| format!("opening the database {}", path.display()))?;
+        Ok(Self { pool })
+    }
+
+    /// Starts a transaction that takes the write lock at once. A plain `BEGIN` would take it on the
+    /// first write and fail if another connection wrote since the first read.
+    pub async fn begin_write(&self) -> Result<Transaction<'static, Sqlite>> {
+        self.pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .context("starting a write to the database")
+    }
+
+    pub async fn stored_config(&self) -> Result<Stored> {
+        let mut tx = self.pool.begin().await?;
+        Stored::read(&mut tx).await
     }
 
     /// Finishes pending writes and closes every connection.
