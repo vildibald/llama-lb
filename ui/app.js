@@ -3,10 +3,12 @@ import { h, message } from "./dom.js";
 import { account } from "./pages/account.js";
 import { dashboard } from "./pages/dashboard.js";
 import { login } from "./pages/login.js";
+import { performance } from "./pages/performance.js";
 
 /** Pages by the first part of the URL's hash. The rest of it are their parameters. */
 const PAGES = {
   dashboard: { title: "Dashboard", render: dashboard },
+  performance: { title: "Performance", render: performance },
   account: { title: "Account", render: account },
 };
 
