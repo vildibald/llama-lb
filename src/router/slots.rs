@@ -11,6 +11,8 @@ use std::{
     },
 };
 
+use tokio::sync::Notify;
+
 use crate::config::Config;
 
 /// The slots of one backend.
@@ -19,14 +21,16 @@ pub struct Pool {
     pub id: String,
     capacity: AtomicU32,
     in_flight: AtomicU32,
+    released: Arc<Notify>,
 }
 
 impl Pool {
-    fn new(id: &str) -> Self {
+    fn new(id: &str, released: &Arc<Notify>) -> Self {
         Self {
             id: id.to_owned(),
             capacity: AtomicU32::new(0),
             in_flight: AtomicU32::new(0),
+            released: Arc::clone(released),
         }
     }
 
@@ -75,6 +79,7 @@ impl SlotGuard {
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         self.pool.in_flight.fetch_sub(1, Ordering::AcqRel);
+        self.pool.released.notify_waiters();
     }
 }
 
@@ -84,6 +89,8 @@ pub struct Pools {
     by_id: Mutex<HashMap<String, Arc<Pool>>>,
     /// Breaks ties between equally loaded backends.
     pub cursor: AtomicUsize,
+    /// Signalled whenever a slot becomes free on any backend.
+    pub released: Arc<Notify>,
 }
 
 impl Pools {
@@ -99,7 +106,7 @@ impl Pools {
             .map(|backend| {
                 let pool = by_id
                     .entry(backend.id.clone())
-                    .or_insert_with(|| Arc::new(Pool::new(&backend.id)));
+                    .or_insert_with(|| Arc::new(Pool::new(&backend.id, &self.released)));
                 // Below the number of running requests, this only stops new ones.
                 pool.capacity.store(backend.slots, Ordering::Release);
                 Arc::clone(pool)
