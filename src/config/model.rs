@@ -1,6 +1,7 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    time::Duration,
 };
 
 use ipnet::IpNet;
@@ -133,6 +134,12 @@ impl Default for Routing {
             model_fallback: true,
             openrouter_fallback: true,
         }
+    }
+}
+
+impl Routing {
+    pub const fn queue_wait(&self) -> Duration {
+        Duration::from_millis(self.queue_wait_ms)
     }
 }
 

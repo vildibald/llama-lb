@@ -195,7 +195,12 @@ async fn a_client_that_disconnects_frees_its_slot() {
 async fn answers_429_when_all_slots_are_taken() {
     let mock = Mock::start().await;
     mock.hold(true);
-    let server = with_backends([&mock; 3]).await;
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.routing.model_fallback = false;
+        c.backends[2].base_url = url;
+    })
+    .await;
     let mut running = Vec::new();
     for _ in 0..4 {
         running.push(server.post("/v1/messages", &chat("model-b", true)).await);
@@ -243,6 +248,7 @@ async fn gives_up_after_max_attempts() {
     let url = mock.url();
     let server = TestServer::start(|c| {
         c.routing.max_attempts = 1;
+        c.backends[2].enabled = false;
         c.backends[0].base_url.clone_from(&url);
         c.backends[1].base_url = url;
     })
@@ -338,4 +344,30 @@ async fn rejects_requests_it_cannot_route() {
         anonymous.send().await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn falls_back_to_another_model() {
+    let mock = Mock::start().await;
+    let url = mock.url();
+    let dead = dead_url().await;
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url.clone_from(&dead);
+        c.backends[1].base_url = dead;
+        c.backends[2].base_url = url;
+    })
+    .await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "b1");
+    assert_eq!(response.headers()["x-llama-lb-route"], "model_fallback");
+    assert_eq!(mock.requests()[0].body["model"], "model-b");
+
+    // Another model would count differently.
+    let response = server
+        .post("/v1/messages/count_tokens", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 }

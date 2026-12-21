@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::{
     config::{Api, Backend, Model},
     error::ApiError,
-    router::{self, RouteKind, SlotGuard},
+    router::{self, Plan, RouteKind, SlotGuard},
     state::{App, Caller},
 };
 
@@ -77,31 +77,61 @@ async fn forward(
         .map_err(|error| ApiError::BadRequest(format!("the body is not a JSON object: {error}")))?;
     let model = requested_model(&caller, &body)?;
 
-    let config = caller.snapshot.config();
-    let mut tried = Vec::new();
+    if !endpoint.takes_slot {
+        return count(app, &caller, model, endpoint, headers, body).await;
+    }
+
+    let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
+    let mut plan = Plan::new(&caller.snapshot, &caller.key, model, endpoint.api);
     let mut failure = None;
-    while tried.len() < config.routing.max_attempts as usize {
-        let Some((backend, slot)) = next_backend(&caller, model, endpoint, &tried) else {
+    while plan.tried.len() < max_attempts {
+        let Some(choice) = plan.next().await else {
             break;
         };
-        let name = backend.upstream_model.as_ref().unwrap_or(&backend.model);
-        body.insert("model".to_owned(), name.as_str().into());
-        match send(app, backend, endpoint, headers, &body).await {
-            Ok(response) => return Ok(respond(response, &backend.id, RouteKind::Primary, slot)),
+        match send(app, choice.backend, endpoint, headers, &mut body).await {
+            Ok(response) => {
+                let id = &choice.backend.id;
+                return Ok(respond(response, id, choice.route, Some(choice.slot)));
+            }
             Err(error) => {
-                // Not a word about the backend to the client, whose key may be anyone's.
-                tracing::warn!(backend = backend.id, "request failed: {error}");
-                let timed_out = matches!(error, SendError::TimedOut);
                 failure = Some(error);
-                if timed_out {
+                if matches!(failure, Some(SendError::TimedOut)) {
                     // The client has waited long enough, and another try could take as long again.
                     break;
                 }
-                tried.push(backend.id.clone());
+                plan.tried.push(choice.backend.id.clone());
             }
         }
     }
-    Err(no_target(&caller, model, endpoint, failure.as_ref()))
+    Err(match failure {
+        Some(error) => error.for_client(model),
+        None if plan.is_only_full() => ApiError::Busy,
+        None => unavailable(model),
+    })
+}
+
+/// Counts tokens on a backend of the requested model. This needs no slot, and no other model could
+/// stand in, because it may count differently.
+async fn count(
+    app: &App,
+    caller: &Caller,
+    model: &Model,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    mut body: Map<String, Value>,
+) -> Result<Response, ApiError> {
+    let mut result = Err(unavailable(model));
+    for (backend, _) in router::candidates(&caller.snapshot, &model.name, endpoint.api, &[]) {
+        match send(app, backend, endpoint, headers, &mut body).await {
+            Ok(response) => return Ok(respond(response, &backend.id, RouteKind::Primary, None)),
+            Err(error) => result = Err(error.for_client(model)),
+        }
+    }
+    result
+}
+
+fn unavailable(model: &Model) -> ApiError {
+    ApiError::Unavailable(format!("no backend for {} is available", model.name))
 }
 
 /// The model the request names, if it exists and the key may use it.
@@ -120,43 +150,6 @@ fn requested_model<'a>(
         .ok_or_else(|| ApiError::ModelNotFound(name.to_owned()))
 }
 
-fn next_backend<'a>(
-    caller: &'a Caller,
-    model: &Model,
-    endpoint: Endpoint,
-    tried: &[String],
-) -> Option<(&'a Backend, Option<SlotGuard>)> {
-    let snapshot = &caller.snapshot;
-    if endpoint.takes_slot {
-        let (backend, slot) = router::pick(snapshot, &model.name, endpoint.api, tried)?;
-        Some((backend, Some(slot)))
-    } else {
-        let candidates = router::candidates(snapshot, &model.name, endpoint.api, tried);
-        Some((candidates.first()?.0, None))
-    }
-}
-
-fn no_target(
-    caller: &Caller,
-    model: &Model,
-    endpoint: Endpoint,
-    failure: Option<&SendError>,
-) -> ApiError {
-    let unavailable =
-        || ApiError::Unavailable(format!("no backend for {} is available", model.name));
-    match failure {
-        Some(SendError::TimedOut) => ApiError::Unavailable(format!(
-            "the backend for {} did not answer in time",
-            model.name
-        )),
-        Some(_) => unavailable(),
-        None if router::candidates(&caller.snapshot, &model.name, endpoint.api, &[]).is_empty() => {
-            unavailable()
-        }
-        None => ApiError::Busy,
-    }
-}
-
 /// Why an attempt failed before anything reached the client.
 #[derive(Debug, thiserror::Error)]
 enum SendError {
@@ -170,7 +163,36 @@ enum SendError {
     Status(reqwest::StatusCode),
 }
 
+impl SendError {
+    /// Says nothing about the backend, since not every client should know the machines.
+    fn for_client(&self, model: &Model) -> ApiError {
+        match self {
+            Self::TimedOut => ApiError::Unavailable(format!(
+                "the backend for {} did not answer in time",
+                model.name
+            )),
+            _ => unavailable(model),
+        }
+    }
+}
+
 async fn send(
+    app: &App,
+    backend: &Backend,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    body: &mut Map<String, Value>,
+) -> Result<reqwest::Response, SendError> {
+    let name = backend.upstream_model.as_ref().unwrap_or(&backend.model);
+    body.insert("model".to_owned(), name.as_str().into());
+    let result = try_send(app, backend, endpoint, headers, body).await;
+    if let Err(error) = &result {
+        tracing::warn!(backend = backend.id, "request failed: {error}");
+    }
+    result
+}
+
+async fn try_send(
     app: &App,
     backend: &Backend,
     endpoint: Endpoint,
