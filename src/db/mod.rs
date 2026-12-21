@@ -1,5 +1,6 @@
 //! SQLite storage.
 
+mod admins;
 mod overrides;
 
 use std::{
@@ -13,6 +14,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
+pub use admins::Admin;
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 
 /// The time format of every table: Unix milliseconds.
