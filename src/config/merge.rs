@@ -74,6 +74,9 @@ pub trait Entity: Serialize + DeserializeOwned + Clone {
     fn id(&self) -> &str;
 
     fn api_key(&mut self) -> Option<&mut Option<Secret>>;
+
+    /// All entities of this kind.
+    fn all(config: &Config) -> &[Self];
 }
 
 impl Entity for Model {
@@ -87,6 +90,10 @@ impl Entity for Model {
     fn api_key(&mut self) -> Option<&mut Option<Secret>> {
         None
     }
+
+    fn all(config: &Config) -> &[Self] {
+        &config.models
+    }
 }
 
 impl Entity for Backend {
@@ -99,6 +106,10 @@ impl Entity for Backend {
     fn api_key(&mut self) -> Option<&mut Option<Secret>> {
         Some(&mut self.api_key)
     }
+
+    fn all(config: &Config) -> &[Self] {
+        &config.backends
+    }
 }
 
 impl Entity for OpenRouterAccount {
@@ -110,6 +121,10 @@ impl Entity for OpenRouterAccount {
 
     fn api_key(&mut self) -> Option<&mut Option<Secret>> {
         Some(&mut self.api_key)
+    }
+
+    fn all(config: &Config) -> &[Self] {
+        &config.openrouter.accounts
     }
 }
 

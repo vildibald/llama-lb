@@ -52,6 +52,13 @@ pub struct Live {
 pub enum ChangeError {
     #[error("invalid configuration:\n  {}", .0.join("\n  "))]
     Invalid(Vec<String>),
+    /// The request itself makes no sense.
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0} does not exist")]
+    NotFound(String),
+    #[error("{0} already exists")]
+    Exists(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -95,11 +102,21 @@ impl Live {
         Ok(())
     }
 
-    /// Stores changes and puts them into use, or does neither if the result would be invalid.
+    #[cfg(test)]
     pub async fn change(&self, changes: &[Change]) -> Result<Arc<Snapshot>, ChangeError> {
+        self.change_with(|_, _| Ok(changes.to_vec())).await
+    }
+
+    /// Stores changes and puts them into use, or does neither if the result would be invalid. The
+    /// changes may depend on what is stored: nothing else can change it in between.
+    pub async fn change_with(
+        &self,
+        changes: impl FnOnce(&Snapshot, &Stored) -> Result<Vec<Change>, ChangeError> + Send,
+    ) -> Result<Arc<Snapshot>, ChangeError> {
         let file = self.file.lock().await;
         let mut tx = self.db.begin_write().await?;
-        for change in changes {
+        let stored = Stored::read(&mut tx).await?;
+        for change in changes(&self.snapshot(), &stored)? {
             change.apply(&mut tx).await?;
         }
         let stored = Stored::read(&mut tx).await?;
@@ -420,7 +437,7 @@ mod tests {
             patch: patch(json!({"enabled": false})),
             ..ApiKeyRow::default()
         };
-        live.change(&[Change::PutKey(new), Change::PutKey(changed.clone())])
+        live.change(&[Change::PutKey(new.clone()), Change::PutKey(changed.clone())])
             .await
             .unwrap();
         let snapshot = live.snapshot();
@@ -431,7 +448,10 @@ mod tests {
         assert_eq!((phone.name.as_str(), phone.enabled), ("Phone", true));
 
         live.change(&[
-            Change::ResetKey("phone".into()),
+            Change::PutKey(ApiKeyRow {
+                deleted: true,
+                ..new
+            }),
             Change::PutKey(ApiKeyRow {
                 deleted: true,
                 ..changed

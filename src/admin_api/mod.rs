@@ -1,7 +1,13 @@
 //! The API of the admin UI.
 
+mod api_keys;
+mod entities;
 mod error;
+mod probe;
 mod session;
+mod settings;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
@@ -12,13 +18,25 @@ use axum::{
 
 pub use error::AdminError;
 
-use crate::state::App;
+use crate::{
+    config::{Backend, Model, OpenRouterAccount},
+    state::App,
+};
 
 pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let protected = Router::new()
         .route("/me", get(session::me))
         .route("/me/password", post(session::change_password))
         .route("/logout", post(session::logout))
+        .nest("/backends", entities::routes::<Backend>())
+        .route("/backends/{id}/check", post(probe::check_backend))
+        .nest("/models", entities::routes::<Model>())
+        .nest("/openrouter", entities::routes::<OpenRouterAccount>())
+        .route("/openrouter/{id}/test", post(probe::test_openrouter))
+        .nest("/keys", api_keys::routes())
+        .route("/settings", get(settings::get).patch(settings::update))
+        .route("/settings/reset", post(settings::reset))
+        .route("/config/effective", get(settings::effective))
         .layer(middleware::from_fn_with_state(
             Arc::clone(app),
             session::require_admin,

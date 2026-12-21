@@ -18,7 +18,7 @@ use axum::{
 use serde_json::json;
 
 use self::forward::Endpoint;
-use crate::{config::Api, error::ApiError, state::App};
+use crate::{config::Api, state::App};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()

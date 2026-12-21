@@ -82,7 +82,6 @@ pub enum Change {
     /// Forget the stored changes, which brings back the YAML values or removes a new entity.
     Reset(Kind, String),
     PutKey(ApiKeyRow),
-    ResetKey(String),
 }
 
 /// Everything stored, at one point in time.
@@ -155,9 +154,6 @@ impl Change {
             .bind(row.deleted)
             .bind(now_ms())
             .execute(db),
-            Self::ResetKey(id) => sqlx::query("DELETE FROM api_keys WHERE id = ?")
-                .bind(id)
-                .execute(db),
         }
         .await
         .context("saving the config")?;

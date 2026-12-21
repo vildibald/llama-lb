@@ -6,7 +6,9 @@ mod secret;
 mod validate;
 mod yaml;
 
-pub use merge::{Merged, Origin, Origins, merge, secret_owner};
+#[cfg(test)]
+pub use merge::Origins;
+pub use merge::{Entity, Merged, Origin, merge, secret_owner};
 pub use model::*;
 pub use secret::Secret;
 pub use yaml::load;

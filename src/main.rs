@@ -2,8 +2,7 @@
 
 #![allow(
     dead_code,
-    unused_imports,
-    reason = "some parts are ahead of their users; to be removed with the admin API, #19"
+    reason = "history is written but not read yet, see #20 and #21"
 )]
 
 mod admin_api;
@@ -15,6 +14,7 @@ mod db;
 mod error;
 mod health;
 mod healthcheck;
+mod keys;
 mod live;
 mod logging;
 mod metrics;
