@@ -359,7 +359,7 @@ fn respond(
             hide_usage,
         }
     } else {
-        Format::Whole(Vec::new())
+        Format::whole()
     };
     *response.body_mut() = relay::body(upstream.bytes_stream(), format, recording, slot);
     response
