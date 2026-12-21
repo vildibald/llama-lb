@@ -19,7 +19,22 @@ pub enum Format {
         /// Drop the usage event, which the client did not ask for.
         hide_usage: bool,
     },
-    Whole(Vec<u8>),
+    Whole {
+        collected: Vec<u8>,
+        /// The latest chunk, held back until the next one or the end arrives. The server stops
+        /// reading an answer when its announced length is reached, so the end has to be noticed
+        /// before the last chunk is passed on.
+        held: Bytes,
+    },
+}
+
+impl Format {
+    pub const fn whole() -> Self {
+        Self::Whole {
+            collected: Vec::new(),
+            held: Bytes::new(),
+        }
+    }
 }
 
 /// Holds the slot until the answer is complete or the client is gone.
@@ -77,11 +92,11 @@ where
 impl<S> Relay<S> {
     fn read(&mut self, chunk: Bytes) -> Bytes {
         match &mut self.format {
-            Format::Whole(collected) => {
+            Format::Whole { collected, held } => {
                 if collected.len() + chunk.len() <= MAX_WHOLE {
                     collected.extend_from_slice(&chunk);
                 }
-                chunk
+                std::mem::replace(held, chunk)
             }
             Format::Events {
                 splitter,
@@ -105,11 +120,11 @@ impl<S> Relay<S> {
 
     fn end(&mut self) -> Bytes {
         match &mut self.format {
-            Format::Whole(collected) => {
+            Format::Whole { collected, held } => {
                 if let Ok(answer) = serde_json::from_slice(collected) {
                     self.recording.meter.whole(&answer);
                 }
-                Bytes::new()
+                std::mem::take(held)
             }
             Format::Events { splitter, .. } => splitter.finish().into(),
         }

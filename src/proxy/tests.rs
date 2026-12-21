@@ -641,3 +641,18 @@ async fn slot_usage_belongs_to_the_api_key_and_the_serving_model() {
     let saved = server.app.db.slot_minutes(0, i64::MAX).await.unwrap();
     assert_eq!(saved.iter().map(|m| m.requests).sum::<i64>(), 3);
 }
+
+#[tokio::test]
+async fn records_an_answer_that_is_not_streamed() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let response = server.post(path, &chat("model-b", false)).await;
+        assert!(response.headers().contains_key("content-length"));
+        response.json::<Value>().await.unwrap();
+        eventually(|| server.in_flight() == 0).await;
+        let record = server.app.metrics.recent("b1").pop().unwrap();
+        assert_eq!((record.status, record.error), (200, None), "{path}");
+        assert!(record.sample.completion_tokens.is_some(), "{path}");
+    }
+}
