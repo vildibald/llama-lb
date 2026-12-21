@@ -95,6 +95,23 @@ fn cookie(app: &App, token: &str, max_age: i64) -> String {
     )
 }
 
+impl Session {
+    /// Checks the session again, for answers that go on for a long time.
+    pub async fn is_current(&self, app: &App) -> bool {
+        app.sessions.is_current(&self.claims)
+            && matches!(admin(app, &self.claims).await, Ok(Some(_)))
+    }
+}
+
+/// The admin a session belongs to, unless something has ended the session.
+async fn admin(app: &App, claims: &Claims) -> Result<Option<Admin>, AdminError> {
+    let Ok(id) = claims.sub.parse() else {
+        return Ok(None);
+    };
+    let admin = app.db.admin_by_id(id).await?;
+    Ok(admin.filter(|admin| !admin.disabled && admin.token_version == claims.ver))
+}
+
 /// Lets a request pass only with a valid session.
 pub async fn require_admin(
     State(app): State<Arc<App>>,
@@ -104,13 +121,7 @@ pub async fn require_admin(
     let unauthorized = || AdminError::new(StatusCode::UNAUTHORIZED, "not logged in");
     let (token, from_cookie) = token(request.headers()).ok_or_else(unauthorized)?;
     let claims = app.sessions.verify(token).ok_or_else(unauthorized)?;
-    let id = claims.sub.parse().map_err(|_| unauthorized())?;
-    let admin = app
-        .db
-        .admin_by_id(id)
-        .await?
-        .filter(|admin| !admin.disabled && admin.token_version == claims.ver)
-        .ok_or_else(unauthorized)?;
+    let admin = admin(&app, &claims).await?.ok_or_else(unauthorized)?;
     // Another site cannot set this header, so it cannot use a browser's cookie for a change.
     let is_write = !matches!(*request.method(), Method::GET | Method::HEAD);
     let requested_with = request.headers().get("x-requested-with");

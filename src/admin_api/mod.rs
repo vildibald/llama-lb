@@ -3,6 +3,8 @@
 mod api_keys;
 mod entities;
 mod error;
+mod history;
+mod overview;
 mod probe;
 mod session;
 mod settings;
@@ -37,6 +39,11 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/settings", get(settings::get).patch(settings::update))
         .route("/settings/reset", post(settings::reset))
         .route("/config/effective", get(settings::effective))
+        .route("/overview", get(overview::get))
+        .route("/events", get(overview::events))
+        .route("/stats", get(history::stats))
+        .route("/logs", get(history::logs))
+        .route("/backend-events", get(history::backend_events))
         .layer(middleware::from_fn_with_state(
             Arc::clone(app),
             session::require_admin,

@@ -5,13 +5,18 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use serde::Serialize;
 use tokio::{
     sync::mpsc::{self, error::TrySendError},
     time::Instant,
 };
 
 use super::{Meter, Sample};
-use crate::{config::Api, db::now_ms, router::RouteKind};
+use crate::{
+    config::Api,
+    db::{Stats, now_ms},
+    router::RouteKind,
+};
 
 /// Requests kept per target for the live numbers.
 const RECENT: usize = 500;
@@ -49,6 +54,14 @@ impl Record {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct Speeds {
+    pub requests: usize,
+    pub prefill: Stats,
+    pub tg: Stats,
+    pub ttft_ms: Stats,
+}
+
 /// Receives the records of all requests.
 #[derive(Debug)]
 pub struct Metrics {
@@ -84,7 +97,27 @@ impl Metrics {
         drop(recent);
     }
 
+    /// Speeds of the requests that finished on a target since a time, up to the last 500.
+    pub fn speeds(&self, target: &str, since: i64) -> Speeds {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let samples: Vec<_> = recent
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter(|record| record.finished_at() >= since)
+            .map(|record| record.sample)
+            .collect();
+        drop(recent);
+        Speeds {
+            requests: samples.len(),
+            prefill: Stats::of(samples.iter().filter_map(|s| s.prefill_tps)),
+            tg: Stats::of(samples.iter().filter_map(|s| s.tg_tps)),
+            ttft_ms: Stats::of(samples.iter().filter_map(|s| s.ttft_ms.map(f64::from))),
+        }
+    }
+
     /// The last requests of a target, oldest first.
+    #[cfg(test)]
     pub fn recent(&self, target: &str) -> Vec<Record> {
         let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         recent

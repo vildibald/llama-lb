@@ -42,6 +42,7 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
         .await
         .with_context(|| format!("listening on {addr}"))?;
     tracing::info!(%addr, "listening");
+    let shutdown = state.shutdown.clone();
     axum::serve(
         listener,
         app(state).into_make_service_with_connect_info::<SocketAddr>(),
@@ -52,6 +53,7 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
             _ = interrupt.recv() => {}
         }
         tracing::info!("shutting down");
+        shutdown.send_replace(true);
     })
     .await
     .context("serving")

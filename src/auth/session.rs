@@ -65,8 +65,13 @@ impl Sessions {
         let claims = decode::<Claims>(token, &self.decoding, &validation)
             .ok()?
             .claims;
+        self.is_current(&claims).then_some(claims)
+    }
+
+    /// Whether a session that was valid before has neither expired nor been logged out.
+    pub fn is_current(&self, claims: &Claims) -> bool {
         let revoked = self.revoked.lock().unwrap_or_else(PoisonError::into_inner);
-        (!revoked.contains_key(&claims.jti)).then_some(claims)
+        claims.exp > now_ms() / 1000 && !revoked.contains_key(&claims.jti)
     }
 
     pub fn revoke(&self, claims: &Claims) {
