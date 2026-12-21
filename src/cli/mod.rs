@@ -11,14 +11,19 @@ use std::{
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::oneshot,
+};
 
 use crate::{
     config::{self, Config},
     db::Db,
     health, healthcheck,
     live::Live,
-    logging, server,
+    logging,
+    metrics::{self, Metrics},
+    server,
     state::App,
 };
 
@@ -91,11 +96,19 @@ impl Cli {
         let hangup = signal(SignalKind::hangup())?;
         let live = Arc::new(Live::load(&self.config, config, db.clone()).await?);
         let watcher = tokio::spawn(Arc::clone(&live).watch(hangup));
-        let app = Arc::new(App::new(live, db.clone())?);
+        let (metrics, records) = Metrics::new();
+        let (stop, stopped) = oneshot::channel();
+        let writer = tokio::spawn(metrics::write_log(db.clone(), records, stopped));
+        let app = Arc::new(App::new(live, db.clone(), metrics)?);
+        let maintenance = tokio::spawn(metrics::maintain(Arc::clone(&app)));
         let health = tokio::spawn(health::run(Arc::clone(&app)));
         let result = server::serve(listen, app).await;
         watcher.abort();
         health.abort();
+        maintenance.abort();
+        // The last requests are saved before the database closes.
+        let _ = stop.send(());
+        writer.await?;
         db.close().await;
         result
     }

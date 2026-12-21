@@ -5,13 +5,18 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use tokio::time::Instant;
+use tokio::{
+    sync::mpsc::{self, error::TrySendError},
+    time::Instant,
+};
 
 use super::{Meter, Sample};
 use crate::{config::Api, db::now_ms, router::RouteKind};
 
 /// Requests kept per target for the live numbers.
 const RECENT: usize = 500;
+/// Requests waiting to be saved.
+const LOG_QUEUE: usize = 10_000;
 /// Model names come from clients and can have any length.
 const MAX_MODEL_CHARS: usize = 200;
 /// The status nginx logs when the client closes the connection.
@@ -38,14 +43,35 @@ pub struct Record {
     pub error: Option<String>,
 }
 
+impl Record {
+    pub fn finished_at(&self) -> i64 {
+        self.ts + i64::from(self.duration_ms)
+    }
+}
+
 /// Receives the records of all requests.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Metrics {
     recent: Mutex<HashMap<String, VecDeque<Record>>>,
+    log: mpsc::Sender<Record>,
 }
 
 impl Metrics {
+    /// Also returns the records to be saved, for [`write_log`](super::write_log).
+    pub fn new() -> (Arc<Self>, mpsc::Receiver<Record>) {
+        let (log, records) = mpsc::channel(LOG_QUEUE);
+        let metrics = Self {
+            recent: Mutex::default(),
+            log,
+        };
+        (Arc::new(metrics), records)
+    }
+
     fn add(&self, record: Record) {
+        // Losing a line of the log is better than making a request wait for the disk.
+        if let Err(TrySendError::Full(_)) = self.log.try_send(record.clone()) {
+            tracing::warn!("the request log cannot keep up, a request was not logged");
+        }
         let Some(target) = record.target.clone() else {
             return;
         };
@@ -150,7 +176,7 @@ mod tests {
 
     #[test]
     fn records_every_way_a_request_can_end() {
-        let metrics = Arc::default();
+        let (metrics, _log) = Metrics::new();
         recording(&metrics).finish(None);
         recording(&metrics).finish(Some("cut off".into()));
         drop(recording(&metrics));
@@ -173,8 +199,21 @@ mod tests {
     }
 
     #[test]
+    fn a_full_log_queue_does_not_block() {
+        let (metrics, mut log) = Metrics::new();
+        for _ in 0..LOG_QUEUE + 5 {
+            recording(&metrics).finish(None);
+        }
+        let mut logged = 0;
+        while log.try_recv().is_ok() {
+            logged += 1;
+        }
+        assert_eq!(logged, LOG_QUEUE);
+    }
+
+    #[test]
     fn keeps_a_limited_number_of_requests() {
-        let metrics = Arc::default();
+        let (metrics, _log) = Metrics::new();
         for i in 0..RECENT + 10 {
             let mut recording = recording(&metrics);
             recording.record.ts = i64::try_from(i).unwrap();

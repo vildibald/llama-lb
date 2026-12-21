@@ -2,6 +2,7 @@
 
 mod admins;
 mod events;
+mod log;
 mod overrides;
 
 use std::{
@@ -17,6 +18,7 @@ use sqlx::{
 
 pub use admins::Admin;
 pub use events::BackendEvent;
+pub use log::{MINUTE_MS, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 
 /// The time format of every table: Unix milliseconds.

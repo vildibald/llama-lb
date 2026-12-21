@@ -203,6 +203,15 @@ pub enum Api {
     Anthropic,
 }
 
+impl Api {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
 fn all_apis() -> Vec<Api> {
     vec![Api::OpenAi, Api::Anthropic]
 }
