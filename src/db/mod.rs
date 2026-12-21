@@ -1,6 +1,7 @@
 //! SQLite storage.
 
 mod admins;
+mod events;
 mod overrides;
 
 use std::{
@@ -15,6 +16,7 @@ use sqlx::{
 };
 
 pub use admins::Admin;
+pub use events::BackendEvent;
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 
 /// The time format of every table: Unix milliseconds.

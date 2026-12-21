@@ -32,8 +32,9 @@ pub fn candidates<'a>(
 ) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
     let mut candidates: Vec<_> = snapshot
         .backends()
-        .filter(|(backend, _)| {
+        .filter(|(backend, pool)| {
             backend.enabled
+                && !pool.health.is_down()
                 && backend.model == model
                 && backend.api.contains(&api)
                 && !tried.contains(&backend.id)

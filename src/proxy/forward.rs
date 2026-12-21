@@ -12,8 +12,9 @@ use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 
 use crate::{
-    config::{Api, Backend, Model},
+    config::{Api, Backend, Model, Secret},
     error::ApiError,
+    health,
     router::{self, Plan, RouteKind, SlotGuard},
     state::{App, Caller},
 };
@@ -88,12 +89,18 @@ async fn forward(
         let Some(choice) = plan.next().await else {
             break;
         };
-        match send(app, choice.backend, endpoint, headers, &mut body).await {
+        let target = Target::local(choice.backend, endpoint);
+        match send(app, &target, headers, &mut body).await {
             Ok(response) => {
                 let id = &choice.backend.id;
                 return Ok(respond(response, id, choice.route, Some(choice.slot)));
             }
             Err(error) => {
+                if let SendError::Connect(reason) = &error
+                    && caller.snapshot.config().health.mark_dead_on_connect_error
+                {
+                    health::report(app, choice.slot.pool(), &Err(reason.clone())).await;
+                }
                 failure = Some(error);
                 if matches!(failure, Some(SendError::TimedOut)) {
                     // The client has waited long enough, and another try could take as long again.
@@ -102,6 +109,14 @@ async fn forward(
                 plan.tried.push(choice.backend.id.clone());
             }
         }
+    }
+    if !matches!(failure, Some(SendError::TimedOut))
+        && let Some(target) = Target::openrouter(&caller, endpoint)
+    {
+        return match send(app, &target, headers, &mut body).await {
+            Ok(response) => Ok(respond(response, &target.name, RouteKind::OpenRouter, None)),
+            Err(error) => Err(error.for_client(model)),
+        };
     }
     Err(match failure {
         Some(error) => error.for_client(model),
@@ -122,7 +137,8 @@ async fn count(
 ) -> Result<Response, ApiError> {
     let mut result = Err(unavailable(model));
     for (backend, _) in router::candidates(&caller.snapshot, &model.name, endpoint.api, &[]) {
-        match send(app, backend, endpoint, headers, &mut body).await {
+        let target = Target::local(backend, endpoint);
+        match send(app, &target, headers, &mut body).await {
             Ok(response) => return Ok(respond(response, &backend.id, RouteKind::Primary, None)),
             Err(error) => result = Err(error.for_client(model)),
         }
@@ -153,12 +169,12 @@ fn requested_model<'a>(
 /// Why an attempt failed before anything reached the client.
 #[derive(Debug, thiserror::Error)]
 enum SendError {
-    #[error("cannot connect: {0:?}")]
-    Connect(reqwest::Error),
+    #[error("cannot connect: {0}")]
+    Connect(String),
     #[error("no answer in time")]
     TimedOut,
-    #[error("connection lost: {0:?}")]
-    Lost(reqwest::Error),
+    #[error("connection lost: {0}")]
+    Lost(String),
     #[error("answered {0}")]
     Status(reqwest::StatusCode),
 }
@@ -176,50 +192,96 @@ impl SendError {
     }
 }
 
+/// Where a request is sent.
+struct Target<'a> {
+    /// The backend's id, or `openrouter:` and the account.
+    name: String,
+    url: String,
+    api_key: Option<&'a Secret>,
+    /// The name of the model there.
+    model: &'a str,
+}
+
+impl<'a> Target<'a> {
+    fn local(backend: &'a Backend, endpoint: Endpoint) -> Self {
+        Self {
+            name: backend.id.clone(),
+            url: format!(
+                "{}{}",
+                backend.base_url.trim_end_matches('/'),
+                endpoint.path
+            ),
+            api_key: backend.api_key.as_ref(),
+            model: backend.upstream_model.as_ref().unwrap_or(&backend.model),
+        }
+    }
+
+    /// The account and model for this API key, if it may use OpenRouter at all.
+    ///
+    /// OpenRouter accepts both wire formats, so requests need no translation.
+    fn openrouter(caller: &'a Caller, endpoint: Endpoint) -> Option<Self> {
+        let (config, key) = (caller.snapshot.config(), &caller.key);
+        if !config.routing.openrouter_fallback || !key.openrouter_fallback {
+            return None;
+        }
+        let openrouter = &config.openrouter;
+        let id = key
+            .openrouter_account
+            .as_ref()
+            .or(openrouter.default_account.as_ref())?;
+        let account = openrouter.accounts.iter().find(|a| a.id == *id)?;
+        // The configured URL already ends with the version.
+        let path = endpoint.path.trim_start_matches("/v1");
+        Some(Self {
+            name: format!("openrouter:{id}"),
+            url: format!("{}{path}", openrouter.base_url.trim_end_matches('/')),
+            api_key: account.api_key.as_ref(),
+            model: key
+                .openrouter_model
+                .as_ref()
+                .unwrap_or(&account.default_model),
+        })
+    }
+}
+
 async fn send(
     app: &App,
-    backend: &Backend,
-    endpoint: Endpoint,
+    target: &Target<'_>,
     headers: &HeaderMap,
     body: &mut Map<String, Value>,
 ) -> Result<reqwest::Response, SendError> {
-    let name = backend.upstream_model.as_ref().unwrap_or(&backend.model);
-    body.insert("model".to_owned(), name.as_str().into());
-    let result = try_send(app, backend, endpoint, headers, body).await;
+    body.insert("model".to_owned(), target.model.into());
+    let result = try_send(app, target, headers, body).await;
     if let Err(error) = &result {
-        tracing::warn!(backend = backend.id, "request failed: {error}");
+        tracing::warn!(to = target.name, "request failed: {error}");
     }
     result
 }
 
 async fn try_send(
     app: &App,
-    backend: &Backend,
-    endpoint: Endpoint,
+    target: &Target<'_>,
     headers: &HeaderMap,
     body: &Map<String, Value>,
 ) -> Result<reqwest::Response, SendError> {
-    let url = format!(
-        "{}{}",
-        backend.base_url.trim_end_matches('/'),
-        endpoint.path
-    );
-    let mut request = app.http.post(url).json(body);
+    let mut request = app.http.post(&target.url).json(body);
     for name in &FORWARDED_HEADERS {
         if let Some(value) = headers.get(name) {
             request = request.header(name, value);
         }
     }
-    if let Some(key) = &backend.api_key {
+    if let Some(key) = target.api_key {
         request = request.bearer_auth(key.expose());
     }
     let response = request.send().await.map_err(|error| {
+        // With its causes, which say what actually went wrong.
+        let reason = |error| format!("{:#}", anyhow::Error::from(error));
         if error.is_connect() {
-            SendError::Connect(error)
+            SendError::Connect(reason(error.without_url()))
         } else if error.is_timeout() {
             SendError::TimedOut
         } else {
-            SendError::Lost(error)
+            SendError::Lost(reason(error.without_url()))
         }
     })?;
     // The answers of an engine that is starting or stopping, and of a proxy in front of a dead one.

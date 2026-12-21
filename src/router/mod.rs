@@ -1,9 +1,11 @@
 //! Decides which backend serves a request.
 
+mod health;
 mod plan;
 mod select;
 mod slots;
 
+pub use health::{Health, State};
 pub use plan::Plan;
 pub use select::{candidates, pick};
 pub use slots::{Pool, Pools, SlotGuard};
@@ -15,6 +17,8 @@ pub enum RouteKind {
     Primary,
     /// A backend of another model, because the requested one had no free slot.
     ModelFallback,
+    /// OpenRouter, because no local slot was free.
+    OpenRouter,
 }
 
 impl RouteKind {
@@ -22,6 +26,7 @@ impl RouteKind {
         match self {
             Self::Primary => "primary",
             Self::ModelFallback => "model_fallback",
+            Self::OpenRouter => "openrouter",
         }
     }
 }

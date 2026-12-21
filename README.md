@@ -2,7 +2,7 @@
 
 A slot-aware load balancer and API gateway for self-hosted LLM engines, written in Rust.
 
-> Early development: requests are balanced over local backends, but there is no OpenRouter fallback and no admin UI yet. The plan and its progress are in [issue #1](https://github.com/vildibald/llama-lb/issues/1).
+> Early development: requests are balanced and fall back to OpenRouter, but there is no admin UI yet. The plan and its progress are in [issue #1](https://github.com/vildibald/llama-lb/issues/1).
 
 ## Configuration
 

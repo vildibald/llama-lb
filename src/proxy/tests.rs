@@ -4,7 +4,10 @@ use futures::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-use crate::testing::{KEY, Mock, TestServer, dead_url, eventually};
+use crate::{
+    config::{Config, OpenRouterAccount, Secret},
+    testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
+};
 
 async fn ids(server: &TestServer) -> Vec<String> {
     let body: Value = server.get("/v1/models").await.json().await.unwrap();
@@ -77,10 +80,6 @@ async fn with_backends(mocks: [&Mock; 3]) -> TestServer {
         }
     })
     .await
-}
-
-fn chat(model: &str, stream: bool) -> Value {
-    json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
 }
 
 #[tokio::test]
@@ -198,6 +197,7 @@ async fn answers_429_when_all_slots_are_taken() {
     let url = mock.url();
     let server = TestServer::start(|c| {
         c.routing.model_fallback = false;
+        c.routing.openrouter_fallback = false;
         c.backends[2].base_url = url;
     })
     .await;
@@ -248,6 +248,7 @@ async fn gives_up_after_max_attempts() {
     let url = mock.url();
     let server = TestServer::start(|c| {
         c.routing.max_attempts = 1;
+        c.routing.openrouter_fallback = false;
         c.backends[2].enabled = false;
         c.backends[0].base_url.clone_from(&url);
         c.backends[1].base_url = url;
@@ -316,6 +317,7 @@ async fn rejects_requests_it_cannot_route() {
     let server = TestServer::start(|c| {
         c.server.max_body_mb = 1;
         c.api_keys[0].models = vec!["model-a".into()];
+        c.api_keys[0].openrouter_fallback = false;
         c.backends[0].enabled = false;
         c.backends[1].enabled = false;
     })
@@ -368,6 +370,126 @@ async fn falls_back_to_another_model() {
     // Another model would count differently.
     let response = server
         .post("/v1/messages/count_tokens", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+/// No local backend is available, and OpenRouter is the mock.
+async fn only_openrouter(mock: &Mock, edit: impl FnOnce(&mut Config)) -> TestServer {
+    let url = mock.url();
+    TestServer::start(|c| {
+        c.backends.iter_mut().for_each(|b| b.enabled = false);
+        c.openrouter.base_url = format!("{url}/v1");
+        c.openrouter.accounts.push(OpenRouterAccount {
+            id: "work".into(),
+            api_key: Some(Secret::new("sk-work")),
+            default_model: "work/model".into(),
+        });
+        edit(c);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn uses_openrouter_when_no_slot_is_free() {
+    let engine = Mock::start().await;
+    engine.hold(true);
+    let cloud = Mock::start().await;
+    let (engine_url, cloud_url) = (engine.url(), cloud.url());
+    let server = TestServer::start(|c| {
+        for backend in &mut c.backends {
+            backend.base_url.clone_from(&engine_url);
+            backend.slots = 1;
+        }
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await;
+    let mut running = Vec::new();
+    for expected in ["primary", "primary", "model_fallback", "openrouter"] {
+        let response = server.post("/v1/messages", &chat("model-a", true)).await;
+        assert_eq!(response.headers()["x-llama-lb-route"], expected);
+        running.push(response);
+    }
+    let last = running.pop().unwrap();
+    assert_eq!(last.headers()["x-llama-lb-target"], "openrouter:personal");
+    assert!(last.text().await.unwrap().contains("message_stop"));
+    // It took no local slot.
+    assert_eq!(server.in_flight(), 3);
+    drop(running);
+
+    let seen = cloud.requests().remove(0);
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(seen.body["model"], "some/model");
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer sk-or-v1-0123456789abcdef"
+    );
+}
+
+#[tokio::test]
+async fn an_api_key_can_have_its_own_account_and_model() {
+    type Edit = fn(&mut Config);
+    let mock = Mock::start().await;
+    let edits: [(Edit, &str, &str); 3] = [
+        (
+            |c| c.api_keys[0].openrouter_account = Some("work".into()),
+            "Bearer sk-work",
+            "work/model",
+        ),
+        (
+            |c| c.api_keys[0].openrouter_model = Some("own/model".into()),
+            "Bearer sk-or-v1-0123456789abcdef",
+            "own/model",
+        ),
+        (
+            |c| c.openrouter.default_account = Some("work".into()),
+            "Bearer sk-work",
+            "work/model",
+        ),
+    ];
+    for (edit, key, model) in edits {
+        let server = only_openrouter(&mock, edit).await;
+        let response = server
+            .post("/v1/chat/completions", &chat("model-a", false))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = mock.requests().pop().unwrap();
+        assert_eq!(seen.headers["authorization"], key);
+        assert_eq!(seen.body["model"], model);
+    }
+}
+
+#[tokio::test]
+async fn openrouter_can_be_switched_off() {
+    let mock = Mock::start().await;
+    let edits: [fn(&mut Config); 3] = [
+        |c| c.routing.openrouter_fallback = false,
+        |c| c.api_keys[0].openrouter_fallback = false,
+        |c| c.openrouter.default_account = None,
+    ];
+    for edit in edits {
+        let server = only_openrouter(&mock, edit).await;
+        let response = server
+            .post("/v1/chat/completions", &chat("model-a", false))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    assert_eq!(mock.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn an_error_of_openrouter_reaches_the_client() {
+    let mock = Mock::start().await;
+    let server = only_openrouter(&mock, |_| {}).await;
+    // No credit left: the client should see that.
+    mock.status(402);
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYMENT_REQUIRED);
+    mock.status(503);
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
         .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 }
