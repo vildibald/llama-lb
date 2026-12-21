@@ -1,0 +1,90 @@
+//! What the request handlers share.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use axum::http::{HeaderMap, header};
+
+use crate::{
+    auth::api_key,
+    config::ApiKey,
+    db::Db,
+    error::ApiError,
+    live::{Live, Snapshot},
+};
+
+const LAST_USED_INTERVAL: Duration = Duration::from_secs(60);
+
+pub struct App {
+    pub live: Arc<Live>,
+    pub db: Db,
+    /// When `last_used_at` was last written, per API key.
+    last_used: Mutex<HashMap<String, Instant>>,
+}
+
+/// An authenticated client, with the config that applies to its request from start to end.
+pub struct Caller {
+    pub snapshot: Arc<Snapshot>,
+    pub key: ApiKey,
+}
+
+impl App {
+    pub fn new(live: Arc<Live>, db: Db) -> Self {
+        Self {
+            live,
+            db,
+            last_used: Mutex::default(),
+        }
+    }
+
+    /// Identifies the client by `Authorization: Bearer` or `x-api-key`.
+    pub fn authenticate(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
+        let bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()?.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, key)| key.trim());
+        let key = bearer
+            .or_else(|| headers.get("x-api-key")?.to_str().ok())
+            .ok_or(ApiError::Unauthorized)?;
+        self.caller(key).ok_or(ApiError::Unauthorized)
+    }
+
+    /// The owner of an API key, if the key is valid and enabled.
+    pub fn caller(&self, key: &str) -> Option<Caller> {
+        let snapshot = self.live.snapshot();
+        let key = snapshot.api_key(&api_key::hash(key))?.clone();
+        if !key.enabled {
+            return None;
+        }
+        self.touch(&key.id);
+        Some(Caller { snapshot, key })
+    }
+
+    /// Notes that a key is in use, without making the request wait for the database.
+    fn touch(&self, id: &str) {
+        let now = Instant::now();
+        {
+            let mut last_used = self
+                .last_used
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if last_used
+                .get(id)
+                .is_some_and(|&last| now - last < LAST_USED_INTERVAL)
+            {
+                return;
+            }
+            last_used.insert(id.to_owned(), now);
+        }
+        let (db, id) = (self.db.clone(), id.to_owned());
+        tokio::spawn(async move {
+            if let Err(error) = db.touch_api_key(&id).await {
+                tracing::warn!("last use of API key {id} not saved: {error:#}");
+            }
+        });
+    }
+}

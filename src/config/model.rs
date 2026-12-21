@@ -270,6 +270,12 @@ pub struct ApiKey {
     pub enabled: bool,
 }
 
+impl ApiKey {
+    pub fn allows(&self, model: &str) -> bool {
+        self.models.iter().any(|m| m == "*" || m == model)
+    }
+}
+
 fn any_model() -> Vec<String> {
     vec!["*".to_owned()]
 }

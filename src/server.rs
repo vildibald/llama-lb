@@ -1,6 +1,6 @@
 //! The HTTP server.
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{Router, routing::get};
@@ -9,12 +9,17 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-pub fn app() -> Router {
-    Router::new().route("/healthz", get(|| async { "ok" }))
+use crate::{proxy, state::App};
+
+pub fn app(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(proxy::routes())
+        .with_state(app)
 }
 
 /// Serves until SIGTERM or Ctrl-C, then lets running requests finish.
-pub async fn serve(addr: SocketAddr) -> Result<()> {
+pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
     // Handlers are installed before listening, so a signal during startup is not lost. As PID 1 in
     // a container, the process would ignore SIGTERM without one.
     let mut terminate = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
@@ -23,7 +28,7 @@ pub async fn serve(addr: SocketAddr) -> Result<()> {
         .await
         .with_context(|| format!("listening on {addr}"))?;
     tracing::info!(%addr, "listening");
-    axum::serve(listener, app())
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {}

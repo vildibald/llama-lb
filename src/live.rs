@@ -1,6 +1,7 @@
 //! The configuration in use, which can change while the server runs.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -15,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    config::{self, Backend, Config, Merged, merge},
+    config::{self, ApiKey, Backend, Config, Merged, Model, merge},
     crypto::Keys,
     db::{Change, Db, Stored},
     router::{Pool, Pools},
@@ -32,6 +33,8 @@ pub struct Snapshot {
     /// In the order of `config.backends`.
     slots: Vec<Arc<Pool>>,
     pools: Arc<Pools>,
+    /// Positions in `config.api_keys` by lowercase SHA-256.
+    key_index: HashMap<String, usize>,
 }
 
 pub struct Live {
@@ -176,6 +179,14 @@ impl Accepted {
         Snapshot {
             slots: pools.sync(&self.merged.config),
             pools: Arc::clone(pools),
+            key_index: self
+                .merged
+                .config
+                .api_keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| (key.key_sha256.to_ascii_lowercase(), i))
+                .collect(),
             merged: self.merged,
             version: self.version,
         }
@@ -194,6 +205,18 @@ impl Snapshot {
 
     pub fn pools(&self) -> &Pools {
         &self.pools
+    }
+
+    pub fn api_key(&self, sha256: &str) -> Option<&ApiKey> {
+        Some(&self.config().api_keys[*self.key_index.get(sha256)?])
+    }
+
+    /// Finds a model by name or alias.
+    pub fn model(&self, name: &str) -> Option<&Model> {
+        self.config()
+            .models
+            .iter()
+            .find(|m| m.name == name || m.aliases.iter().any(|a| a == name))
     }
 
     pub fn backends(&self) -> impl Iterator<Item = (&Backend, &Arc<Pool>)> {
