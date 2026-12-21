@@ -1,20 +1,36 @@
 # llama-lb
 
-A slot-aware load balancer and API gateway for self-hosted LLM engines, written in Rust.
+A slot-aware load balancer and API gateway for self-hosted LLM engines, written in Rust. It sends every request to a backend with a free slot, and to another model or to OpenRouter when there is none.
 
-> Early development: requests are balanced and fall back to OpenRouter, but there is no admin UI yet. The plan and its progress are in [issue #1](https://github.com/vildibald/llama-lb/issues/1).
+## Features
 
-## Configuration
+- OpenAI and Anthropic API, with streaming
+- Exact slot counting, least loaded backend first
+- Fallback to other local models and to OpenRouter
+- Health checks and retries
+- API keys with allowed models and their own OpenRouter account
+- Prefill speed, generation speed and time to first token of every request
+- Slot usage per API key, live and over time
+- Admin UI, and a usage page for API key holders
+- One binary, one YAML file, one SQLite database
 
-Copy [config.example.yaml](config.example.yaml) to `config.yaml`; `llama-lb config check` validates it. See [docs/configuration.md](docs/configuration.md).
+## Install
 
-How a backend is chosen is described in [docs/routing.md](docs/routing.md).
+With Docker, see [docs/deployment.md](docs/deployment.md):
 
-API keys and admin users are managed on the command line, see [docs/admin.md](docs/admin.md).
+```sh
+docker pull ghcr.io/vildibald/llama-lb:latest
+```
 
-## Building
+Or from source with `make release`, see [docs/building.md](docs/building.md).
 
-`make release && ./target/release/llama-lb serve`, or `make docker` for an image. See [docs/building.md](docs/building.md).
+## Documentation
+
+- [Deployment](docs/deployment.md): Docker Compose, reverse proxy, operation
+- [Configuration](docs/configuration.md): every setting
+- [Routing](docs/routing.md): how a backend is chosen
+- [Administration](docs/admin.md): admin UI, usage page, command line, admin API
+- [Building](docs/building.md): build, test and release
 
 ## License
 
