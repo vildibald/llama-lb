@@ -52,6 +52,9 @@ impl From<ChangeError> for AdminError {
                 message: "the configuration would be invalid".to_owned(),
                 problems,
             },
+            ChangeError::BadRequest(_) => Self::bad_request(error.to_string()),
+            ChangeError::NotFound(_) => Self::new(StatusCode::NOT_FOUND, error.to_string()),
+            ChangeError::Exists(_) => Self::new(StatusCode::CONFLICT, error.to_string()),
             ChangeError::Other(error) => error.into(),
         }
     }

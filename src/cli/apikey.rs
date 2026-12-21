@@ -1,14 +1,13 @@
 use std::io::Write;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Subcommand;
 use serde_json::json;
 
 use super::{table, time};
 use crate::{
-    auth::api_key,
-    config::Config,
-    db::{ApiKeyRow, Change, Db, Patch},
+    db::{Db, Patch},
+    keys,
     live::Live,
 };
 
@@ -42,32 +41,18 @@ impl Command {
                 openrouter_account,
                 openrouter_model,
             } => {
-                let config = &live.snapshot().merged.config;
-                let mut patch = Patch::new();
-                patch.insert("name".into(), json!(name));
+                let mut fields = Patch::new();
+                fields.insert("name".into(), json!(name));
                 if let Some(models) = models {
-                    check_models(config, &models)?;
-                    patch.insert("models".into(), json!(models));
+                    fields.insert("models".into(), json!(models));
                 }
                 if let Some(account) = openrouter_account {
-                    patch.insert("openrouter_account".into(), json!(account));
+                    fields.insert("openrouter_account".into(), json!(account));
                 }
                 if let Some(model) = openrouter_model {
-                    patch.insert("openrouter_model".into(), json!(model));
+                    fields.insert("openrouter_model".into(), json!(model));
                 }
-                let taken: Vec<_> = stored_ids(db).await?;
-                let id = new_id(&name, |id| {
-                    taken.iter().any(|t| t == id) || config.api_keys.iter().any(|k| k.id == id)
-                });
-                let key = api_key::generate();
-                live.change(&[Change::PutKey(ApiKeyRow {
-                    id: id.clone(),
-                    key_sha256: Some(api_key::hash(&key)),
-                    key_prefix: Some(api_key::display_prefix(&key)),
-                    patch,
-                    ..ApiKeyRow::default()
-                })])
-                .await?;
+                let (id, key) = keys::create(live, fields).await?;
                 writeln!(out, "created {id}; this is the only time the key is shown:")?;
                 writeln!(out, "{key}")?;
             }
@@ -98,64 +83,12 @@ impl Command {
                 )?;
             }
             Self::Revoke { id } => {
-                if !live.snapshot().config().api_keys.iter().any(|k| k.id == id) {
-                    bail!("there is no API key {id}");
-                }
-                let mut row = db
-                    .stored_config()
-                    .await?
-                    .api_keys
-                    .into_iter()
-                    .find(|row| row.id == id)
-                    .unwrap_or_else(|| ApiKeyRow {
-                        id: id.clone(),
-                        ..ApiKeyRow::default()
-                    });
-                row.patch.insert("enabled".into(), json!(false));
-                live.change(&[Change::PutKey(row)]).await?;
+                keys::revoke(live, &id).await?;
                 writeln!(out, "revoked {id}")?;
             }
         }
         Ok(())
     }
-}
-
-/// Ids of all stored keys, including deleted ones, whose history must not go to a new key.
-async fn stored_ids(db: &Db) -> Result<Vec<String>> {
-    let rows = db.stored_config().await?.api_keys;
-    Ok(rows.into_iter().map(|row| row.id).collect())
-}
-
-fn check_models(config: &Config, models: &[String]) -> Result<()> {
-    for model in models {
-        if model != "*" && !config.models.iter().any(|m| m.name == *model) {
-            bail!("there is no model {model}");
-        }
-    }
-    Ok(())
-}
-
-/// A readable id from the key's name, with a number when it is taken.
-pub fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut base = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            base.push(c);
-        } else if !base.is_empty() && !base.ends_with('-') {
-            base.push('-');
-        }
-    }
-    let base = match base.trim_end_matches('-') {
-        "" => "key",
-        base => base,
-    };
-    let mut id = base.to_owned();
-    let mut n = 1;
-    while taken(&id) {
-        n += 1;
-        id = format!("{base}-{n}");
-    }
-    id
 }
 
 #[cfg(test)]
@@ -165,7 +98,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{config, db::testing::temp_db};
+    use crate::{auth::api_key, config, db::testing::temp_db};
 
     async fn setup() -> (Live, Db, TempDir) {
         let (db, dir) = temp_db().await;
@@ -243,28 +176,19 @@ mod tests {
     async fn refuses_unknown_models_accounts_and_ids() {
         let (live, db, _dir) = setup().await;
         for (command, message) in [
-            (create("a", Some(&["nope"]), None), "there is no model nope"),
+            (
+                create("a", Some(&["nope"]), None),
+                "model nope does not exist",
+            ),
             (create("a", None, Some("nope")), "unknown account \"nope\""),
             (
                 Command::Revoke { id: "nope".into() },
-                "there is no API key nope",
+                "API key nope does not exist",
             ),
         ] {
             let error = run(&live, &db, command).await.unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
         assert_eq!(live.snapshot().config().api_keys.len(), 1);
-    }
-
-    #[test]
-    fn ids_come_from_the_name() {
-        for (name, id) in [
-            ("Laptop", "laptop"),
-            ("  Viliam's  phone! ", "viliam-s-phone"),
-            ("日本", "key"),
-        ] {
-            assert_eq!(new_id(name, |_| false), id);
-        }
-        assert_eq!(new_id("a", |id| id == "a" || id == "a-2"), "a-3");
     }
 }

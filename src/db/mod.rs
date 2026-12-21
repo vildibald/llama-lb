@@ -18,8 +18,7 @@ use sqlx::{
 };
 
 pub use admins::Admin;
-pub use events::BackendEvent;
-pub use log::{MINUTE_MS, Stats, minute_of};
+pub use log::{MINUTE_MS, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 pub use slots::SlotMinute;
 

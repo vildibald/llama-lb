@@ -6,6 +6,7 @@ mod select;
 mod slots;
 mod usage;
 
+#[cfg(test)]
 pub use health::{Health, State};
 pub use plan::Plan;
 pub use select::{candidates, pick};

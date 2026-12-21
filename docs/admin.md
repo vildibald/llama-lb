@@ -24,3 +24,7 @@ Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Doc
 The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": …, "password": …}` returns a token for scripts, to be sent as `Authorization: Bearer`, and sets a cookie for browsers. A session lasts `security.jwt_ttl_hours`. After five failed logins from one address, that address has to wait 15 minutes.
 
 The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, set `server.trusted_proxies`, or all clients share the address of the proxy and with it the login limit. Changes made with the cookie need the header `X-Requested-With: llama-lb`.
+
+Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
+
+Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked.
