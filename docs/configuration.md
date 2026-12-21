@@ -2,7 +2,16 @@
 
 llama-lb reads one YAML file. Its path comes from `--config`, then `LLAMA_LB_CONFIG`, and defaults to `config.yaml`. [config.example.yaml](../config.example.yaml) shows every setting. Only `security.secret` has no default.
 
-`llama-lb config check` validates the file, lists every problem, and prints the result with defaults filled in and secrets masked.
+`llama-lb config check` validates the file, lists every problem, and prints the result with stored changes applied, defaults filled in and secrets masked.
+
+## Changes in the admin UI and the CLI
+
+Changes are stored in the database and applied on top of the file, field by field. Fields that were never changed keep following the file. An entry can also be added or deleted without touching the file.
+
+- `SIGHUP` makes the server read the file again. Changes to `server`, `database` and `security` need a restart.
+- The server notices changes made with the CLI within two seconds.
+- A config with errors is never used. The previous one stays active and the errors are logged.
+- Changing `security.secret` makes stored backend and OpenRouter keys unreadable, and llama-lb then refuses to start.
 
 ## Environment variables
 

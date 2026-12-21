@@ -53,11 +53,8 @@ impl Keys {
     }
 
     pub fn decrypt(&self, owner: &str, data: &[u8]) -> Result<Secret> {
-        let failed = || {
-            anyhow!(
-                "cannot decrypt the key of {owner}; was security.secret changed? Enter it again"
-            )
-        };
+        let failed =
+            || anyhow!("cannot decrypt the API key; it was saved with another security.secret");
         let (nonce, sealed) = data.split_first_chunk::<NONCE_LEN>().ok_or_else(failed)?;
         let payload = Payload {
             msg: sealed,
