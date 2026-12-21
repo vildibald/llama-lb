@@ -30,6 +30,8 @@ struct Shared {
     seen: Mutex<Vec<Seen>>,
     behaviour: Mutex<Behaviour>,
     health: Mutex<(u16, Value)>,
+    /// The reasoning efforts the model accepts; any when `None`.
+    efforts: Mutex<Option<&'static [&'static str]>>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
     hold: watch::Sender<bool>,
 }
@@ -40,6 +42,8 @@ struct Behaviour {
     /// Before the first token and before each following one.
     delays: (Duration, Duration),
     break_off: bool,
+    /// Requests after this many are answered with 503.
+    fail_after: usize,
 }
 
 pub struct Mock {
@@ -56,8 +60,10 @@ impl Mock {
                 status: 200,
                 delays: (Duration::ZERO, Duration::ZERO),
                 break_off: false,
+                fail_after: usize::MAX,
             }),
             health: Mutex::new((200, Value::Null)),
+            efforts: Mutex::new(None),
             hold: watch::Sender::new(false),
         });
         let app = Router::new()
@@ -107,6 +113,15 @@ impl Mock {
         self.shared.behaviour.lock().unwrap().status = status;
     }
 
+    pub fn fail_after(&self, requests: usize) {
+        self.shared.behaviour.lock().unwrap().fail_after = requests;
+    }
+
+    /// Any other reasoning effort is rejected.
+    pub fn efforts(&self, accepted: &'static [&'static str]) {
+        *self.shared.efforts.lock().unwrap() = Some(accepted);
+    }
+
     /// Closes the connection after the first token.
     pub fn break_off(&self, break_off: bool) {
         self.shared.behaviour.lock().unwrap().break_off = break_off;
@@ -135,15 +150,22 @@ async fn generate(
     let path = uri.path().to_owned();
     let streamed = body["stream"] == true;
     let with_usage = body["stream_options"]["include_usage"] == true;
+    let rejection = effort_rejection(&shared, &body);
     shared.seen.lock().unwrap().push(Seen {
         path: path.clone(),
         headers,
         body,
     });
     let behaviour = *shared.behaviour.lock().unwrap();
+    if shared.seen.lock().unwrap().len() > behaviour.fail_after {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if behaviour.status != 200 {
         let status = StatusCode::from_u16(behaviour.status).unwrap();
         return (status, "mock error").into_response();
+    }
+    if let Some(error) = rejection {
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
     let anthropic = path == "/v1/messages";
     if !streamed {
@@ -163,6 +185,16 @@ async fn generate(
     };
     let body = Body::from_stream(paced(events, shared, behaviour));
     ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
+fn effort_rejection(shared: &Shared, body: &Value) -> Option<Value> {
+    let accepted = (*shared.efforts.lock().unwrap())?;
+    let effort = body["reasoning_effort"]
+        .as_str()
+        .or_else(|| body["output_config"]["effort"].as_str())?;
+    (!accepted.contains(&effort)).then(
+        || json!({"error": {"message": format!("reasoning_effort: '{effort}' is not a level")}}),
+    )
 }
 
 async fn released(shared: &Shared) {

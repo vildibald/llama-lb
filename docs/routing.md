@@ -16,6 +16,12 @@ A backend is only used for the formats in its `api` list. `/v1/messages/count_to
 
 When a backend cannot be reached, loses the connection, or answers 502 or 503, the next one is tried, up to `routing.max_attempts`. There is no retry after a timeout, or once a part of the answer has been sent. Other errors of a backend are passed to the client.
 
+## Reasoning effort
+
+Not every model knows every level. When a model rejects the requested one, llama-lb asks again with the next higher level, up to the highest, and then with the next lower ones. The levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. So `medium` can become `high`, and `max` can become `xhigh`.
+
+This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the first error. Levels with other names are passed on and never replaced.
+
 ## Health checks
 
 Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. If the path does not exist, `/v1/models` is checked instead.
@@ -28,3 +34,4 @@ A failed connection during a request takes a backend down at once, unless `healt
 |---|---|
 | `x-llama-lb-target` | id of the backend, or `openrouter:` and the account |
 | `x-llama-lb-route` | `primary`, `model_fallback` or `openrouter` |
+| `x-llama-lb-effort` | the reasoning effort used, only when the model rejected the requested one |

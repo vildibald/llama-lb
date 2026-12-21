@@ -281,6 +281,82 @@ async fn a_client_error_is_passed_on_and_not_retried() {
 }
 
 #[tokio::test]
+async fn a_rejected_effort_is_replaced_by_the_nearest_accepted_one() {
+    let mock = Mock::start().await;
+    mock.efforts(&["low", "high", "xhigh"]);
+    let server = with_backends([&mock; 3]).await;
+    for (requested, used, tries) in [
+        ("low", None, 1),
+        ("medium", Some("high"), 2),
+        ("max", Some("xhigh"), 2),
+        ("none", Some("low"), 3),
+    ] {
+        for (path, fields) in [
+            (
+                "/v1/chat/completions",
+                json!({"reasoning_effort": requested}),
+            ),
+            (
+                "/v1/messages",
+                json!({"output_config": {"effort": requested}}),
+            ),
+        ] {
+            for stream in [false, true] {
+                let before = mock.requests().len();
+                let mut body = chat("model-a", stream);
+                let fields = fields.as_object().unwrap().clone();
+                body.as_object_mut().unwrap().extend(fields);
+                let response = server.post(path, &body).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let header = response.headers().get("x-llama-lb-effort");
+                assert_eq!(header.map(|value| value.to_str().unwrap()), used);
+                assert!(response.text().await.unwrap().contains("t2 "));
+                assert_eq!(mock.requests().len() - before, tries, "{requested}");
+            }
+        }
+    }
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn the_first_error_is_passed_on_when_no_effort_is_accepted() {
+    let mock = Mock::start().await;
+    mock.efforts(&[]);
+    let server = with_backends([&mock; 3]).await;
+    let mut body = chat("model-a", false);
+    body["reasoning_effort"] = "high".into();
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(!response.headers().contains_key("x-llama-lb-effort"));
+    assert!(response.text().await.unwrap().contains("'high'"));
+    assert_eq!(mock.requests().len(), 7);
+
+    // A level that is not known is the client's mistake.
+    body["reasoning_effort"] = "extreme".into();
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(mock.requests().len(), 8);
+}
+
+#[tokio::test]
+async fn another_backend_gets_the_requested_effort_again() {
+    // Fails on the second effort, because it is gone by then.
+    let failing = Mock::start().await;
+    failing.efforts(&[]);
+    failing.fail_after(1);
+    let good = Mock::start().await;
+    good.efforts(&["medium"]);
+    let server = with_backends([&failing, &good, &good]).await;
+    let mut body = chat("model-a", false);
+    body["reasoning_effort"] = "medium".into();
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+    assert_eq!(failing.requests()[1].body["reasoning_effort"], "high");
+    assert_eq!(good.requests()[0].body["reasoning_effort"], "medium");
+}
+
+#[tokio::test]
 async fn an_answer_that_breaks_off_is_not_retried() {
     let mock = Mock::start().await;
     mock.break_off(true);
