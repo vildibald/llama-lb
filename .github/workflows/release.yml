@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semantic version without the leading v (e.g. 0.2.0 or 0.2.0-rc.1)
+        required: true
+      notes:
+        description: Release description; leave empty to list the commits since the previous release
+        required: false
+
+concurrency: release
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: make lint test
+      - name: Bump version, commit and tag
+        id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a semantic version"; exit 1
+          fi
+          tag="v$VERSION"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag $tag already exists"; exit 1
+          fi
+          sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
+          cargo update --workspace
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The first release may already have its version in Cargo.toml.
+          git diff --quiet || git commit -am "Release $tag"
+          git tag "$tag"
+          git push --atomic origin main "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # Built on a machine of each platform, which is much faster than emulation.
+  image:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - name: Build the image
+        run: |
+          docker build -t "$IMAGE:${TAG#v}-${{ matrix.arch }}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=${TAG#v}" \
+            --label "org.opencontainers.image.licenses=MIT" .
+      - name: Try the image
+        run: |
+          set -euo pipefail
+          docker run --rm "$IMAGE:${TAG#v}-${{ matrix.arch }}" --version | grep -F "${TAG#v}"
+          docker run -d --name try -e LLAMA_LB_SECRET="$(openssl rand -base64 32)" \
+            -v "$PWD/config.example.yaml:/data/config.yaml:ro" "$IMAGE:${TAG#v}-${{ matrix.arch }}"
+          for _ in $(seq 20); do
+            if docker exec try llama-lb healthcheck; then exit 0; fi
+            sleep 1
+          done
+          docker logs try
+          exit 1
+      - name: Push the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${TAG#v}-${{ matrix.arch }}"
+
+  publish:
+    needs: [prepare, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish one image for both platforms
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version="${TAG#v}"
+          tags=(-t "$IMAGE:$version")
+          # Release candidates have a hyphen and must not become the latest version.
+          if [[ "$version" != *-* ]]; then tags+=(-t "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+      - name: Create release
+        env:
+          GH_REPO: ${{ github.repository }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          args=(--verify-tag --title "$TAG")
+          if [ -n "$NOTES" ]; then args+=(--notes "$NOTES"); else args+=(--generate-notes); fi
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" "${args[@]}"
