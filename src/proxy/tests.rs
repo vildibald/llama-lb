@@ -285,23 +285,27 @@ async fn a_rejected_effort_is_replaced_by_the_nearest_accepted_one() {
     let mock = Mock::start().await;
     mock.efforts(&["low", "high", "xhigh"]);
     let server = with_backends([&mock; 3]).await;
+    // `none` takes one more try in the Anthropic format, which can also switch thinking off.
     for (requested, used, tries) in [
-        ("low", None, 1),
-        ("medium", Some("high"), 2),
-        ("max", Some("xhigh"), 2),
-        ("none", Some("low"), 3),
+        ("low", None, [1, 1]),
+        ("medium", Some("high"), [2, 2]),
+        ("max", Some("xhigh"), [2, 2]),
+        ("none", Some("low"), [3, 4]),
     ] {
-        for (path, fields) in [
+        for (path, fields, tries) in [
             (
                 "/v1/chat/completions",
                 json!({"reasoning_effort": requested}),
+                tries[0],
             ),
             (
                 "/v1/messages",
                 json!({"output_config": {"effort": requested}}),
+                tries[1],
             ),
         ] {
-            for stream in [false, true] {
+            // The second time, the refusals are known.
+            for (stream, tries) in [(false, tries), (true, 1)] {
                 let before = mock.requests().len();
                 let mut body = chat("model-a", stream);
                 let fields = fields.as_object().unwrap().clone();
@@ -316,6 +320,45 @@ async fn a_rejected_effort_is_replaced_by_the_nearest_accepted_one() {
         }
     }
     eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn no_effort_becomes_disabled_thinking_in_the_anthropic_format() {
+    let mock = Mock::start().await;
+    mock.efforts(&["low", "disabled"]);
+    let server = with_backends([&mock; 3]).await;
+    let mut body = chat("model-a", false);
+    body["output_config"] = json!({"effort": "none", "format": {}});
+    for tries in [2, 1] {
+        let before = mock.requests().len();
+        let response = server.post("/v1/messages", &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-effort"], "none");
+        let requests = mock.requests();
+        assert_eq!(requests.len() - before, tries);
+        let sent = &requests.last().unwrap().body;
+        assert_eq!(sent["thinking"], json!({"type": "disabled"}));
+        assert_eq!(sent["output_config"], json!({"format": {}}));
+    }
+}
+
+#[tokio::test]
+async fn a_changed_engine_does_not_fail_because_of_old_refusals() {
+    let mock = Mock::start().await;
+    mock.efforts(&["high"]);
+    let server = with_backends([&mock; 3]).await;
+    let mut body = chat("model-a", false);
+    body["reasoning_effort"] = "medium".into();
+    let post = async || server.post("/v1/chat/completions", &body).await;
+    assert_eq!(post().await.headers()["x-llama-lb-effort"], "high");
+    mock.efforts(&["medium"]);
+    for _ in 0..2 {
+        let response = post().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("x-llama-lb-effort"));
+    }
+    // Two at first, all seven to find the change, and then one.
+    assert_eq!(mock.requests().len(), 2 + 7 + 1);
 }
 
 #[tokio::test]

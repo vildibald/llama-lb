@@ -20,7 +20,11 @@ When a backend cannot be reached, loses the connection, or answers 502 or 503, t
 
 Not every model knows every level. When a model rejects the requested one, llama-lb asks again with the next higher level, up to the highest, and then with the next lower ones. The levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. So `medium` can become `high`, and `max` can become `xhigh`.
 
-This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the first error. Levels with other names are passed on and never replaced.
+The Anthropic format has no level `none`. When an engine rejects it there, llama-lb removes the effort and sends `"thinking": {"type": "disabled"}` instead, before it tries the higher levels.
+
+Rejected levels are remembered for an hour, per backend, model, endpoint and field, so later requests go straight to a level that works. They are kept in memory only, and are still tried when everything else fails.
+
+This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the error for the level it asked for. Levels with other names are passed on and never replaced.
 
 ## Health checks
 

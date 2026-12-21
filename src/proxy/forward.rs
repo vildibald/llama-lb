@@ -1,6 +1,6 @@
 //! Passes a request to a target and streams the answer back.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     body::{Body, to_bytes},
@@ -11,7 +11,7 @@ use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 
 use super::{
-    effort::{self, Effort},
+    effort::{self, Effort, Step},
     relay::{self, Format},
 };
 use crate::{
@@ -303,9 +303,9 @@ async fn send(
     body: &mut Map<String, Value>,
 ) -> Result<reqwest::Response, SendError> {
     body.insert("model".to_owned(), target.model.into());
-    let result = match Effort::requested(body) {
+    let result = match Effort::of(body) {
         Some(effort) => {
-            let result = send_with_effort(app, target, headers, body, effort).await;
+            let result = send_with_effort(app, target, headers, body, &effort).await;
             // Another target may accept what this one did not.
             effort.restore(body);
             result
@@ -319,34 +319,46 @@ async fn send(
 }
 
 /// Tries other efforts when the model rejects the requested one. If it accepts none, the client
-/// gets the first error.
+/// gets the error for the one it requested.
 async fn send_with_effort(
     app: &App,
     target: &Target<'_>,
     headers: &HeaderMap,
     body: &mut Map<String, Value>,
-    effort: Effort,
+    effort: &Effort,
 ) -> Result<reqwest::Response, SendError> {
-    let response = try_send(app, target, headers, body).await?;
-    let (first, is_rejected) = check_effort(response).await?;
-    if !is_rejected {
-        return Ok(first);
-    }
-    for level in effort.alternatives() {
-        effort.set(body, level);
+    let id = (target.url.as_str(), target.model);
+    let mut refused = Vec::new();
+    let mut answer = None;
+    for step in app.refusals.order(id, effort, Instant::now()) {
+        effort.apply(body, step);
         let response = try_send(app, target, headers, body).await?;
-        let (mut response, is_rejected) = check_effort(response).await?;
+        let (mut response, is_rejected) = check_effort(response, step).await?;
         if !is_rejected {
-            let level = HeaderValue::from_static(level);
-            response.headers_mut().insert(EFFORT_HEADER, level);
+            // Another error does not show that the model accepts this step.
+            if response.status().is_success() {
+                app.refusals
+                    .learn(id, effort, &refused, step, Instant::now());
+            }
+            if step != effort.requested() {
+                let level = HeaderValue::from_static(step.name());
+                response.headers_mut().insert(EFFORT_HEADER, level);
+            }
             return Ok(response);
         }
+        refused.push(step);
+        if step == effort.requested() {
+            answer = Some(response);
+        }
     }
-    Ok(first)
+    answer.ok_or_else(|| SendError::Lost("no effort was tried".to_owned()))
 }
 
 /// Whether the answer rejects the effort. Returns the answer too, since looking at it consumes it.
-async fn check_effort(response: reqwest::Response) -> Result<(reqwest::Response, bool), SendError> {
+async fn check_effort(
+    response: reqwest::Response,
+    step: Step,
+) -> Result<(reqwest::Response, bool), SendError> {
     if !effort::may_be_rejection(response.status()) {
         return Ok((response, false));
     }
@@ -354,7 +366,7 @@ async fn check_effort(response: reqwest::Response) -> Result<(reqwest::Response,
     *copy.status_mut() = response.status();
     *copy.headers_mut() = response.headers().clone();
     let body = response.bytes().await.map_err(send_error)?;
-    let is_rejected = effort::is_rejection(&body);
+    let is_rejected = effort::is_rejection(&body, step);
     Ok((copy.map(|()| body).into(), is_rejected))
 }
 

@@ -17,6 +17,7 @@ use crate::{
     error::ApiError,
     live::{Live, Snapshot},
     metrics::Metrics,
+    proxy::effort::Refusals,
 };
 
 /// A machine in the local network or a VPN either answers within this time or is down.
@@ -36,6 +37,8 @@ pub struct App {
     pub logins: Limiter,
     /// Wrong API keys on the usage page.
     pub key_logins: Limiter,
+    /// Reasoning efforts that models rejected.
+    pub refusals: Refusals,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -62,6 +65,7 @@ impl App {
             sessions: Sessions::new(&live.keys.jwt)?,
             logins: Limiter::default(),
             key_logins: Limiter::default(),
+            refusals: Refusals::default(),
             live,
             db,
             http,
