@@ -1,0 +1,92 @@
+import { api, query } from "../api.js";
+import { h, message } from "../dom.js";
+import { form } from "../forms.js";
+
+const sections = (accounts) => [
+  {
+    id: "routing",
+    title: "Routing",
+    fields: [
+      { name: "model_fallback", label: "Model fallback", type: "check", text: "Try other local models when the requested one is busy" },
+      { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "Try OpenRouter when all local slots are in use" },
+      { name: "queue_wait_ms", label: "Wait for a free slot, in milliseconds", type: "number", hint: "Before OpenRouter is asked or the request is refused. 0: do not wait." },
+      { name: "max_attempts", label: "Attempts", type: "number", min: 1, hint: "How many backends a request is tried on when the connection fails." },
+    ],
+  },
+  {
+    id: "health",
+    title: "Health checks",
+    fields: [
+      { name: "interval_secs", label: "Seconds between checks", type: "number", min: 1 },
+      { name: "dead_interval_secs", label: "Seconds between checks of a backend that is down", type: "number", min: 1 },
+      { name: "timeout_secs", label: "Timeout in seconds", type: "number", min: 1 },
+      { name: "mark_dead_on_connect_error", label: "Failed requests", type: "check", text: "Take a backend out of routing as soon as a request cannot connect" },
+    ],
+  },
+  {
+    id: "retention",
+    title: "History",
+    fields: [
+      { name: "request_log_days", label: "Days to keep the request log", type: "number", min: 1 },
+      { name: "stats_days", label: "Days to keep performance and slot usage", type: "number", min: 1 },
+    ],
+  },
+  {
+    id: "openrouter",
+    title: "OpenRouter",
+    fields: [
+      { name: "default_account", label: "Default account", type: "select", options: [["", "None"], ...accounts.map(({ id }) => [id, id])], hint: "For API keys that name no account." },
+      { name: "base_url", label: "Address", type: "text", required: true },
+    ],
+  },
+];
+
+export async function settings(main, { signal }) {
+  const note = h("div", { "aria-live": "polite" });
+  const content = h("div", { class: "stack" });
+  const config = h("pre", { class: "scroll" });
+  const viewer = h("details", { class: "card", ontoggle: () => viewer.open && showConfig() },
+    h("summary", {}, "Show the configuration in use, with secrets masked"), config);
+  main.append(note, content, viewer);
+
+  async function showConfig() {
+    try {
+      config.textContent = JSON.stringify(await api("config/effective", { signal }), null, 2);
+    } catch (error) {
+      if (!signal.aborted) config.textContent = error.message;
+    }
+  }
+
+  async function load() {
+    const [values, accounts] = await Promise.all([api("settings", { signal }), api("openrouter", { signal })]);
+    const cards = new Map();
+    const card = (section) => h("section", { class: "card", "aria-label": section.title }, h("h2", {}, section.title), form({
+      fields: section.fields,
+      item: values[section.id],
+      save: async (changed) => {
+        if (!Object.keys(changed).length) return;
+        await api("settings", { method: "PATCH", body: { [section.id]: changed } });
+        await renew(section, `${section.title} was saved.`);
+      },
+      reset: async (field) => {
+        await api(`settings/reset${query({ section: section.id, field })}`, { method: "POST" });
+        await renew(section, `${section.title} was reset.`);
+      },
+    }));
+
+    /** Only this section: another one may have changes that are not saved yet. */
+    async function renew(section, text) {
+      Object.assign(values, await api("settings", { signal }));
+      const fresh = card(section);
+      cards.get(section.id).replaceWith(fresh);
+      cards.set(section.id, fresh);
+      note.replaceChildren(message("info", text));
+      if (viewer.open) await showConfig();
+    }
+
+    for (const section of sections(accounts.items)) cards.set(section.id, card(section));
+    content.replaceChildren(...cards.values());
+  }
+
+  await load();
+}

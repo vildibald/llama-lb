@@ -5,9 +5,11 @@ import { backends } from "./pages/backends.js";
 import { dashboard } from "./pages/dashboard.js";
 import { keys } from "./pages/keys.js";
 import { login } from "./pages/login.js";
+import { logs } from "./pages/logs.js";
 import { models } from "./pages/models.js";
 import { openrouter } from "./pages/openrouter.js";
 import { performance } from "./pages/performance.js";
+import { settings } from "./pages/settings.js";
 import { slotUsage } from "./pages/slots.js";
 
 /** Pages by the first part of the URL's hash. The rest of it are their parameters. */
@@ -19,6 +21,8 @@ const PAGES = {
   models: { title: "Models", render: models },
   keys: { title: "API keys", render: keys },
   openrouter: { title: "OpenRouter", render: openrouter },
+  logs: { title: "Request log", render: logs },
+  settings: { title: "Settings", render: settings },
   account: { title: "Account", render: account },
 };
 
