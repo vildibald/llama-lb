@@ -5,6 +5,8 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked \
     && rm -r src
+COPY build.rs ./
+COPY migrations migrations
 COPY src src
 # COPY keeps the files' mtimes, which can be older than the placeholder build.
 RUN touch src/main.rs && cargo build --release --locked && mkdir /data

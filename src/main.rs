@@ -1,6 +1,9 @@
 //! Slot-aware load balancer and API gateway for self-hosted LLM engines.
 
 mod config;
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the merge, #6"))]
+mod crypto;
+mod db;
 mod healthcheck;
 mod logging;
 mod server;
@@ -9,6 +12,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+
+use crate::db::Db;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -49,7 +54,10 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Serve => {
             logging::init(config.server.log_format);
-            server::serve(config.server.listen).await
+            let db = Db::open(&config.database.path).await?;
+            let result = server::serve(config.server.listen).await;
+            db.close().await;
+            result
         }
         Command::Healthcheck => healthcheck::check(healthcheck::local(config.server.listen)),
         Command::Config(ConfigCommand::Check) => {
