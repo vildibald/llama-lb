@@ -35,6 +35,8 @@ ipnet = { version = "2.12", features = ["serde"] }
 jiff = "1.1"
 # Sessions of the admin UI. aws_lc_rs is already in the tree via rustls.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+# The web UI, inside the binary.
+rust-embed = "8.14"
 # API keys and nonces.
 rand = "0.10"
 # Requests to backends and OpenRouter. stream: bodies are passed on as they arrive.

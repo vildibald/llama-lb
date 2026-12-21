@@ -29,7 +29,7 @@ use crate::{
 pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let protected = Router::new()
         .route("/me", get(session::me))
-        .route("/me/password", post(session::change_password))
+        .route("/password", post(session::change_password))
         .route("/logout", post(session::logout))
         .nest("/backends", entities::routes::<Backend>())
         .route("/backends/{id}/check", post(probe::check_backend))

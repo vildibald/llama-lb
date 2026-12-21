@@ -19,6 +19,7 @@ mod server;
 mod state;
 #[cfg(test)]
 mod testing;
+mod ui;
 
 use clap::Parser;
 
