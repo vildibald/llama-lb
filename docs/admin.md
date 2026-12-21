@@ -4,6 +4,14 @@
 
 The admin UI is at `/admin/`. Create a user first with `llama-lb admin add NAME`. It is part of the binary and loads nothing from other servers. It works below a sub-path too.
 
+## Usage page for API key holders
+
+At `/usage/`, holders of an API key can see how many slots of each model are in use, and the speeds of their own requests. The browser asks for a login: the password is the API key, the username can be anything or empty. The page does not name other keys or the backends. The totals include everyone's requests, though, so a holder can work out how much all others use together.
+
+Requests are kept for `retention.request_log_days`, so the page does not go back further than that.
+
+The browser sends the key with every request, so offer the page over HTTPS only.
+
 ## Command line
 
 Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Docker, run them in the container: `docker exec -it llama-lb llama-lb admin add viliam`.

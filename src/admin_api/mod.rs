@@ -20,6 +20,7 @@ use axum::{
 };
 
 pub use error::AdminError;
+pub use history::PeriodQuery;
 
 use crate::{
     config::{Backend, Model, OpenRouterAccount},

@@ -18,7 +18,7 @@ use sqlx::{
 };
 
 pub use admins::Admin;
-pub use log::{LogFilter, MINUTE_MS, Period, Stats, minute_of};
+pub use log::{LogFilter, MINUTE_MS, OwnRequest, Period, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 pub use slots::{SlotFilter, SlotMinute, SlotUsage};
 

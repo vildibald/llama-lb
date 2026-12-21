@@ -41,6 +41,12 @@ pub struct PeriodQuery {
 }
 
 impl PeriodQuery {
+    /// Does not go back further than `oldest`.
+    pub fn since(self, oldest: i64) -> Self {
+        let from = self.from.map(|from| from.max(oldest));
+        Self { from, ..self }
+    }
+
     /// Only whole minutes that are over.
     pub fn resolve(&self, now: i64) -> Result<Period, AdminError> {
         let last = minute_of(now - SETTLE_MS);

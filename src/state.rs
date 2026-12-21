@@ -34,6 +34,8 @@ pub struct App {
     pub sessions: Sessions,
     /// Failed logins to the admin UI.
     pub logins: Limiter,
+    /// Wrong API keys on the usage page.
+    pub key_logins: Limiter,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -59,6 +61,7 @@ impl App {
         Ok(Self {
             sessions: Sessions::new(&live.keys.jwt)?,
             logins: Limiter::default(),
+            key_logins: Limiter::default(),
             live,
             db,
             http,
@@ -83,13 +86,16 @@ impl App {
 
     /// The owner of an API key, if the key is valid and enabled.
     pub fn caller(&self, key: &str) -> Option<Caller> {
+        let caller = self.key_holder(key)?;
+        self.touch(&caller.key.id);
+        Some(caller)
+    }
+
+    /// Like [`caller`](Self::caller), for something that is not a use of the key.
+    pub fn key_holder(&self, key: &str) -> Option<Caller> {
         let snapshot = self.live.snapshot();
         let key = snapshot.api_key(&api_key::hash(key))?.clone();
-        if !key.enabled {
-            return None;
-        }
-        self.touch(&key.id);
-        Some(Caller { snapshot, key })
+        key.enabled.then_some(Caller { snapshot, key })
     }
 
     /// Notes that a key is in use, without making the request wait for the database.

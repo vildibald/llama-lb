@@ -56,3 +56,11 @@ export function status(kind, text) {
 export function message(kind, text) {
   return h("p", { class: `message ${kind}`, role: kind === "error" ? "alert" : "status" }, text);
 }
+
+export function slotMeter(used, total) {
+  const fill = h("div", { class: used >= total ? "full" : null });
+  fill.style.width = `${total ? Math.min(100, (100 * used) / total) : 0}%`;
+  return h("div", { class: "slots" },
+    h("div", { class: "row" }, h("span", {}, "Slots"), h("span", {}, `${used} / ${total}`)),
+    h("div", { class: "meter", "aria-hidden": "true" }, fill));
+}

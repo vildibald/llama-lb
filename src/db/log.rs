@@ -153,6 +153,24 @@ impl Db {
         .context("reading the performance history")
     }
 
+    /// The successful requests of an API key that finished in `from..to`.
+    pub async fn own_requests(&self, key: &str, from: i64, to: i64) -> Result<Vec<OwnRequest>> {
+        sqlx::query_as(
+            "SELECT finished_at, served_model AS model, route = 'openrouter' AS is_openrouter,
+                 prompt_tokens, completion_tokens, CAST(ttft_ms AS REAL) AS ttft_ms, prefill_tps,
+                 tg_tps
+             FROM request_log
+             WHERE api_key_id = ? AND finished_at >= ? AND finished_at < ? AND status < 400
+                 AND served_model IS NOT NULL AND route IS NOT NULL",
+        )
+        .bind(key)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading the request log")
+    }
+
     /// Logged requests, newest first.
     pub async fn requests(&self, filter: &LogFilter, limit: u32) -> Result<Vec<LogEntry>> {
         let (min, max) = filter.status.unwrap_or((0, u16::MAX));
@@ -251,6 +269,19 @@ pub struct PerfPoint {
     pub ttft_p50: Option<f64>,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+}
+
+/// A successful request of one API key.
+#[derive(Debug, FromRow)]
+pub struct OwnRequest {
+    pub finished_at: i64,
+    pub model: String,
+    pub is_openrouter: bool,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub ttft_ms: Option<f64>,
+    pub prefill_tps: Option<f64>,
+    pub tg_tps: Option<f64>,
 }
 
 /// Unset fields do not limit the result.

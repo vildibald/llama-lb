@@ -21,6 +21,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         // Relative, so that it also works when a proxy adds a path that this server does not know.
         .route("/admin", get(|| async { redirect("admin/") }))
+        .route("/usage", get(|| async { redirect("usage/") }))
         .route(
             "/admin/",
             get(|headers: HeaderMap| async move { file("index.html", &headers) }),

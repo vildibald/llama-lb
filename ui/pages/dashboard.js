@@ -1,4 +1,4 @@
-import { duration, h, message, NONE, number, speed, status } from "../dom.js";
+import { duration, h, message, NONE, number, slotMeter, speed, status } from "../dom.js";
 import { onOverview } from "../live.js";
 
 const WINDOW_MINUTES = 5;
@@ -47,17 +47,9 @@ function cards({ backends, ts }) {
     h("section", { class: "card", "aria-label": backend.id },
       h("div", { class: "row" }, h("h2", {}, backend.id), state(backend, ts)),
       h("p", { class: "muted" }, backend.model),
-      meter(backend.in_flight, backend.slots),
+      slotMeter(backend.in_flight, backend.slots),
       speeds(backend.speeds),
       backend.health.last_error && h("p", { class: "problem" }, backend.health.last_error))));
-}
-
-function meter(used, total) {
-  const fill = h("div", { class: used >= total ? "full" : null });
-  fill.style.width = `${total ? Math.min(100, (100 * used) / total) : 0}%`;
-  return h("div", { class: "slots" },
-    h("div", { class: "row" }, h("span", {}, "Slots"), h("span", {}, `${used} / ${total}`)),
-    h("div", { class: "meter", "aria-hidden": "true" }, fill));
 }
 
 function speeds({ requests, prefill, tg, ttft_ms }) {
