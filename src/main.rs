@@ -11,11 +11,16 @@ mod cli;
 mod config;
 mod crypto;
 mod db;
+mod error;
 mod healthcheck;
 mod live;
 mod logging;
+mod proxy;
 mod router;
 mod server;
+mod state;
+#[cfg(test)]
+mod testing;
 
 use clap::Parser;
 

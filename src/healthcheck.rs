@@ -44,11 +44,10 @@ pub fn check(addr: SocketAddr) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use axum::Router;
+    use axum::{Router, routing::get};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::server;
 
     async fn check_against(app: Router) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -70,7 +69,8 @@ mod tests {
 
     #[tokio::test]
     async fn passes_when_the_server_is_up() {
-        check_against(server::app()).await.unwrap();
+        let app = Router::new().route("/healthz", get(|| async { "ok" }));
+        check_against(app).await.unwrap();
     }
 
     #[tokio::test]

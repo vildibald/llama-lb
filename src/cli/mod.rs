@@ -19,6 +19,7 @@ use crate::{
     healthcheck,
     live::Live,
     logging, server,
+    state::App,
 };
 
 #[derive(Parser)]
@@ -89,8 +90,9 @@ impl Cli {
         let db = Db::open(&config.database.path).await?;
         let hangup = signal(SignalKind::hangup())?;
         let live = Arc::new(Live::load(&self.config, config, db.clone()).await?);
-        let watcher = tokio::spawn(live.watch(hangup));
-        let result = server::serve(listen).await;
+        let watcher = tokio::spawn(Arc::clone(&live).watch(hangup));
+        let app = Arc::new(App::new(live, db.clone()));
+        let result = server::serve(listen, app).await;
         watcher.abort();
         db.close().await;
         result

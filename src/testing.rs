@@ -1,0 +1,66 @@
+//! A running llama-lb for tests.
+
+use std::{fs, net::SocketAddr, sync::Arc};
+
+use tempfile::TempDir;
+use tokio::{net::TcpListener, task::JoinHandle};
+
+use crate::{
+    config::{Config, testing::config},
+    db::Db,
+    live::Live,
+    server,
+    state::App,
+};
+
+/// The API key of the test config.
+pub const KEY: &str = "test";
+
+pub struct TestServer {
+    pub app: Arc<App>,
+    pub http: reqwest::Client,
+    addr: SocketAddr,
+    task: JoinHandle<()>,
+    _dir: TempDir,
+}
+
+impl TestServer {
+    pub async fn start(edit: impl FnOnce(&mut Config)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut file = config();
+        edit(&mut file);
+        assert_eq!(file.problems(), Vec::<String>::new());
+        fs::write(&path, include_str!("../tests/fixtures/config.yaml")).unwrap();
+        let db = Db::open(&dir.path().join("test.sqlite")).await.unwrap();
+        let live = Arc::new(Live::load(&path, file, db.clone()).await.unwrap());
+        let app = Arc::new(App::new(live, db));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = server::app(Arc::clone(&app));
+        let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        Self {
+            app,
+            http: reqwest::Client::new(),
+            addr,
+            task,
+            _dir: dir,
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    /// A request with the test key.
+    pub async fn get(&self, path: &str) -> reqwest::Response {
+        let request = self.http.get(self.url(path)).bearer_auth(KEY);
+        request.send().await.unwrap()
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}

@@ -166,6 +166,19 @@ impl Change {
 }
 
 impl Db {
+    pub async fn touch_api_key(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO api_keys (id, created_at, last_used_at) VALUES (?1, ?2, ?2)
+             ON CONFLICT (id) DO UPDATE SET last_used_at = ?2",
+        )
+        .bind(id)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await
+        .context("saving the last use of an API key")?;
+        Ok(())
+    }
+
     pub async fn config_version(&self) -> Result<i64> {
         version(&mut *self.pool.acquire().await?).await
     }
