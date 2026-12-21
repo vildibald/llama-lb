@@ -18,7 +18,7 @@ use sqlx::{
 };
 
 pub use admins::Admin;
-pub use log::{MINUTE_MS, minute_of};
+pub use log::{LogFilter, MINUTE_MS, Period, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 pub use slots::SlotMinute;
 
@@ -92,6 +92,36 @@ pub mod testing {
     use tempfile::TempDir;
 
     use super::Db;
+    use crate::{
+        config::Api,
+        metrics::{Record, Sample},
+        router::RouteKind,
+    };
+
+    /// A request for the model `default`, served by `model-a` if there is a target.
+    pub fn record(finished_at: i64, target: Option<&str>, prefill: Option<f64>) -> Record {
+        Record {
+            ts: finished_at - 1000,
+            api_key_id: "laptop".into(),
+            api: Api::OpenAi,
+            requested_model: "default".into(),
+            served_model: target.map(|_| "model-a".into()),
+            target: target.map(str::to_owned),
+            route: target.map(|_| RouteKind::Primary),
+            attempts: 1,
+            status: 200,
+            stream: true,
+            sample: Sample {
+                prompt_tokens: Some(100),
+                completion_tokens: Some(10),
+                ttft_ms: Some(50),
+                prefill_tps: prefill,
+                ..Sample::default()
+            },
+            duration_ms: 1000,
+            error: None,
+        }
+    }
 
     /// A new database that disappears with the returned directory.
     pub async fn temp_db() -> (Db, TempDir) {

@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, header};
+use tokio::sync::watch;
 
 use crate::{
     auth::{api_key, limit::Limiter, session::Sessions},
@@ -30,6 +31,8 @@ pub struct App {
     pub sessions: Sessions,
     /// Failed logins to the admin UI.
     pub logins: Limiter,
+    /// Turns true when the server shuts down, for answers that would otherwise never end.
+    pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
     last_used: Mutex<HashMap<String, Instant>>,
 }
@@ -56,6 +59,7 @@ impl App {
             db,
             http,
             metrics,
+            shutdown: watch::Sender::new(false),
             last_used: Mutex::default(),
         })
     }

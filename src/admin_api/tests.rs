@@ -1,7 +1,10 @@
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::testing::{Mock, TestServer, chat};
+use crate::{
+    db::{MINUTE_MS, minute_of, now_ms, testing::record},
+    testing::{Mock, TestServer, chat},
+};
 
 /// A logged-in admin.
 struct Admin {
@@ -301,4 +304,198 @@ async fn backends_and_accounts_can_be_tried_out() {
     let (_, result) = admin.post("/openrouter/personal/test", Value::Null).await;
     assert_eq!(result["ok"], false);
     assert!(result["message"].as_str().unwrap().contains("401"));
+}
+
+#[tokio::test]
+async fn nothing_is_readable_without_a_session() {
+    let server = TestServer::start(|_| {}).await;
+    for path in [
+        "overview",
+        "events",
+        "stats",
+        "logs",
+        "backend-events",
+        "backends",
+        "models",
+        "openrouter",
+        "keys",
+        "settings",
+        "config/effective",
+        "me",
+    ] {
+        // Not with an API key either.
+        let response = server.get(&format!("/admin/api/{path}")).await;
+        assert_eq!(response.status(), 401, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_overview_shows_slots_health_and_recent_speeds() {
+    let mock = Mock::start().await;
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url = url;
+        c.backends[1].enabled = false;
+    })
+    .await;
+    let admin = Admin::on(server).await;
+    admin
+        .server
+        .post("/v1/messages", &chat("model-a", true))
+        .await
+        .text()
+        .await
+        .unwrap();
+    mock.hold(true);
+    let running = admin
+        .server
+        .post("/v1/messages", &chat("model-a", true))
+        .await;
+    let overview = admin.get("/overview").await;
+    let backend = &overview["backends"][0];
+    assert_eq!(
+        (&backend["id"], &backend["model"]),
+        (&json!("a1"), &json!("model-a"))
+    );
+    assert_eq!(
+        (&backend["slots"], &backend["in_flight"]),
+        (&json!(4), &json!(1))
+    );
+    assert_eq!(backend["health"]["state"], "unknown");
+    assert_eq!(backend["speeds"]["requests"], 1);
+    assert_eq!(overview["backends"][1]["enabled"], false);
+    assert_eq!(overview["openrouter"][0]["target"], "openrouter:personal");
+    drop(running);
+}
+
+#[tokio::test]
+async fn events_end_with_the_session_and_with_the_server() {
+    let admin = Admin::start().await;
+    let open = async || {
+        let url = admin.server.url("/admin/api/events");
+        let request = admin.server.http.get(url).bearer_auth(&admin.token);
+        let mut response = request.send().await.unwrap();
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let first = response.chunk().await.unwrap().unwrap();
+        assert!(first.starts_with(b"data: {\"ts\":"), "{first:?}");
+        response
+    };
+    let response = open().await;
+    admin.server.app.shutdown.send_replace(true);
+    response.text().await.unwrap();
+    admin.server.app.shutdown.send_replace(false);
+
+    let response = open().await;
+    assert_eq!(admin.post("/logout", Value::Null).await.0, 204);
+    response.text().await.unwrap();
+}
+
+#[tokio::test]
+async fn stats_are_averaged_over_steps_by_request_count() {
+    let admin = Admin::start().await;
+    let db = &admin.server.app.db;
+    let start = minute_of(now_ms()) - 60 * MINUTE_MS;
+    db.add_requests(&[
+        record(start, Some("a1"), Some(100.0)),
+        record(start + MINUTE_MS, Some("a1"), Some(200.0)),
+        record(start + MINUTE_MS + 1, Some("a1"), Some(300.0)),
+        record(start + 2 * MINUTE_MS, Some("a1"), None),
+        record(start, Some("b1"), Some(1.0)),
+    ])
+    .await
+    .unwrap();
+    db.roll_up(now_ms()).await.unwrap();
+
+    let query = format!("/stats?from={start}&target=a1&step={}", 2 * MINUTE_MS);
+    let stats = admin.get(&query).await;
+    let points = stats["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0]["ts"], start);
+    assert_eq!(points[0]["requests"], 3);
+    assert_eq!(points[0]["prefill_avg"], 200.0);
+    assert_eq!(points[0]["ttft_p50"], 50.0);
+    assert_eq!(points[1]["ts"], start + 2 * MINUTE_MS);
+    assert_eq!(points[1]["prefill_avg"], Value::Null);
+
+    let count = async |query: &str| {
+        let stats = admin.get(&format!("/stats?from={start}&{query}")).await;
+        stats["points"].as_array().unwrap().len()
+    };
+    assert_eq!(count("model=model-a").await, 4);
+    assert_eq!(count("model=model-b").await, 0);
+    let to = start + MINUTE_MS;
+    assert_eq!(count(&format!("to={to}")).await, 2);
+    let refused = admin.call(Method::GET, "/stats?step=1", Value::Null).await;
+    assert_eq!(refused.0, 400);
+}
+
+#[tokio::test]
+async fn logs_are_filtered_and_paged() {
+    let admin = Admin::start().await;
+    let mut failed = record(5000, None, None);
+    failed.status = 429;
+    failed.error = Some("busy".into());
+    failed.api_key_id = "phone".into();
+    let mut records: Vec<_> = (2..=4)
+        .map(|i| record(i * 1000, Some("a1"), None))
+        .collect();
+    records.push(failed);
+    admin.server.app.db.add_requests(&records).await.unwrap();
+
+    let first = admin.get("/logs?limit=3").await;
+    let ids = |page: &Value| -> Vec<i64> {
+        let items = page["items"].as_array().unwrap().iter();
+        items.map(|item| item["id"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(ids(&first), [4, 3, 2]);
+    assert_eq!(first["items"][0]["error"], "busy");
+    let second = admin
+        .get(&format!("/logs?limit=3&before={}", first["next"]))
+        .await;
+    assert_eq!(ids(&second), [1]);
+    assert_eq!(second["next"], Value::Null);
+
+    for (query, expected) in [
+        ("key=phone", vec![4]),
+        ("key=laptop&target=a1", vec![3, 2, 1]),
+        ("target=b1", vec![]),
+        ("model=model-a", vec![3, 2, 1]),
+        ("model=default", vec![4, 3, 2, 1]),
+        ("status=error", vec![4]),
+        ("status=ok", vec![3, 2, 1]),
+        ("status=429", vec![4]),
+        ("route=primary", vec![3, 2, 1]),
+        // The time a request arrived, a second before it finished here.
+        ("from=2000&to=4000", vec![3, 2]),
+    ] {
+        assert_eq!(
+            ids(&admin.get(&format!("/logs?{query}")).await),
+            expected,
+            "{query}"
+        );
+    }
+    let (status, _) = admin.call(Method::GET, "/logs?status=x", Value::Null).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn backend_events_are_listed_newest_first() {
+    let admin = Admin::start().await;
+    let db = &admin.server.app.db;
+    db.add_backend_event("a1", "down", Some("refused"))
+        .await
+        .unwrap();
+    db.add_backend_event("b1", "down", None).await.unwrap();
+    db.add_backend_event("a1", "up", None).await.unwrap();
+    let events = admin.get("/backend-events?backend=a1").await;
+    assert_eq!(events["items"][0]["kind"], "up");
+    assert_eq!(events["items"][1]["detail"], "refused");
+    assert_eq!(events["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        admin.get("/backend-events?limit=1").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use sqlx::FromRow;
 
 use super::Db;
@@ -120,6 +121,67 @@ impl Db {
         tx.commit().await.context("saving the per-minute numbers")
     }
 
+    /// Speeds over time, of one target or model or of all.
+    pub async fn perf(
+        &self,
+        period: Period,
+        target: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Vec<PerfPoint>> {
+        // A division by zero gives NULL in SQLite: no requests, no speed.
+        sqlx::query_as(
+            "SELECT target, model, ?1 + (minute - ?1) / ?3 * ?3 AS ts, sum(requests) AS requests,
+                 sum(prefill_avg * prefill_count) / sum(prefill_count) AS prefill_avg,
+                 sum(prefill_p50 * prefill_count) / sum(prefill_count) AS prefill_p50,
+                 sum(tg_avg * tg_count) / sum(tg_count) AS tg_avg,
+                 sum(tg_p50 * tg_count) / sum(tg_count) AS tg_p50,
+                 sum(ttft_p50 * requests) / sum(iif(ttft_p50 IS NULL, 0, requests)) AS ttft_p50,
+                 sum(prompt_tokens) AS prompt_tokens, sum(completion_tokens) AS completion_tokens
+             FROM perf_minute
+             WHERE minute >= ?1 AND minute < ?2
+                 AND (?4 IS NULL OR target = ?4) AND (?5 IS NULL OR model = ?5)
+             GROUP BY 1, 2, 3 ORDER BY 3, 1, 2",
+        )
+        .bind(period.from)
+        .bind(period.to)
+        .bind(period.step)
+        .bind(target)
+        .bind(model)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading the performance history")
+    }
+
+    /// Logged requests, newest first.
+    pub async fn requests(&self, filter: &LogFilter, limit: u32) -> Result<Vec<LogEntry>> {
+        let (min, max) = filter.status.unwrap_or((0, u16::MAX));
+        sqlx::query_as(
+            "SELECT id, ts, api_key_id, client_api, requested_model, served_model, target, route,
+                 attempts, status, stream, prompt_tokens, completion_tokens, ttft_ms, prefill_tps,
+                 tg_tps, duration_ms, metric_source, error
+             FROM request_log
+             WHERE (?1 IS NULL OR api_key_id = ?1) AND (?2 IS NULL OR target = ?2)
+                 AND (?3 IS NULL OR served_model = ?3 OR requested_model = ?3)
+                 AND (?4 IS NULL OR route = ?4) AND status BETWEEN ?5 AND ?6
+                 AND (?7 IS NULL OR ts >= ?7) AND (?8 IS NULL OR ts < ?8)
+                 AND (?9 IS NULL OR id < ?9)
+             ORDER BY id DESC LIMIT ?10",
+        )
+        .bind(&filter.key)
+        .bind(&filter.target)
+        .bind(&filter.model)
+        .bind(&filter.route)
+        .bind(min)
+        .bind(max)
+        .bind(filter.from)
+        .bind(filter.to)
+        .bind(filter.before)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading the request log")
+    }
+
     /// Deletes what is older than the configured number of days.
     pub async fn prune(&self, now: i64, log_days: u32, stats_days: u32) -> Result<()> {
         let before = |days: u32| now - i64::from(days) * DAY_MS;
@@ -159,8 +221,74 @@ fn count(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// A part of the history, split into steps. Times are Unix milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Period {
+    pub from: i64,
+    /// Not included.
+    pub to: i64,
+    /// Counted from `from`, so the last step may be shorter.
+    pub step: i64,
+}
+
+/// Speeds of one model on one target during one step.
+#[derive(Debug, PartialEq, FromRow, Serialize)]
+pub struct PerfPoint {
+    pub target: String,
+    pub model: String,
+    pub ts: i64,
+    pub requests: i64,
+    pub prefill_avg: Option<f64>,
+    /// Medians of steps longer than a minute are the mean of the medians per minute, weighted by
+    /// the number of requests. That is close to the real median, which would need every request.
+    pub prefill_p50: Option<f64>,
+    pub tg_avg: Option<f64>,
+    pub tg_p50: Option<f64>,
+    pub ttft_p50: Option<f64>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// Unset fields do not limit the result.
+#[derive(Debug, Default)]
+pub struct LogFilter {
+    pub key: Option<String>,
+    pub target: Option<String>,
+    pub model: Option<String>,
+    pub route: Option<String>,
+    /// First and last status.
+    pub status: Option<(u16, u16)>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    /// Only requests logged before the one with this id, for paging.
+    pub before: Option<i64>,
+}
+
+#[derive(Debug, FromRow, Serialize)]
+pub struct LogEntry {
+    pub id: i64,
+    pub ts: i64,
+    pub api_key_id: String,
+    pub client_api: String,
+    pub requested_model: String,
+    pub served_model: Option<String>,
+    pub target: Option<String>,
+    pub route: Option<String>,
+    pub attempts: i64,
+    pub status: i64,
+    pub stream: bool,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub ttft_ms: Option<i64>,
+    pub prefill_tps: Option<f64>,
+    pub tg_tps: Option<f64>,
+    pub duration_ms: i64,
+    pub metric_source: String,
+    pub error: Option<String>,
+}
+
 /// Average and median of the known values.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Stats {
     pub count: i64,
     pub avg: Option<f64>,
@@ -200,31 +328,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Api, db::testing::temp_db, metrics::Sample, router::RouteKind};
-
-    fn record(finished_at: i64, target: Option<&str>, prefill: Option<f64>) -> Record {
-        Record {
-            ts: finished_at - 1000,
-            api_key_id: "laptop".into(),
-            api: Api::OpenAi,
-            requested_model: "default".into(),
-            served_model: target.map(|_| "model-a".into()),
-            target: target.map(str::to_owned),
-            route: target.map(|_| RouteKind::Primary),
-            attempts: 1,
-            status: 200,
-            stream: true,
-            sample: Sample {
-                prompt_tokens: Some(100),
-                completion_tokens: Some(10),
-                ttft_ms: Some(50),
-                prefill_tps: prefill,
-                ..Sample::default()
-            },
-            duration_ms: 1000,
-            error: None,
-        }
-    }
+    use crate::db::testing::{record, temp_db};
 
     /// Minute, requests, prefill count, average and median, prompt tokens.
     type Row = (i64, i64, i64, Option<f64>, Option<f64>, i64);
