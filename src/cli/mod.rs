@@ -1,0 +1,204 @@
+//! The command line.
+
+mod admin;
+mod apikey;
+
+use std::{
+    io::{Write, stdout},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::{
+    config::{self, Config},
+    db::Db,
+    healthcheck,
+    live::Live,
+    logging, server,
+};
+
+#[derive(Parser)]
+#[command(version, about)]
+pub struct Cli {
+    /// Path of the YAML config file
+    #[arg(
+        long,
+        global = true,
+        env = "LLAMA_LB_CONFIG",
+        default_value = "config.yaml"
+    )]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the load balancer
+    Serve,
+    /// Check that a server on this machine answers; used by the Docker HEALTHCHECK
+    Healthcheck,
+    /// Work with the configuration
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Manage the users of the admin UI
+    #[command(subcommand)]
+    Admin(admin::Command),
+    /// Manage the API keys of clients
+    #[command(subcommand, name = "apikey")]
+    ApiKey(apikey::Command),
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Validate the config and print it with the stored changes applied and secrets masked
+    Check,
+}
+
+impl Cli {
+    pub async fn run(self) -> Result<()> {
+        let config = config::load(&self.config)?;
+        let mut out = stdout();
+        match self.command {
+            Command::Serve => self.serve(config).await,
+            Command::Healthcheck => healthcheck::check(healthcheck::local(config.server.listen)),
+            Command::Config(ConfigCommand::Check) => self.check(config, &mut out).await,
+            Command::Admin(command) => {
+                let db = Db::open(&config.database.path).await?;
+                let result = command.run(&db, &mut out).await;
+                db.close().await;
+                result
+            }
+            Command::ApiKey(command) => {
+                let db = Db::open(&config.database.path).await?;
+                let live = Live::load(&self.config, config, db.clone()).await?;
+                let result = command.run(&live, &db, &mut out).await;
+                db.close().await;
+                result
+            }
+        }
+    }
+
+    async fn serve(&self, config: Config) -> Result<()> {
+        logging::init(config.server.log_format);
+        let listen = config.server.listen;
+        let db = Db::open(&config.database.path).await?;
+        let hangup = signal(SignalKind::hangup())?;
+        let live = Arc::new(Live::load(&self.config, config, db.clone()).await?);
+        let watcher = tokio::spawn(live.watch(hangup));
+        let result = server::serve(listen).await;
+        watcher.abort();
+        db.close().await;
+        result
+    }
+
+    async fn check(&self, mut config: Config, out: &mut impl Write) -> Result<()> {
+        // Without a database there are no stored changes yet.
+        if config.database.path.exists() {
+            let db = Db::open_read_only(&config.database.path).await?;
+            let live = Live::load(&self.config, config, db).await?;
+            config = live.snapshot().config().clone();
+        }
+        write!(out, "{}", serde_yaml_ng::to_string(&config)?)?;
+        Ok(())
+    }
+}
+
+/// A stored time, for people.
+fn time(ms: Option<i64>) -> String {
+    ms.and_then(|ms| jiff::Timestamp::from_second(ms / 1000).ok())
+        .map_or_else(|| "never".to_owned(), |time| time.to_string())
+}
+
+/// Rows with aligned columns.
+fn table<const N: usize>(
+    out: &mut impl Write,
+    header: [&str; N],
+    rows: &[[String; N]],
+) -> Result<()> {
+    let widths: [usize; N] = std::array::from_fn(|i| {
+        rows.iter()
+            .map(|row| row[i].chars().count())
+            .chain([header[i].len()])
+            .max()
+            .unwrap_or(0)
+    });
+    let header = header.map(str::to_owned);
+    for row in std::iter::once(&header).chain(rows) {
+        let last = N - 1;
+        for (cell, width) in row[..last].iter().zip(widths) {
+            write!(out, "{cell:<width$}  ")?;
+        }
+        writeln!(out, "{}", row[last])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn check_applies_stored_changes_and_masks_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let database = dir.path().join("db.sqlite");
+        let yaml = format!(
+            "{}\ndatabase: {{path: {}}}",
+            include_str!("../../tests/fixtures/config.yaml"),
+            database.display()
+        );
+        fs::write(&path, yaml).unwrap();
+        let run = async || {
+            let cli = Cli::parse_from([
+                "llama-lb",
+                "--config",
+                path.to_str().unwrap(),
+                "config",
+                "check",
+            ]);
+            let mut out = Vec::new();
+            cli.check(config::load(&path).unwrap(), &mut out)
+                .await
+                .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let before = run().await;
+        assert!(!database.exists(), "checking must not create the database");
+        assert!(before.contains("****6789") && !before.contains("backend-key"));
+
+        let db = Db::open(&database).await.unwrap();
+        let live = Live::load(&path, config::load(&path).unwrap(), db.clone())
+            .await
+            .unwrap();
+        apikey::Command::Create {
+            name: "Phone".into(),
+            models: None,
+            openrouter_account: None,
+            openrouter_model: None,
+        }
+        .run(&live, &db, &mut Vec::new())
+        .await
+        .unwrap();
+        db.close().await;
+        assert!(run().await.contains("id: phone"));
+    }
+
+    #[test]
+    fn formats_times() {
+        assert_eq!(time(None), "never");
+        assert_eq!(time(Some(1_700_000_000_123)), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+}

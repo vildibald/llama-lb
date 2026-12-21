@@ -71,6 +71,8 @@ pub struct ApiKeyRow {
     #[sqlx(json)]
     pub patch: Patch,
     pub deleted: bool,
+    /// Read only: saving a row does not change it.
+    pub last_used_at: Option<i64>,
 }
 
 /// One write to the stored configuration.
@@ -103,7 +105,7 @@ impl Stored {
             .await
             .context("reading config overrides")?,
             api_keys: sqlx::query_as(
-                "SELECT id, key_sha256, key_prefix, patch, deleted FROM api_keys ORDER BY id",
+                "SELECT id, key_sha256, key_prefix, patch, deleted, last_used_at FROM api_keys ORDER BY id",
             )
             .fetch_all(&mut *db)
             .await

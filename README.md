@@ -8,6 +8,8 @@ A slot-aware load balancer and API gateway for self-hosted LLM engines, written 
 
 Copy [config.example.yaml](config.example.yaml) to `config.yaml`; `llama-lb config check` validates it. See [docs/configuration.md](docs/configuration.md).
 
+API keys and admin users are managed on the command line, see [docs/admin.md](docs/admin.md).
+
 ## Building
 
 `make release && ./target/release/llama-lb serve`, or `make docker` for an image. See [docs/building.md](docs/building.md).
