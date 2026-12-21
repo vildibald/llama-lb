@@ -129,3 +129,43 @@ button.primary { background: #2370cd; border-color: #2370cd; color: #ffffff; }
 form > .primary { margin-top: 16px; }
 .narrow { max-width: 420px; }
 .login { max-width: 400px; padding-top: 12vh; }
+
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 16px; }
+.filter { display: flex; align-items: center; gap: 8px; margin: 0; }
+.filter select, .filter input { width: auto; max-width: 220px; }
+.choice { display: flex; }
+.choice button { border-radius: 0; margin-left: -1px; }
+.choice button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.choice button:last-child { border-radius: 0 6px 6px 0; }
+.choice [aria-pressed="true"] { background: var(--track); font-weight: 600; }
+
+.stack { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.loading { opacity: 0.6; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0; padding: 0; list-style: none; color: var(--ink-2); font-size: 13px; }
+.swatch { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
+.swatch.line { height: 3px; width: 14px; vertical-align: 4px; }
+.plot { position: relative; min-height: 240px; margin-top: 8px; }
+.empty { padding: 32px 0; color: var(--ink-2); text-align: center; }
+.tooltip {
+  position: absolute;
+  top: 8px;
+  z-index: 1;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tooltip .entry { color: var(--ink-2); }
+.tooltip strong { margin-right: 6px; color: var(--ink); }
+details { margin-top: 8px; font-size: 13px; }
+summary { color: var(--ink-2); cursor: pointer; }
+
+.scroll { overflow: auto; max-height: 420px; margin-top: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); text-align: left; font-weight: 400; vertical-align: baseline; }
+thead th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-size: 13px; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

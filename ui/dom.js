@@ -25,7 +25,7 @@ export function number(value, digits = 0) {
 
 /** A speed: a decimal only where it matters. */
 export function speed(value) {
-  return number(value, value !== null && value < 100 ? 1 : 0);
+  return number(value, value !== null && value < 100 && value % 1 ? 1 : 0);
 }
 
 export function duration(ms) {

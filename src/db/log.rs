@@ -131,6 +131,7 @@ impl Db {
         // A division by zero gives NULL in SQLite: no requests, no speed.
         sqlx::query_as(
             "SELECT target, model, ?1 + (minute - ?1) / ?3 * ?3 AS ts, sum(requests) AS requests,
+                 sum(prefill_count) AS prefill_count, sum(tg_count) AS tg_count,
                  sum(prefill_avg * prefill_count) / sum(prefill_count) AS prefill_avg,
                  sum(prefill_p50 * prefill_count) / sum(prefill_count) AS prefill_p50,
                  sum(tg_avg * tg_count) / sum(tg_count) AS tg_avg,
@@ -238,6 +239,9 @@ pub struct PerfPoint {
     pub model: String,
     pub ts: i64,
     pub requests: i64,
+    /// Requests with a known prefill speed, to weight averages with.
+    pub prefill_count: i64,
+    pub tg_count: i64,
     pub prefill_avg: Option<f64>,
     /// Medians of steps longer than a minute are the mean of the medians per minute, weighted by
     /// the number of requests. That is close to the real median, which would need every request.

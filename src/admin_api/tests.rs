@@ -413,6 +413,7 @@ async fn stats_are_averaged_over_steps_by_request_count() {
     assert_eq!(points[0]["ts"], start);
     assert_eq!(points[0]["requests"], 3);
     assert_eq!(points[0]["prefill_avg"], 200.0);
+    assert_eq!(points[0]["prefill_count"], 3);
     assert_eq!(points[0]["ttft_p50"], 50.0);
     assert_eq!(points[1]["ts"], start + 2 * MINUTE_MS);
     assert_eq!(points[1]["prefill_avg"], Value::Null);
