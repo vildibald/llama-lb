@@ -16,6 +16,7 @@ mod health;
 mod healthcheck;
 mod live;
 mod logging;
+mod metrics;
 mod proxy;
 mod router;
 mod server;

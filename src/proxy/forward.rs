@@ -7,14 +7,15 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, header},
     response::Response,
 };
-use futures::StreamExt;
 use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 
+use super::relay::{self, Format};
 use crate::{
     config::{Api, Backend, Model, Secret},
     error::ApiError,
     health,
+    metrics::{Recording, Splitter},
     router::{self, Plan, RouteKind, SlotGuard},
     state::{App, Caller},
 };
@@ -74,14 +75,42 @@ async fn forward(
             ApiError::BadRequest("the request body was cut off".to_owned())
         }
     })?;
-    let mut body: Map<String, Value> = serde_json::from_slice(&body)
+    let body: Map<String, Value> = serde_json::from_slice(&body)
         .map_err(|error| ApiError::BadRequest(format!("the body is not a JSON object: {error}")))?;
-    let model = requested_model(&caller, &body)?;
-
     if !endpoint.takes_slot {
-        return count(app, &caller, model, endpoint, headers, body).await;
+        return count(app, &caller, endpoint, headers, body).await;
     }
 
+    let mut recording = Recording::new(&app.metrics, &caller.key.id, endpoint.api);
+    recording.record.stream = body.get("stream") == Some(&Value::Bool(true));
+    if let Some(Value::String(name)) = body.get("model") {
+        recording.requested_model(name);
+    }
+    let result = generate(app, &caller, endpoint, headers, body, &mut recording).await;
+    match result {
+        Ok((upstream, slot, hide_usage)) => Ok(respond(upstream, slot, hide_usage, recording)),
+        Err(error) => {
+            recording.record.status = error.status().as_u16();
+            recording.finish(Some(error.message()));
+            Err(error)
+        }
+    }
+}
+
+type Answer = (reqwest::Response, Option<SlotGuard>, bool);
+
+/// Finds a target that answers. Also returns the slot, and whether to hide the usage event.
+async fn generate(
+    app: &App,
+    caller: &Caller,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    mut body: Map<String, Value>,
+    recording: &mut Recording,
+) -> Result<Answer, ApiError> {
+    let model = requested_model(caller, &body)?;
+    let hide_usage =
+        endpoint.api == Api::OpenAi && recording.record.stream && ask_for_usage(&mut body);
     let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
     let mut plan = Plan::new(&caller.snapshot, &caller.key, model, endpoint.api);
     let mut failure = None;
@@ -90,11 +119,9 @@ async fn forward(
             break;
         };
         let target = Target::local(choice.backend, endpoint);
+        recording.sent_to(&target.name, &choice.backend.model, choice.route);
         match send(app, &target, headers, &mut body).await {
-            Ok(response) => {
-                let id = &choice.backend.id;
-                return Ok(respond(response, id, choice.route, Some(choice.slot)));
-            }
+            Ok(response) => return Ok((response, Some(choice.slot), hide_usage)),
             Err(error) => {
                 if let SendError::Connect(reason) = &error
                     && caller.snapshot.config().health.mark_dead_on_connect_error
@@ -111,10 +138,11 @@ async fn forward(
         }
     }
     if !matches!(failure, Some(SendError::TimedOut))
-        && let Some(target) = Target::openrouter(&caller, endpoint)
+        && let Some(target) = Target::openrouter(caller, endpoint)
     {
+        recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
         return match send(app, &target, headers, &mut body).await {
-            Ok(response) => Ok(respond(response, &target.name, RouteKind::OpenRouter, None)),
+            Ok(response) => Ok((response, None, hide_usage)),
             Err(error) => Err(error.for_client(model)),
         };
     }
@@ -125,21 +153,40 @@ async fn forward(
     })
 }
 
+/// Makes a stream end with its token counts. Returns whether that was our wish and not the client's.
+fn ask_for_usage(body: &mut Map<String, Value>) -> bool {
+    let options = body
+        .entry("stream_options")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if options.is_null() {
+        *options = Value::Object(Map::new());
+    }
+    // Anything else is the client's mistake, which the engine will report.
+    let Some(options) = options.as_object_mut() else {
+        return false;
+    };
+    options.insert("include_usage".to_owned(), true.into()) != Some(Value::Bool(true))
+}
+
 /// Counts tokens on a backend of the requested model. This needs no slot, and no other model could
 /// stand in, because it may count differently.
 async fn count(
     app: &App,
     caller: &Caller,
-    model: &Model,
     endpoint: Endpoint,
     headers: &HeaderMap,
     mut body: Map<String, Value>,
 ) -> Result<Response, ApiError> {
+    let model = requested_model(caller, &body)?;
     let mut result = Err(unavailable(model));
     for (backend, _) in router::candidates(&caller.snapshot, &model.name, endpoint.api, &[]) {
         let target = Target::local(backend, endpoint);
         match send(app, &target, headers, &mut body).await {
-            Ok(response) => return Ok(respond(response, &backend.id, RouteKind::Primary, None)),
+            Ok(upstream) => {
+                let mut response = head(&upstream, &backend.id, RouteKind::Primary);
+                *response.body_mut() = Body::from_stream(upstream.bytes_stream());
+                return Ok(response);
+            }
             Err(error) => result = Err(error.for_client(model)),
         }
     }
@@ -291,23 +338,42 @@ async fn try_send(
     Ok(response)
 }
 
-/// Turns the upstream's answer into ours. The slot is held until the body has been sent or the
-/// client is gone.
+/// Passes the answer on. The slot is held until the body has been sent or the client is gone.
 fn respond(
     upstream: reqwest::Response,
-    target: &str,
-    route: RouteKind,
     slot: Option<SlotGuard>,
+    hide_usage: bool,
+    mut recording: Recording,
 ) -> Response {
-    let status = upstream.status();
+    let record = &mut recording.record;
+    record.status = upstream.status().as_u16();
+    let route = record.route.unwrap_or(RouteKind::Primary);
+    let mut response = head(
+        &upstream,
+        record.target.as_deref().unwrap_or_default(),
+        route,
+    );
+    let format = if is_sse(upstream.headers()) {
+        Format::Events {
+            splitter: Splitter::default(),
+            hide_usage,
+        }
+    } else {
+        Format::Whole(Vec::new())
+    };
+    *response.body_mut() = relay::body(upstream.bytes_stream(), format, recording, slot);
+    response
+}
+
+/// Status and headers of the answer, with an empty body.
+fn head(upstream: &reqwest::Response, target: &str, route: RouteKind) -> Response {
     let mut headers = upstream.headers().clone();
     for name in &HOP_HEADERS {
         headers.remove(name);
     }
-    let is_sse = headers
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
-    if is_sse {
+    if is_sse(&headers) {
+        // Events can be left out, so an announced length may be wrong.
+        headers.remove(header::CONTENT_LENGTH);
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         // nginx would otherwise collect the stream before passing it on.
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
@@ -316,16 +382,14 @@ fn respond(
         headers.insert(TARGET_HEADER, target);
     }
     headers.insert(ROUTE_HEADER, HeaderValue::from_static(route.as_str()));
-
-    let body = upstream.bytes_stream().map(move |chunk| {
-        let _held = &slot;
-        chunk.map_err(|error| {
-            tracing::warn!("answer cut off: {error:?}");
-            error
-        })
-    });
-    let mut response = Response::new(Body::from_stream(body));
-    *response.status_mut() = status;
+    let mut response = Response::default();
+    *response.status_mut() = upstream.status();
     *response.headers_mut() = headers;
     response
+}
+
+fn is_sse(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"))
 }

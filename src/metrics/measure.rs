@@ -1,0 +1,338 @@
+//! Speeds and token counts of one answer.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio::time::Instant;
+
+use crate::config::Api;
+
+/// Who measured the speeds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Engine,
+    #[default]
+    Measured,
+}
+
+impl Source {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Engine => "engine",
+            Self::Measured => "measured",
+        }
+    }
+}
+
+/// The measurements of one request. Unknown values are left out rather than guessed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Sample {
+    /// Including cached tokens.
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    /// Time to first token.
+    pub ttft_ms: Option<u32>,
+    /// Prompt tokens per second, without the ones that came from the engine's cache.
+    pub prefill_tps: Option<f64>,
+    /// Generated tokens per second.
+    pub tg_tps: Option<f64>,
+    pub source: Source,
+}
+
+/// Watches an answer pass by.
+#[derive(Debug)]
+pub struct Meter {
+    api: Api,
+    sent: Instant,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    usage: Usage,
+    timings: Option<Timings>,
+}
+
+/// Token counts as reported. A later report replaces an earlier one field by field: radiance, for
+/// one, separates the cached tokens only at the end of a stream.
+#[derive(Debug, Default)]
+struct Usage {
+    input: Option<u32>,
+    /// Cached tokens. Part of `input` in the OpenAI format, but not in the Anthropic one.
+    cached: Option<u32>,
+    cache_written: Option<u32>,
+    output: Option<u32>,
+}
+
+/// The engine's own measurements, with the names llama-server uses.
+#[derive(Debug, Clone, Copy)]
+struct Timings {
+    cached: u32,
+    prompt: Option<u32>,
+    prompt_per_second: Option<f64>,
+    predicted: Option<u32>,
+    predicted_per_second: Option<f64>,
+}
+
+impl Meter {
+    pub fn new(api: Api) -> Self {
+        Self {
+            api,
+            sent: Instant::now(),
+            first: None,
+            last: None,
+            usage: Usage::default(),
+            timings: None,
+        }
+    }
+
+    /// Takes an event of a stream that has just arrived.
+    pub fn event(&mut self, event: &Value) {
+        if self.has_content(event) {
+            let now = Instant::now();
+            self.first.get_or_insert(now);
+            self.last = Some(now);
+        }
+        self.reports(event);
+    }
+
+    /// Takes an answer that was not streamed.
+    pub fn whole(&mut self, answer: &Value) {
+        self.reports(answer);
+    }
+
+    fn has_content(&self, event: &Value) -> bool {
+        match self.api {
+            Api::Anthropic => event["type"] == "content_block_delta",
+            Api::OpenAi => {
+                let choice = &event["choices"][0];
+                let is_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+                let delta = &choice["delta"];
+                is_text(&choice["text"])
+                    || is_text(&delta["content"])
+                    || is_text(&delta["reasoning_content"])
+                    || is_text(&delta["reasoning"])
+                    || delta["tool_calls"].is_array()
+            }
+        }
+    }
+
+    fn reports(&mut self, value: &Value) {
+        if value["timings"].is_object() {
+            self.timings = Some(Timings::parse(&value["timings"]));
+        }
+        let usage = [&value["usage"], &value["message"]["usage"]];
+        for usage in usage.into_iter().filter(|usage| usage.is_object()) {
+            self.usage.update(self.api, usage);
+        }
+    }
+
+    pub fn sample(&self) -> Sample {
+        let usage = &self.usage;
+        let cached = usage.cached.unwrap_or(0);
+        let prompt = match self.api {
+            Api::OpenAi => usage.input,
+            Api::Anthropic => usage
+                .input
+                .map(|n| n + cached + usage.cache_written.unwrap_or(0)),
+        };
+        let ttft = self.first.map(|first| first - self.sent);
+        let mut sample = Sample {
+            prompt_tokens: prompt,
+            completion_tokens: usage.output,
+            ttft_ms: ttft.map(|t| u32::try_from(t.as_millis()).unwrap_or(u32::MAX)),
+            ..Sample::default()
+        };
+        if let Some(timings) = self.timings {
+            sample.source = Source::Engine;
+            sample.prefill_tps = timings.prompt_per_second;
+            sample.tg_tps = timings.predicted_per_second;
+            sample.prompt_tokens = prompt.or_else(|| Some(timings.prompt? + timings.cached));
+            sample.completion_tokens = usage.output.or(timings.predicted);
+            return sample;
+        }
+        let per_second = |tokens: u32, time: Option<Duration>| {
+            let seconds = time?.as_secs_f64();
+            (tokens > 0 && seconds > 0.0).then(|| f64::from(tokens) / seconds)
+        };
+        // A cached prompt is not read again; counting it would show a speed no hardware has.
+        sample.prefill_tps = per_second(prompt.unwrap_or(0).saturating_sub(cached), ttft);
+        // The first token belongs to the prefill.
+        sample.tg_tps = per_second(
+            usage.output.unwrap_or(0).saturating_sub(1),
+            self.last.zip(self.first).map(|(last, first)| last - first),
+        );
+        sample
+    }
+}
+
+impl Usage {
+    fn update(&mut self, api: Api, usage: &Value) {
+        let set = |slot: &mut Option<u32>, value: &Value| {
+            if let Some(n) = number(value) {
+                *slot = Some(n);
+            }
+        };
+        match api {
+            Api::OpenAi => {
+                set(&mut self.input, &usage["prompt_tokens"]);
+                set(&mut self.output, &usage["completion_tokens"]);
+                let details = &usage["prompt_tokens_details"];
+                set(&mut self.cached, &details["cached_tokens"]);
+            }
+            Api::Anthropic => {
+                set(&mut self.input, &usage["input_tokens"]);
+                set(&mut self.output, &usage["output_tokens"]);
+                set(&mut self.cached, &usage["cache_read_input_tokens"]);
+                set(
+                    &mut self.cache_written,
+                    &usage["cache_creation_input_tokens"],
+                );
+            }
+        }
+    }
+}
+
+impl Timings {
+    fn parse(timings: &Value) -> Self {
+        let speed = |value: &Value| value.as_f64().filter(|speed| *speed > 0.0);
+        Self {
+            cached: number(&timings["cache_n"]).unwrap_or(0),
+            prompt: number(&timings["prompt_n"]),
+            prompt_per_second: speed(&timings["prompt_per_second"]),
+            predicted: number(&timings["predicted_n"]),
+            predicted_per_second: speed(&timings["predicted_per_second"]),
+        }
+    }
+}
+
+fn number(value: &Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tokio::time::advance;
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn text(text: &str) -> Value {
+        json!({"choices": [{"delta": {"content": text}}]})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn measures_an_openai_stream() {
+        let mut meter = Meter::new(Api::OpenAi);
+        advance(100 * MS).await;
+        // The role comes before the first token.
+        meter.event(&json!({"choices": [{"delta": {"role": "assistant", "content": ""}}]}));
+        advance(100 * MS).await;
+        for _ in 0..5 {
+            meter.event(&text("x"));
+            advance(50 * MS).await;
+        }
+        meter.event(
+            &json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 5}}),
+        );
+        // 1000 tokens in 200 ms; 4 tokens in 200 ms after the first.
+        assert_eq!(
+            meter.sample(),
+            Sample {
+                prompt_tokens: Some(1000),
+                completion_tokens: Some(5),
+                ttft_ms: Some(200),
+                prefill_tps: Some(5000.0),
+                tg_tps: Some(20.0),
+                source: Source::Measured,
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_usage_of_an_anthropic_stream_wins() {
+        let mut meter = Meter::new(Api::Anthropic);
+        meter.event(&json!({"type": "message_start", "message": {"usage": {"input_tokens": 1000, "output_tokens": 0}}}));
+        advance(100 * MS).await;
+        meter.event(&json!({"type": "content_block_delta", "delta": {"text": "x"}}));
+        meter.event(&json!({"type": "message_delta", "usage": {
+            "input_tokens": 200, "cache_read_input_tokens": 800, "output_tokens": 1}}));
+        let sample = meter.sample();
+        assert_eq!(sample.prompt_tokens, Some(1000));
+        // Only the 200 tokens that were not cached.
+        assert_eq!(sample.prefill_tps, Some(2000.0));
+        // One token has no speed.
+        assert_eq!((sample.completion_tokens, sample.tg_tps), (Some(1), None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fully_cached_prompt_has_no_prefill_speed() {
+        let mut meter = Meter::new(Api::OpenAi);
+        advance(10 * MS).await;
+        meter.event(&text("x"));
+        meter.event(
+            &json!({"usage": {"prompt_tokens": 50, "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": 50}}}),
+        );
+        assert_eq!(meter.sample().prefill_tps, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prefers_the_timings_of_the_engine() {
+        let mut meter = Meter::new(Api::OpenAi);
+        advance(100 * MS).await;
+        meter.event(&text("x"));
+        meter.event(&json!({"choices": [], "timings": {
+            "cache_n": 30, "prompt_n": 70, "prompt_per_second": 700.5,
+            "predicted_n": 9, "predicted_per_second": 45.25}}));
+        assert_eq!(
+            meter.sample(),
+            Sample {
+                prompt_tokens: Some(100),
+                completion_tokens: Some(9),
+                ttft_ms: Some(100),
+                prefill_tps: Some(700.5),
+                tg_tps: Some(45.25),
+                source: Source::Engine,
+            }
+        );
+    }
+
+    #[test]
+    fn an_answer_that_is_not_streamed_has_speeds_only_from_the_engine() {
+        let usage = json!({"input_tokens": 7, "output_tokens": 3});
+        let mut meter = Meter::new(Api::Anthropic);
+        meter.whole(&json!({"usage": usage}));
+        let sample = meter.sample();
+        assert_eq!(
+            (sample.prompt_tokens, sample.completion_tokens),
+            (Some(7), Some(3))
+        );
+        assert_eq!(
+            (sample.ttft_ms, sample.prefill_tps, sample.tg_tps),
+            (None, None, None)
+        );
+
+        meter.whole(&json!({"timings": {"prompt_per_second": null, "predicted_per_second": 12}}));
+        let sample = meter.sample();
+        assert_eq!((sample.prefill_tps, sample.tg_tps), (None, Some(12.0)));
+    }
+
+    #[test]
+    fn recognizes_every_kind_of_content() {
+        let openai = Meter::new(Api::OpenAi);
+        for event in [
+            text("x"),
+            json!({"choices": [{"text": "x"}]}),
+            json!({"choices": [{"delta": {"reasoning_content": "x"}}]}),
+            json!({"choices": [{"delta": {"reasoning": "x"}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{}]}}]}),
+        ] {
+            assert!(openai.has_content(&event), "{event}");
+        }
+        for event in [text(""), json!({"choices": []}), json!(null)] {
+            assert!(!openai.has_content(&event), "{event}");
+        }
+    }
+}

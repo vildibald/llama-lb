@@ -37,6 +37,8 @@ struct Shared {
 #[derive(Clone, Copy)]
 struct Behaviour {
     status: u16,
+    /// Before the first token and before each following one.
+    delays: (Duration, Duration),
     break_off: bool,
 }
 
@@ -52,6 +54,7 @@ impl Mock {
             seen: Mutex::default(),
             behaviour: Mutex::new(Behaviour {
                 status: 200,
+                delays: (Duration::ZERO, Duration::ZERO),
                 break_off: false,
             }),
             health: Mutex::new((200, Value::Null)),
@@ -91,6 +94,10 @@ impl Mock {
         *self.shared.health.lock().unwrap() = (status, body);
     }
 
+    pub fn delays(&self, first: Duration, each: Duration) {
+        self.shared.behaviour.lock().unwrap().delays = (first, each);
+    }
+
     /// Any status but 200 is answered with a plain error.
     pub fn status(&self, status: u16) {
         self.shared.behaviour.lock().unwrap().status = status;
@@ -123,6 +130,7 @@ async fn generate(
 ) -> Response {
     let path = uri.path().to_owned();
     let streamed = body["stream"] == true;
+    let with_usage = body["stream_options"]["include_usage"] == true;
     shared.seen.lock().unwrap().push(Seen {
         path: path.clone(),
         headers,
@@ -146,7 +154,7 @@ async fn generate(
     let events = if anthropic {
         message_events()
     } else {
-        completion_events()
+        completion_events(with_usage)
     };
     let body = Body::from_stream(paced(events, shared, behaviour));
     ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
@@ -173,6 +181,11 @@ fn paced(
                     return Err(io::Error::other("mock broke off"));
                 }
                 released(&shared).await;
+            }
+            if event.contains("t0 ") {
+                tokio::time::sleep(behaviour.delays.0).await;
+            } else if event.contains("t1 ") || event.contains("t2 ") {
+                tokio::time::sleep(behaviour.delays.1).await;
             }
             Ok(Bytes::from(event))
         }
@@ -205,7 +218,7 @@ fn whole_message() -> Value {
     })
 }
 
-fn completion_events() -> Vec<String> {
+fn completion_events(with_usage: bool) -> Vec<String> {
     let chunk = |delta: Value, finish: Value| {
         let chunk = json!({
             "object": "chat.completion.chunk",
@@ -217,6 +230,10 @@ fn completion_events() -> Vec<String> {
         .map(|i| chunk(json!({"content": token(i)}), Value::Null))
         .collect();
     events.push(chunk(json!({}), "stop".into()));
+    if with_usage {
+        let usage = json!({"choices": [], "usage": whole_completion()["usage"]});
+        events.push(format!("data: {usage}\n\n"));
+    }
     events.push("data: [DONE]\n\n".to_owned());
     events
 }
