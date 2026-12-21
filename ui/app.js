@@ -1,8 +1,12 @@
 import { api, SIGNED_OUT } from "./api.js";
 import { h, message } from "./dom.js";
 import { account } from "./pages/account.js";
+import { backends } from "./pages/backends.js";
 import { dashboard } from "./pages/dashboard.js";
+import { keys } from "./pages/keys.js";
 import { login } from "./pages/login.js";
+import { models } from "./pages/models.js";
+import { openrouter } from "./pages/openrouter.js";
 import { performance } from "./pages/performance.js";
 import { slotUsage } from "./pages/slots.js";
 
@@ -11,6 +15,10 @@ const PAGES = {
   dashboard: { title: "Dashboard", render: dashboard },
   performance: { title: "Performance", render: performance },
   slots: { title: "Slot usage", render: slotUsage },
+  backends: { title: "Backends", render: backends },
+  models: { title: "Models", render: models },
+  keys: { title: "API keys", render: keys },
+  openrouter: { title: "OpenRouter", render: openrouter },
   account: { title: "Account", render: account },
 };
 

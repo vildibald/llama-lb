@@ -34,7 +34,7 @@ function summary({ traffic, backends }) {
     h("p", { class: "muted" }, `Requests and speeds are from the last ${WINDOW_MINUTES} minutes.`));
 }
 
-function state({ enabled, health }, now) {
+export function state({ enabled, health }, now) {
   if (!enabled) return status("neutral", "Disabled");
   if (health.state === "up") return status("good", "Up");
   if (health.state === "down") return status("critical", `Down for ${duration(Math.max(0, now - health.down_since))}`);
@@ -52,7 +52,7 @@ function cards({ backends, ts }) {
       backend.health.last_error && h("p", { class: "problem" }, backend.health.last_error))));
 }
 
-export function meter(used, total) {
+function meter(used, total) {
   const fill = h("div", { class: used >= total ? "full" : null });
   fill.style.width = `${total ? Math.min(100, (100 * used) / total) : 0}%`;
   return h("div", { class: "slots" },

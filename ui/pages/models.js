@@ -1,0 +1,30 @@
+import { api } from "../api.js";
+import { entries } from "../entries.js";
+
+export function models(main, context) {
+  return entries(main, context, {
+    path: "models",
+    id: "name",
+    noun: "model",
+    load: async (signal) => {
+      const [all, backends] = await Promise.all([api("models", { signal }), api("backends", { signal })]);
+      return { names: all.items.map((model) => model.name), backends: backends.items };
+    },
+    columns: [
+      { title: "Model", cell: (m) => m.name },
+      { title: "Aliases", cell: (m) => m.aliases.join(", ") || "–" },
+      { title: "Falls back to", cell: (m) => m.fallback_order.join(" → ") || "any other model" },
+      { title: "Backends", cell: (m, { backends }) => backends.filter((b) => b.model === m.name).map((b) => b.id).join(", ") || "none" },
+    ],
+    fields: ({ names }, item) => [
+      { name: "name", label: "Name", type: "text", required: true, createOnly: true, hint: "What clients ask for. It cannot be changed later." },
+      { name: "aliases", label: "Aliases", type: "list", initial: [], placeholder: "default, gpt-4o", hint: "Other names for this model, separated by commas." },
+      {
+        name: "fallback_order", label: "Fall back to", type: "order", initial: [],
+        options: names.filter((name) => name !== item?.name),
+        empty: "Any other model, the one with the most free slots first.",
+        hint: "Tried in this order when all slots of this model are in use. Drag to sort, or use the arrows.",
+      },
+    ],
+  });
+}
