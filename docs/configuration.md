@@ -1,0 +1,41 @@
+# Configuration
+
+llama-lb reads one YAML file. Its path comes from `--config`, then `LLAMA_LB_CONFIG`, and defaults to `config.yaml`. [config.example.yaml](../config.example.yaml) shows every setting. Only `security.secret` has no default.
+
+`llama-lb config check` validates the file, lists every problem, and prints the result with defaults filled in and secrets masked.
+
+## Environment variables
+
+`${NAME}` inside a string value is replaced with an environment variable. A missing variable stops the start, unless a default is given: `${NAME:-default}` applies when the variable is missing or empty. Numbers and booleans cannot come from variables.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `server.listen` | `0.0.0.0:8080` | |
+| `server.public_base_path` | `/` | path the reverse proxy serves llama-lb under |
+| `server.trusted_proxies` | none | networks whose `X-Forwarded-For` is believed |
+| `server.request_timeout_secs` | 600 | longest silence of a backend, before and between response bytes |
+| `server.max_body_mb` | 32 | largest request body |
+| `server.log_format` | `json` | or `pretty`; `RUST_LOG` sets the level |
+| `database.path` | `/data/llama-lb.sqlite` | |
+| `security.secret` | required | at least 32 random bytes as base64, `openssl rand -base64 32` |
+| `security.jwt_ttl_hours` | 12 | length of an admin session |
+| `health.interval_secs` | 60 | time between checks of a healthy backend |
+| `health.dead_interval_secs` | 10 | time between checks of a dead backend |
+| `health.timeout_secs` | 5 | |
+| `health.mark_dead_on_connect_error` | true | a failed connection takes the backend out of routing at once |
+| `routing.max_attempts` | 3 | backends tried when connecting fails |
+| `routing.queue_wait_ms` | 0 | wait for a free slot before going to OpenRouter |
+| `routing.model_fallback` | true | use other local models when the requested one is full |
+| `routing.openrouter_fallback` | true | use OpenRouter when no local slot is free |
+| `retention.request_log_days` | 14 | |
+| `retention.stats_days` | 90 | per-minute performance and slot usage |
+
+**Models** have a `name`, optional `aliases` and an optional `fallback_order`. Names and aliases must all be different.
+
+**Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: both formats), `api_key`, `health_path` (`/health`), `engine` (`generic`) and `enabled`.
+
+**OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
+
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `allow_model_fallback` and `enabled`.

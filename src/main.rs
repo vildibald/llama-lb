@@ -1,19 +1,26 @@
 //! Slot-aware load balancer and API gateway for self-hosted LLM engines.
 
+mod config;
 mod healthcheck;
+mod logging;
 mod server;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use tracing_subscriber::EnvFilter;
-
-const PORT: u16 = 8080;
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Path of the YAML config file
+    #[arg(
+        long,
+        global = true,
+        env = "LLAMA_LB_CONFIG",
+        default_value = "config.yaml"
+    )]
+    config: PathBuf,
     #[command(subcommand)]
     command: Command,
 }
@@ -24,17 +31,30 @@ enum Command {
     Serve,
     /// Check that a server on this machine answers; used by the Docker HEALTHCHECK
     Healthcheck,
+    /// Work with the configuration
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Validate the config file and print the result, with secrets masked
+    Check,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let config = config::load(&cli.config)?;
+    match cli.command {
         Command::Serve => {
-            let filter =
-                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-            tracing_subscriber::fmt().with_env_filter(filter).init();
-            server::serve(SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT))).await
+            logging::init(config.server.log_format);
+            server::serve(config.server.listen).await
         }
-        Command::Healthcheck => healthcheck::check(SocketAddr::from((Ipv4Addr::LOCALHOST, PORT))),
+        Command::Healthcheck => healthcheck::check(healthcheck::local(config.server.listen)),
+        Command::Config(ConfigCommand::Check) => {
+            print!("{}", serde_yaml_ng::to_string(&config)?);
+            Ok(())
+        }
     }
 }

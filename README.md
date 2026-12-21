@@ -2,7 +2,11 @@
 
 A slot-aware load balancer and API gateway for self-hosted LLM engines, written in Rust.
 
-> Early development: the server only answers `/healthz` so far. The plan and its progress are in [issue #1](https://github.com/vildibald/llama-lb/issues/1).
+> Early development: the server does not forward requests yet. The plan and its progress are in [issue #1](https://github.com/vildibald/llama-lb/issues/1).
+
+## Configuration
+
+Copy [config.example.yaml](config.example.yaml) to `config.yaml`; `llama-lb config check` validates it. See [docs/configuration.md](docs/configuration.md).
 
 ## Building
 

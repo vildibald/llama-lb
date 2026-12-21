@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools lint fmt test coverage build release run run-release docker clean distclean
+.PHONY: all tools lint fmt test coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -41,6 +41,12 @@ run:
 
 run-release:
 	$(CARGO) run --release -- serve
+
+# config.example.yaml with a throwaway secret and a database in ./data.
+run-dev:
+	@mkdir -p data
+	LLAMA_LB_SECRET=$${LLAMA_LB_SECRET:-$$(printf 'local-development-only-0123456789' | base64)} \
+	LLAMA_LB_DB=data/dev.sqlite $(CARGO) run -- --config config.example.yaml serve
 
 docker:
 	docker build -t llama-lb:dev .

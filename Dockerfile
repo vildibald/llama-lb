@@ -15,6 +15,7 @@ COPY --from=build /src/target/release/llama-lb /usr/local/bin/llama-lb
 COPY --from=build --chown=nonroot:nonroot /data /data
 VOLUME /data
 EXPOSE 8080
+ENV LLAMA_LB_CONFIG=/data/config.yaml
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/usr/local/bin/llama-lb", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/llama-lb"]
 CMD ["serve"]
