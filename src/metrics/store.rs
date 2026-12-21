@@ -33,7 +33,8 @@ pub async fn write_log(
                 if received == 0 {
                     return;
                 }
-                if !records.is_closed() {
+                // With a full batch there is more to come, so there is no reason to wait.
+                if batch.len() < MAX_BATCH && !records.is_closed() {
                     tokio::select! {
                         () = sleep(LINGER) => {}
                         _ = &mut stop => records.close(),

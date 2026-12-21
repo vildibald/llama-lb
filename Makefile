@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools lint fmt test coverage build release run run-release run-dev docker clean distclean
+.PHONY: all tools lint fmt test load-test coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -26,6 +26,10 @@ fmt:
 
 test:
 	$(CARGO) test --all-targets
+
+# Compares llama-lb with a mock backend alone, see docs/deployment.md.
+load-test:
+	$(CARGO) test --release load_test -- --ignored --nocapture
 
 coverage:
 	$(CARGO) llvm-cov --summary-only

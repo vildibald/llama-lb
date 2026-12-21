@@ -1,5 +1,6 @@
 //! A running llama-lb for tests.
 
+mod load;
 mod mock;
 
 use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
@@ -13,7 +14,7 @@ use crate::{
     db::Db,
     live::Live,
     metrics::{Metrics, write_log},
-    server,
+    server::{self, without_delay},
     state::App,
 };
 
@@ -50,7 +51,10 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let service =
             server::app(Arc::clone(&app)).into_make_service_with_connect_info::<SocketAddr>();
-        let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let task =
+            tokio::spawn(
+                async move { axum::serve(without_delay(listener), service).await.unwrap() },
+            );
         Self {
             app,
             http: reqwest::Client::new(),
