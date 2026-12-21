@@ -91,7 +91,7 @@ impl Cli {
         let hangup = signal(SignalKind::hangup())?;
         let live = Arc::new(Live::load(&self.config, config, db.clone()).await?);
         let watcher = tokio::spawn(Arc::clone(&live).watch(hangup));
-        let app = Arc::new(App::new(live, db.clone()));
+        let app = Arc::new(App::new(live, db.clone())?);
         let result = server::serve(listen, app).await;
         watcher.abort();
         db.close().await;

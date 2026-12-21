@@ -8,15 +8,29 @@ use crate::{
 
 /// Takes a slot on the least loaded backend that serves `model` in the format `api`.
 ///
-/// Load is relative to the backend's size, so that requests spread over the machines instead of
-/// filling one first. Backends in `tried` already failed for this request.
+/// Backends in `tried` already failed for this request.
 pub fn pick<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
     tried: &[String],
 ) -> Option<(&'a Backend, SlotGuard)> {
-    let mut candidates: Vec<(&Backend, &Arc<Pool>)> = snapshot
+    candidates(snapshot, model, api, tried)
+        .into_iter()
+        .find_map(|(backend, pool)| Some((backend, pool.try_acquire()?)))
+}
+
+/// The backends that could serve a request, least loaded first, whether or not a slot is free.
+///
+/// Load is relative to the backend's size, so that requests spread over the machines instead of
+/// filling one first.
+pub fn candidates<'a>(
+    snapshot: &'a Snapshot,
+    model: &str,
+    api: Api,
+    tried: &[String],
+) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
+    let mut candidates: Vec<_> = snapshot
         .backends()
         .filter(|(backend, _)| {
             backend.enabled
@@ -25,16 +39,13 @@ pub fn pick<'a>(
                 && !tried.contains(&backend.id)
         })
         .collect();
-    if candidates.is_empty() {
-        return None;
+    if !candidates.is_empty() {
+        // The sort is stable, so among equals the order that the cursor rotated decides.
+        let start = snapshot.pools().cursor.fetch_add(1, Ordering::Relaxed) % candidates.len();
+        candidates.rotate_left(start);
+        candidates.sort_by_cached_key(|(_, pool)| Load::of(pool));
     }
-    // The sort is stable, so among equals the order that the cursor rotated decides.
-    let start = snapshot.pools().cursor.fetch_add(1, Ordering::Relaxed) % candidates.len();
-    candidates.rotate_left(start);
-    candidates.sort_by_cached_key(|(_, pool)| Load::of(pool));
     candidates
-        .into_iter()
-        .find_map(|(backend, pool)| Some((backend, pool.try_acquire()?)))
 }
 
 /// Orders by `used / capacity`, then by most free slots.

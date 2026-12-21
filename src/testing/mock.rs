@@ -1,0 +1,232 @@
+//! A stand-in for an engine, which speaks the OpenAI and the Anthropic format.
+
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{OriginalUri, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use futures::{Stream, StreamExt, stream};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+
+/// A request as the engine saw it.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub path: String,
+    pub headers: HeaderMap,
+    pub body: Value,
+}
+
+struct Shared {
+    seen: Mutex<Vec<Seen>>,
+    behaviour: Mutex<Behaviour>,
+    /// While true, answers stop after the first token, and unstreamed ones do not come at all.
+    hold: watch::Sender<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Behaviour {
+    status: u16,
+    break_off: bool,
+}
+
+pub struct Mock {
+    url: String,
+    shared: Arc<Shared>,
+    task: JoinHandle<()>,
+}
+
+impl Mock {
+    pub async fn start() -> Self {
+        let shared = Arc::new(Shared {
+            seen: Mutex::default(),
+            behaviour: Mutex::new(Behaviour {
+                status: 200,
+                break_off: false,
+            }),
+            hold: watch::Sender::new(false),
+        });
+        let app = Router::new()
+            .route("/v1/chat/completions", post(generate))
+            .route("/v1/completions", post(generate))
+            .route("/v1/messages", post(generate))
+            .route(
+                "/v1/messages/count_tokens",
+                post(async || Json(json!({"input_tokens": 10}))),
+            )
+            .with_state(Arc::clone(&shared));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { url, shared, task }
+    }
+
+    pub fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    pub fn requests(&self) -> Vec<Seen> {
+        self.shared.seen.lock().unwrap().clone()
+    }
+
+    pub fn hold(&self, hold: bool) {
+        self.shared.hold.send_replace(hold);
+    }
+
+    /// Any status but 200 is answered with a plain error.
+    pub fn status(&self, status: u16) {
+        self.shared.behaviour.lock().unwrap().status = status;
+    }
+
+    /// Closes the connection after the first token.
+    pub fn break_off(&self, break_off: bool) {
+        self.shared.behaviour.lock().unwrap().break_off = break_off;
+    }
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+const TOKENS: usize = 3;
+
+async fn generate(
+    State(shared): State<Arc<Shared>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let path = uri.path().to_owned();
+    let streamed = body["stream"] == true;
+    shared.seen.lock().unwrap().push(Seen {
+        path: path.clone(),
+        headers,
+        body,
+    });
+    let behaviour = *shared.behaviour.lock().unwrap();
+    if behaviour.status != 200 {
+        let status = StatusCode::from_u16(behaviour.status).unwrap();
+        return (status, "mock error").into_response();
+    }
+    let anthropic = path == "/v1/messages";
+    if !streamed {
+        released(&shared).await;
+        return Json(if anthropic {
+            whole_message()
+        } else {
+            whole_completion()
+        })
+        .into_response();
+    }
+    let events = if anthropic {
+        message_events()
+    } else {
+        completion_events()
+    };
+    let body = Body::from_stream(paced(events, shared, behaviour));
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
+async fn released(shared: &Shared) {
+    let _ = shared.hold.subscribe().wait_for(|hold| !hold).await;
+}
+
+/// Sends the events up to the first token at once, and the rest when not held.
+fn paced(
+    events: Vec<String>,
+    shared: Arc<Shared>,
+    behaviour: Behaviour,
+) -> impl Stream<Item = Result<Bytes, io::Error>> {
+    let first = events.iter().position(|e| e.contains("t0 ")).unwrap_or(0);
+    stream::iter(events.into_iter().enumerate()).then(move |(i, event)| {
+        let (shared, break_off) = (Arc::clone(&shared), behaviour.break_off);
+        async move {
+            if i > first {
+                if break_off {
+                    // Let what was sent so far get out first.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    return Err(io::Error::other("mock broke off"));
+                }
+                released(&shared).await;
+            }
+            Ok(Bytes::from(event))
+        }
+    })
+}
+
+fn text() -> String {
+    (0..TOKENS).map(token).collect()
+}
+
+fn token(i: usize) -> String {
+    format!("t{i} ")
+}
+
+fn whole_completion() -> Value {
+    json!({
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text()}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": TOKENS, "total_tokens": 10 + TOKENS},
+    })
+}
+
+fn whole_message() -> Value {
+    json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": text()}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 10, "output_tokens": TOKENS},
+    })
+}
+
+fn completion_events() -> Vec<String> {
+    let chunk = |delta: Value, finish: Value| {
+        let chunk = json!({
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let mut events: Vec<_> = (0..TOKENS)
+        .map(|i| chunk(json!({"content": token(i)}), Value::Null))
+        .collect();
+    events.push(chunk(json!({}), "stop".into()));
+    events.push("data: [DONE]\n\n".to_owned());
+    events
+}
+
+fn message_events() -> Vec<String> {
+    let mut events = vec![
+        json!({"type": "message_start", "message": {"type": "message", "usage": {"input_tokens": 10, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+    ];
+    events.extend((0..TOKENS).map(|i| {
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": token(i)}})
+    }));
+    events.extend([
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": TOKENS}}),
+        json!({"type": "message_stop"}),
+    ]);
+    events
+        .into_iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
+}

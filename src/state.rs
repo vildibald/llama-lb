@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::{Context, Result};
 use axum::http::{HeaderMap, header};
 
 use crate::{
@@ -16,11 +17,14 @@ use crate::{
     live::{Live, Snapshot},
 };
 
+/// A machine in the local network or a VPN either answers within this time or is down.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const LAST_USED_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub live: Arc<Live>,
     pub db: Db,
+    pub http: reqwest::Client,
     /// When `last_used_at` was last written, per API key.
     last_used: Mutex<HashMap<String, Instant>>,
 }
@@ -32,12 +36,20 @@ pub struct Caller {
 }
 
 impl App {
-    pub fn new(live: Arc<Live>, db: Db) -> Self {
-        Self {
+    pub fn new(live: Arc<Live>, db: Db) -> Result<Self> {
+        let silence = live.snapshot().config().server.request_timeout_secs;
+        let http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            // Not a limit on the whole answer: a long generation is fine while tokens arrive.
+            .read_timeout(Duration::from_secs(silence))
+            .build()
+            .context("creating the HTTP client")?;
+        Ok(Self {
             live,
             db,
+            http,
             last_used: Mutex::default(),
-        }
+        })
     }
 
     /// Identifies the client by `Authorization: Bearer` or `x-api-key`.

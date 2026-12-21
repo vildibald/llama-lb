@@ -1,0 +1,341 @@
+use std::time::Duration;
+
+use futures::StreamExt;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+use crate::testing::{KEY, Mock, TestServer, dead_url, eventually};
+
+async fn ids(server: &TestServer) -> Vec<String> {
+    let body: Value = server.get("/v1/models").await.json().await.unwrap();
+    let data = body["data"].as_array().unwrap();
+    data.iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn lists_only_the_models_of_the_key() {
+    let server = TestServer::start(|_| {}).await;
+    assert_eq!(ids(&server).await, ["model-a", "default", "model-b"]);
+    let server = TestServer::start(|c| c.api_keys[0].models = vec!["model-b".into()]).await;
+    assert_eq!(ids(&server).await, ["model-b"]);
+}
+
+#[tokio::test]
+async fn accepts_the_key_in_both_headers_only_when_valid() {
+    let server = TestServer::start(|_| {}).await;
+    for (name, value, expected) in [
+        ("authorization", format!("Bearer {KEY}"), StatusCode::OK),
+        ("authorization", format!("bearer {KEY}"), StatusCode::OK),
+        ("x-api-key", KEY.to_owned(), StatusCode::OK),
+        ("x-api-key", format!("{KEY}x"), StatusCode::UNAUTHORIZED),
+        (
+            "authorization",
+            format!("Basic {KEY}"),
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("x-other", KEY.to_owned(), StatusCode::UNAUTHORIZED),
+    ] {
+        let request = server.http.get(server.url("/v1/models"));
+        let response = request.header(name, &value).send().await.unwrap();
+        assert_eq!(response.status(), expected, "{name}: {value}");
+    }
+}
+
+#[tokio::test]
+async fn rejects_a_disabled_key() {
+    let server = TestServer::start(|c| c.api_keys[0].enabled = false).await;
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "invalid_api_key");
+}
+
+#[tokio::test]
+async fn records_the_last_use_without_reloading_the_config_each_time() {
+    let server = TestServer::start(|_| {}).await;
+    server.get("/v1/models").await;
+    let used = async || {
+        let stored = server.app.db.stored_config().await.unwrap();
+        stored.api_keys.first().and_then(|row| row.last_used_at)
+    };
+    while used().await.is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let version = server.app.db.config_version().await.unwrap();
+    server.app.db.touch_api_key("laptop").await.unwrap();
+    assert_eq!(server.app.db.config_version().await.unwrap(), version);
+}
+
+/// A server whose a1, a2 and b1 are the given mocks.
+async fn with_backends(mocks: [&Mock; 3]) -> TestServer {
+    let urls = mocks.map(Mock::url);
+    TestServer::start(|c| {
+        for (backend, url) in c.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+        }
+    })
+    .await
+}
+
+fn chat(model: &str, stream: bool) -> Value {
+    json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
+}
+
+#[tokio::test]
+async fn passes_openai_requests_through() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/chat/completions", &chat("default", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    assert_eq!(response.headers()["x-llama-lb-route"], "primary");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "t0 t1 t2 ");
+
+    let seen = mock.requests().remove(0);
+    assert_eq!(seen.path, "/v1/chat/completions");
+    // The alias is replaced, and the backend gets its own key instead of the client's.
+    assert_eq!(seen.body["model"], "model-a");
+    assert_eq!(seen.body["messages"], chat("", false)["messages"]);
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer backend-key-0123456789"
+    );
+}
+
+#[tokio::test]
+async fn streams_both_formats() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    for (path, last) in [
+        ("/v1/chat/completions", "data: [DONE]"),
+        ("/v1/completions", "data: [DONE]"),
+        ("/v1/messages", "data: {\"type\":\"message_stop\"}"),
+    ] {
+        let response = server.post(path, &chat("model-a", true)).await;
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+        let text = response.text().await.unwrap();
+        assert!(text.contains("t0 ") && text.contains("t2 "), "{text}");
+        assert!(text.trim_end().ends_with(last), "{text}");
+    }
+    assert_eq!(server.in_flight(), 0);
+}
+
+#[tokio::test]
+async fn forwards_only_the_headers_an_engine_needs() {
+    let mock = Mock::start().await;
+    let urls = mock.url();
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url = urls;
+        c.backends[0].api_key = None;
+        c.backends[0].upstream_model = Some("qwen".into());
+    })
+    .await;
+    let request = server
+        .http
+        .post(server.url("/v1/messages?beta=true"))
+        .header("x-api-key", KEY)
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "some-beta")
+        .header("cookie", "a=b")
+        .json(&chat("model-a", false));
+    assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    let seen = mock.requests().remove(0);
+    assert_eq!(seen.body["model"], "qwen");
+    assert_eq!(seen.headers["anthropic-version"], "2023-06-01");
+    assert_eq!(seen.headers["anthropic-beta"], "some-beta");
+    for name in ["x-api-key", "authorization", "cookie"] {
+        assert!(!seen.headers.contains_key(name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn chunks_arrive_before_the_answer_is_complete() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await;
+    let mut chunks = response.bytes_stream();
+    let first = chunks.next().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("t0 "));
+    assert_eq!(server.in_flight(), 1);
+    mock.hold(false);
+    while chunks.next().await.is_some() {}
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_frees_its_slot() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_backends([&mock; 3]).await;
+
+    // In the middle of a stream.
+    let response = server.post("/v1/messages", &chat("model-a", true)).await;
+    assert_eq!(server.in_flight(), 1);
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+
+    // While waiting for an answer that is not streamed.
+    let body = chat("model-a", false);
+    let waiting = server.post("/v1/messages", &body);
+    let _ = tokio::time::timeout(Duration::from_millis(100), waiting).await;
+    eventually(|| mock.requests().len() == 2).await;
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn answers_429_when_all_slots_are_taken() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_backends([&mock; 3]).await;
+    let mut running = Vec::new();
+    for _ in 0..4 {
+        running.push(server.post("/v1/messages", &chat("model-b", true)).await);
+    }
+    let response = server.post("/v1/messages", &chat("model-b", true)).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "1");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "rate_limit_error");
+
+    // Counting tokens needs no slot.
+    let response = server
+        .post("/v1/messages/count_tokens", &chat("model-b", false))
+        .await;
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["input_tokens"], 10);
+    drop(running);
+}
+
+#[tokio::test]
+async fn tries_the_next_backend_when_one_is_down_or_not_ready() {
+    let good = Mock::start().await;
+    let starting = Mock::start().await;
+    starting.status(503);
+    for bad in [dead_url().await, starting.url()] {
+        let url = good.url();
+        let server = TestServer::start(|c| {
+            c.backends[0].base_url = bad;
+            c.backends[1].base_url = url;
+        })
+        .await;
+        let response = server
+            .post("/v1/chat/completions", &chat("model-a", false))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+        eventually(|| server.in_flight() == 0).await;
+    }
+}
+
+#[tokio::test]
+async fn gives_up_after_max_attempts() {
+    let mock = Mock::start().await;
+    mock.status(502);
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.routing.max_attempts = 1;
+        c.backends[0].base_url.clone_from(&url);
+        c.backends[1].base_url = url;
+    })
+    .await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(mock.requests().len(), 1);
+    let text = response.text().await.unwrap();
+    assert!(
+        !text.contains("a1") && !text.contains("127.0.0.1"),
+        "{text}"
+    );
+    assert_eq!(server.in_flight(), 0);
+}
+
+#[tokio::test]
+async fn a_client_error_is_passed_on_and_not_retried() {
+    let mock = Mock::start().await;
+    mock.status(400);
+    let server = with_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.text().await.unwrap(), "mock error");
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_off_is_not_retried() {
+    let mock = Mock::start().await;
+    mock.break_off(true);
+    let server = with_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // The client can tell that the answer is not complete.
+    assert!(response.text().await.is_err());
+    assert_eq!(mock.requests().len(), 1);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn a_silent_backend_times_out() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.server.request_timeout_secs = 1;
+        c.backends[0].base_url = url;
+    })
+    .await;
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(response.text().await.unwrap().contains("in time"));
+}
+
+#[tokio::test]
+async fn rejects_requests_it_cannot_route() {
+    let server = TestServer::start(|c| {
+        c.server.max_body_mb = 1;
+        c.api_keys[0].models = vec!["model-a".into()];
+        c.backends[0].enabled = false;
+        c.backends[1].enabled = false;
+    })
+    .await;
+    for (body, status) in [
+        (json!([]), StatusCode::BAD_REQUEST),
+        (json!({"messages": []}), StatusCode::BAD_REQUEST),
+        (chat("nope", false), StatusCode::NOT_FOUND),
+        (chat("model-b", false), StatusCode::NOT_FOUND),
+        (chat("model-a", false), StatusCode::BAD_GATEWAY),
+        (
+            json!({"model": "a".repeat(2 << 20)}),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let response = server.post("/v1/messages", &body).await;
+        assert_eq!(response.status(), status);
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(answer["type"], "error");
+    }
+    let anonymous = server
+        .http
+        .post(server.url("/v1/messages"))
+        .json(&chat("model-a", false));
+    assert_eq!(
+        anonymous.send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
