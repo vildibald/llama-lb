@@ -2,7 +2,7 @@
 name = "llama-lb"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 license = "MIT"
 description = "Slot-aware load balancer and API gateway for self-hosted LLM engines"
 repository = "https://github.com/vildibald/llama-lb"
