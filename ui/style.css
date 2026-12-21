@@ -212,3 +212,10 @@ button { flex: none; }
   .user { margin-left: auto; }
   main { padding: 16px; }
 }
+
+.log { font-size: 13px; }
+.log td { white-space: nowrap; }
+.log .problem { max-width: 340px; white-space: normal; }
+pre { margin: 8px 0 0; font-size: 12px; }
+.card > button { margin-top: 12px; }
+main > .card { margin-top: 16px; }
