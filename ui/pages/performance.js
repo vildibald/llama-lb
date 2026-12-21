@@ -1,16 +1,9 @@
 import { api, query } from "../api.js";
-import { color, COLORS, steps, timeChart } from "../charts.js";
-import { duration, h, message, number, speed } from "../dom.js";
+import { h, message } from "../dom.js";
 import { choice, rangeChoice, RANGES, refresh, select } from "../filters.js";
+import { groupBy, speedReport } from "../speeds.js";
 
 const OPENROUTER = "openrouter:";
-
-/** `value` and `weight` pick the numbers of a point; averages are weighted by the known requests. */
-const measures = (kind) => [
-  { title: "Generation speed", unit: "tokens per second", value: (p) => p[`tg_${kind}`], weight: (p) => p.tg_count, format: speed },
-  { title: "Prefill speed", unit: "prompt tokens per second, without cached ones", value: (p) => p[`prefill_${kind}`], weight: (p) => p.prefill_count, format: speed },
-  { title: "Time to first token", unit: "median", value: (p) => p.ttft_p50, weight: (p) => p.requests, format: duration },
-];
 
 export function performance(main, { params, signal, remember }) {
   const filters = {
@@ -71,66 +64,16 @@ export function performance(main, { params, signal, remember }) {
     const found = [...new Set(points.map(name))].sort();
     const order = [...known, ...found.filter((label) => !known.includes(label))];
 
-    const groups = new Map();
-    for (const point of points) {
-      if (filters.model && point.model !== filters.model) continue;
-      const label = name(point);
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push(point);
-    }
-    const lines = order.filter((label) => groups.has(label));
-    const drawn = lines.filter((label) => order.indexOf(label) < COLORS);
-    const times = steps(period);
-    content.replaceChildren(
-      drawn.length < lines.length
-        ? message("info", `The charts show ${drawn.length} of ${lines.length} lines. The table has all of them.`) : "",
-      ...measures(filters.kind).map(({ title, unit, value, weight, format }) => timeChart({
-        title,
-        note: unit,
-        times,
-        format,
-        signal: charts.signal,
-        series: drawn.map((label) => ({
-          label,
-          color: color(order.indexOf(label)),
-          values: overTime(groups.get(label), period, times.length, value, weight),
-        })).filter(({ values }) => values.some((v) => v !== null)),
-      })),
-      overall(lines, groups));
-  }
-
-  function overall(lines, groups) {
-    const kinds = measures(filters.kind);
-    return h("section", { class: "card" }, h("h2", {}, "Whole period"),
-      h("div", { class: "scroll" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, filters.by === "backend" ? "Backend" : "Model"),
-          ["Requests", "Prompt tokens", "Generated tokens", ...kinds.map((m) => m.title)].map((t) => h("th", { scope: "col", class: "number" }, t)))),
-        h("tbody", {}, lines.map((label) => {
-          const points = groups.get(label);
-          const sum = (key) => points.reduce((total, p) => total + p[key], 0);
-          return h("tr", {}, h("th", { scope: "row" }, label),
-            ["requests", "prompt_tokens", "completion_tokens"].map((key) => h("td", { class: "number" }, number(sum(key)))),
-            kinds.map(({ value, weight, format }) => h("td", { class: "number" }, format(mean(points, value, weight)))));
-        })))));
+    const groups = groupBy(points.filter((p) => !filters.model || p.model === filters.model), name);
+    content.replaceChildren(...speedReport({
+      period,
+      groups,
+      order,
+      kind: filters.kind,
+      first: filters.by === "backend" ? "Backend" : "Model",
+      signal: charts.signal,
+    }));
   }
 
   refresh(load, signal);
-}
-
-function mean(points, value, weight) {
-  let sum = 0;
-  let count = 0;
-  for (const point of points) {
-    if (value(point) === null) continue;
-    sum += value(point) * weight(point);
-    count += weight(point);
-  }
-  return count ? sum / count : null;
-}
-
-/** One value per step; steps without a measurement stay empty. */
-function overTime(points, { from, step }, count, value, weight) {
-  const slots = Array.from({ length: count }, () => []);
-  for (const point of points) slots[(point.ts - from) / step].push(point);
-  return slots.map((slot) => mean(slot, value, weight));
 }

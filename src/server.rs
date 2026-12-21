@@ -9,7 +9,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::{admin_api, proxy, state::App, ui};
+use crate::{admin_api, proxy, state::App, ui, usage_page};
 
 /// All routes. With a base path they exist both below it and at the root, so it does not matter
 /// whether the reverse proxy removes the path.
@@ -18,6 +18,7 @@ pub fn app(app: Arc<App>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .merge(proxy::routes())
         .merge(admin_api::routes(&app))
+        .merge(usage_page::routes(&app))
         .merge(ui::routes());
     let snapshot = app.live.snapshot();
     let base = snapshot

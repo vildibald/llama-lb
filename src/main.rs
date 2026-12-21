@@ -20,6 +20,7 @@ mod state;
 #[cfg(test)]
 mod testing;
 mod ui;
+mod usage_page;
 
 use clap::Parser;
 

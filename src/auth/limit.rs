@@ -35,6 +35,14 @@ impl Limiter {
         allowed
     }
 
+    /// Whether the client has used up its attempts.
+    pub fn is_blocked(&self, client: IpAddr) -> bool {
+        let attempts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        attempts
+            .get(&network(client))
+            .is_some_and(|(count, since)| *count >= MAX_FAILURES && since.elapsed() < WINDOW)
+    }
+
     pub fn succeeded(&self, client: IpAddr) {
         let mut attempts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         attempts.remove(&network(client));
