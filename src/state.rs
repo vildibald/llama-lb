@@ -15,6 +15,7 @@ use crate::{
     db::Db,
     error::ApiError,
     live::{Live, Snapshot},
+    metrics::Metrics,
 };
 
 /// A machine in the local network or a VPN either answers within this time or is down.
@@ -25,6 +26,7 @@ pub struct App {
     pub live: Arc<Live>,
     pub db: Db,
     pub http: reqwest::Client,
+    pub metrics: Arc<Metrics>,
     /// When `last_used_at` was last written, per API key.
     last_used: Mutex<HashMap<String, Instant>>,
 }
@@ -48,6 +50,7 @@ impl App {
             live,
             db,
             http,
+            metrics: Arc::default(),
             last_used: Mutex::default(),
         })
     }

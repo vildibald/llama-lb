@@ -493,3 +493,86 @@ async fn an_error_of_openrouter_reaches_the_client() {
         .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn measures_streams_in_both_formats() {
+    let mock = Mock::start().await;
+    mock.delays(Duration::from_millis(100), Duration::from_millis(50));
+    let server = with_backends([&mock; 3]).await;
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let response = server.post(path, &chat("default", true)).await;
+        response.text().await.unwrap();
+        let record = server.app.metrics.recent("a1").pop().unwrap();
+        assert_eq!(record.api_key_id, "laptop");
+        assert_eq!(record.requested_model, "default");
+        assert_eq!(record.served_model.as_deref(), Some("model-a"));
+        assert_eq!(
+            (record.status, record.attempts, record.stream),
+            (200, 1, true)
+        );
+        let sample = record.sample;
+        assert_eq!(
+            (sample.prompt_tokens, sample.completion_tokens),
+            (Some(10), Some(3))
+        );
+        // 10 tokens in 100 ms and 2 in 100 ms. A busy machine can only be slower.
+        let (prefill, tg) = (sample.prefill_tps.unwrap(), sample.tg_tps.unwrap());
+        assert!((40.0..=101.0).contains(&prefill), "{prefill}");
+        assert!((8.0..=21.0).contains(&tg), "{tg}");
+        assert!(record.duration_ms >= 200);
+    }
+}
+
+#[tokio::test]
+async fn hides_the_usage_event_unless_the_client_asked_for_it() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    for (options, visible) in [
+        (Value::Null, false),
+        (json!({"include_usage": false}), false),
+        (json!({"include_usage": true}), true),
+    ] {
+        let mut body = chat("model-a", true);
+        body["stream_options"] = options;
+        let text = server
+            .post("/v1/chat/completions", &body)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text.contains("prompt_tokens"), visible, "{text}");
+        assert!(text.contains("t2 ") && text.contains("[DONE]"));
+        let seen = mock.requests().pop().unwrap();
+        assert_eq!(seen.body["stream_options"]["include_usage"], true);
+    }
+    // Only streams have this option.
+    server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert!(
+        mock.requests()
+            .pop()
+            .unwrap()
+            .body
+            .get("stream_options")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn records_disconnects_and_broken_answers() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    mock.hold(true);
+    let response = server.post("/v1/messages", &chat("model-b", true)).await;
+    drop(response);
+    eventually(|| server.app.metrics.recent("b1").len() == 1).await;
+    mock.hold(false);
+    mock.break_off(true);
+    let response = server.post("/v1/messages", &chat("model-b", true)).await;
+    assert!(response.text().await.is_err());
+    eventually(|| server.app.metrics.recent("b1").len() == 2).await;
+    let records = server.app.metrics.recent("b1");
+    assert_eq!(records[0].status, 499);
+    assert!(records[1].error.as_ref().unwrap().starts_with("cut off"));
+}
