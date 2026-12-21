@@ -169,3 +169,15 @@ th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); text-ali
 thead th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-size: 13px; }
 .number { text-align: right; font-variant-numeric: tabular-nums; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+tfoot th, tfoot td { border-bottom: 0; font-weight: 600; }
+.sort { padding: 0; border: 0; background: none; font: inherit; color: inherit; }
+.sort:hover { color: var(--ink); }
+
+.bars { display: grid; grid-template-columns: minmax(60px, max-content) minmax(0, 1fr) max-content; gap: 10px 12px; align-items: center; margin-top: 12px; }
+.bars > div:first-child, .bars > div:nth-child(3n + 1) { overflow-wrap: anywhere; }
+.bar { height: 16px; min-width: 2px; border-radius: 0 4px 4px 0; }
+.track { display: flex; gap: 2px; height: 16px; }
+.part, .rest { flex: 0 1 0; border-radius: 4px; min-width: 0; }
+.rest { background: var(--grid); }
+.bar:hover, .part:hover { filter: brightness(1.12); }
