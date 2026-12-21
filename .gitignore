@@ -1,0 +1,8 @@
+/target
+/.idea
+/.bin
+.DS_Store
+
+# Local runtime state
+/data
+*.sqlite*
