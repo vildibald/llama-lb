@@ -79,11 +79,19 @@ pub async fn report(app: &App, pool: &Pool, result: &Result<(), String>) {
 async fn probe(http: &reqwest::Client, backend: &Backend, timeout: Duration) -> Result<()> {
     let get = async |path: &str| {
         let url = format!("{}{path}", backend.base_url.trim_end_matches('/'));
-        let mut request = http.get(url).timeout(timeout);
-        if let Some(key) = &backend.api_key {
-            request = request.bearer_auth(key.expose());
-        }
-        request.send().await.map_err(reqwest::Error::without_url)
+        let send = || {
+            let mut request = http.get(&url).timeout(timeout);
+            if let Some(key) = &backend.api_key {
+                request = request.bearer_auth(key.expose());
+            }
+            request.send()
+        };
+        let result = match send().await {
+            // The connection may have been an old one that the engine was just closing.
+            Err(error) if !error.is_connect() && !error.is_timeout() => send().await,
+            result => result,
+        };
+        result.map_err(reqwest::Error::without_url)
     };
     let response = get(&backend.health_path).await?;
     if response.status() == StatusCode::NOT_FOUND {
@@ -240,5 +248,28 @@ mod tests {
             .post("/v1/chat/completions", &chat("model-a", false))
             .await;
         assert_eq!(health(&server).state, State::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_is_not_an_outage() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut buffer = [0; 1024];
+            // Closes the first connection after the request, as if it had been idle for too long.
+            let (mut first, _) = listener.accept().await.unwrap();
+            assert_ne!(first.read(&mut buffer).await.unwrap(), 0);
+            drop(first);
+            let (mut second, _) = listener.accept().await.unwrap();
+            assert_ne!(second.read(&mut buffer).await.unwrap(), 0);
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+            second.write_all(answer).await.unwrap();
+        });
+        let server = TestServer::start(|c| c.backends[0].base_url = url).await;
+        let snapshot = server.app.live.snapshot();
+        let (backend, pool) = snapshot.backends().next().unwrap();
+        check(&server.app, backend, pool).await;
+        assert_eq!(pool.health.get().state, State::Up);
     }
 }
