@@ -6,6 +6,7 @@
     reason = "some parts are ahead of their users; to be removed with the admin API, #19"
 )]
 
+mod admin_api;
 mod auth;
 mod cli;
 mod config;
