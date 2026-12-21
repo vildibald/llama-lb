@@ -73,7 +73,11 @@ impl Mock {
             .with_state(Arc::clone(&shared));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let task = tokio::spawn(async move {
+            axum::serve(crate::server::without_delay(listener), app)
+                .await
+                .unwrap();
+        });
         Self { url, shared, task }
     }
 
@@ -144,6 +148,7 @@ async fn generate(
     let anthropic = path == "/v1/messages";
     if !streamed {
         released(&shared).await;
+        tokio::time::sleep(behaviour.delays.0).await;
         return Json(if anthropic {
             whole_message()
         } else {

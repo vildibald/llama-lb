@@ -3,9 +3,13 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::get,
+    serve::{ListenerExt, TapIo},
+};
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
 };
 
@@ -34,6 +38,16 @@ pub fn app(app: Arc<App>) -> Router {
     routes.with_state(app)
 }
 
+/// Sends every token at once. By default, the system holds back a small packet until the previous one
+/// was confirmed, which can take 40 ms.
+pub fn without_delay(listener: TcpListener) -> TapIo<TcpListener, fn(&mut TcpStream)> {
+    listener.tap_io(|connection| {
+        if let Err(error) = connection.set_nodelay(true) {
+            tracing::debug!("TCP_NODELAY not set: {error}");
+        }
+    })
+}
+
 /// Serves until SIGTERM or Ctrl-C, then lets running requests finish.
 pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
     // Handlers are installed before listening, so a signal during startup is not lost. As PID 1 in
@@ -46,7 +60,7 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
     tracing::info!(%addr, "listening");
     let shutdown = state.shutdown.clone();
     axum::serve(
-        listener,
+        without_delay(listener),
         app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
