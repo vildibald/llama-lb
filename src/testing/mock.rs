@@ -30,7 +30,8 @@ struct Shared {
     seen: Mutex<Vec<Seen>>,
     behaviour: Mutex<Behaviour>,
     health: Mutex<(u16, Value)>,
-    /// The reasoning efforts the model accepts; any when `None`.
+    /// The reasoning efforts the model accepts; any when `None`. `disabled` is thinking switched
+    /// off.
     efforts: Mutex<Option<&'static [&'static str]>>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
     hold: watch::Sender<bool>,
@@ -191,9 +192,10 @@ fn effort_rejection(shared: &Shared, body: &Value) -> Option<Value> {
     let accepted = (*shared.efforts.lock().unwrap())?;
     let effort = body["reasoning_effort"]
         .as_str()
-        .or_else(|| body["output_config"]["effort"].as_str())?;
+        .or_else(|| body["output_config"]["effort"].as_str())
+        .or_else(|| body["thinking"]["type"].as_str())?;
     (!accepted.contains(&effort)).then(
-        || json!({"error": {"message": format!("reasoning_effort: '{effort}' is not a level")}}),
+        || json!({"error": {"message": format!("effort or thinking: '{effort}' is not supported")}}),
     )
 }
 

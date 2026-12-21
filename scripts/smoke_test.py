@@ -174,7 +174,7 @@ def generate(path, key, model, **fields):
 def efforts(path, key, model, fields):
     """Every level has to work, if need be as another one."""
     used = []
-    for level in ("low", "medium", "high", "xhigh", "max"):
+    for level in ("none", "low", "medium", "high", "xhigh", "max"):
         body = {"messages": MESSAGES, "max_tokens": 16, **fields(level)}
         response = generate(path, key, model, **body)
         replaced = response.headers.get("x-llama-lb-effort")
