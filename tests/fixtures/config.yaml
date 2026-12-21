@@ -1,0 +1,19 @@
+security:
+  secret: MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=
+models:
+  - name: model-a
+    aliases: [default]
+    fallback_order: [model-b]
+  - name: model-b
+backends:
+  - {id: a1, model: model-a, base_url: "http://10.0.0.11:8000", slots: 4, api_key: backend-key-0123456789}
+  - {id: a2, model: model-a, base_url: "http://10.0.0.12:8000", slots: 2}
+  - {id: b1, model: model-b, base_url: "http://10.0.0.13:8000", slots: 4}
+openrouter:
+  accounts:
+    - {id: personal, api_key: sk-or-v1-0123456789abcdef, default_model: some/model}
+  default_account: personal
+api_keys:
+  - id: laptop
+    name: Laptop
+    key_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08

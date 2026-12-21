@@ -13,14 +13,27 @@ publish = false
 anyhow = "1"
 # HTTP server and routing.
 axum = "0.8"
-# Subcommands of the single binary.
-clap = { version = "4.6", features = ["derive"] }
+# Decoding of the configured secret.
+base64 = "0.23"
+# Subcommands of the single binary. env: LLAMA_LB_CONFIG.
+clap = { version = "4.6", features = ["derive", "env"] }
+# Networks of trusted reverse proxies.
+ipnet = { version = "2.12", features = ["serde"] }
+# Config model and JSON bodies.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
 # signal: graceful shutdown on SIGTERM and Ctrl-C.
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal"] }
 # Structured logging.
 tracing = "0.1"
-# env-filter: log level from RUST_LOG.
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# env-filter: log level from RUST_LOG. json: log_format in the config.
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# Validation of configured URLs.
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,244 @@
+use std::collections::HashSet;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use url::Url;
+
+use super::{Config, OpenRouter};
+
+const MIN_SECRET_BYTES: usize = 32;
+
+impl Config {
+    /// Every problem found, as messages for the operator. Empty when the config is usable.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.check_globals(&mut out);
+        self.check_models(&mut out);
+        self.check_backends(&mut out);
+        self.check_openrouter(&mut out);
+        self.check_api_keys(&mut out);
+        out
+    }
+
+    fn check_globals(&self, out: &mut Vec<String>) {
+        match STANDARD.decode(self.security.secret.expose()) {
+            Err(_) => out.push("security.secret: not valid base64".to_owned()),
+            Ok(bytes) if bytes.len() < MIN_SECRET_BYTES => out.push(format!(
+                "security.secret: needs at least {MIN_SECRET_BYTES} bytes, has {}",
+                bytes.len()
+            )),
+            Ok(_) => {}
+        }
+        if !self.server.public_base_path.starts_with('/') {
+            out.push("server.public_base_path: must start with /".to_owned());
+        }
+        let positive = [
+            (
+                "server.request_timeout_secs",
+                self.server.request_timeout_secs,
+            ),
+            ("server.max_body_mb", self.server.max_body_mb as u64),
+            (
+                "security.jwt_ttl_hours",
+                u64::from(self.security.jwt_ttl_hours),
+            ),
+            ("health.interval_secs", self.health.interval_secs),
+            ("health.dead_interval_secs", self.health.dead_interval_secs),
+            ("health.timeout_secs", self.health.timeout_secs),
+            ("routing.max_attempts", u64::from(self.routing.max_attempts)),
+            (
+                "retention.request_log_days",
+                u64::from(self.retention.request_log_days),
+            ),
+            ("retention.stats_days", u64::from(self.retention.stats_days)),
+        ];
+        for (field, value) in positive {
+            if value == 0 {
+                out.push(format!("{field}: must be at least 1"));
+            }
+        }
+    }
+
+    fn check_models(&self, out: &mut Vec<String>) {
+        // Names and aliases share one namespace: both are what clients send as `model`.
+        let names = self
+            .models
+            .iter()
+            .flat_map(|m| std::iter::once(&m.name).chain(&m.aliases));
+        check_ids("models", names.map(String::as_str), out);
+        for model in &self.models {
+            for target in &model.fallback_order {
+                if !self.has_model(target) {
+                    out.push(format!(
+                        "models.{}.fallback_order: unknown model {target:?}",
+                        model.name
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_backends(&self, out: &mut Vec<String>) {
+        check_ids("backends", self.backends.iter().map(|b| b.id.as_str()), out);
+        for backend in &self.backends {
+            let at = format!("backends.{}", backend.id);
+            if !self.has_model(&backend.model) {
+                out.push(format!("{at}.model: unknown model {:?}", backend.model));
+            }
+            check_url(&format!("{at}.base_url"), &backend.base_url, out);
+            if backend.slots == 0 {
+                out.push(format!("{at}.slots: must be at least 1"));
+            }
+            if backend.api.is_empty() {
+                out.push(format!("{at}.api: needs at least one format"));
+            }
+            if !backend.health_path.starts_with('/') {
+                out.push(format!("{at}.health_path: must start with /"));
+            }
+        }
+    }
+
+    fn check_openrouter(&self, out: &mut Vec<String>) {
+        let openrouter = &self.openrouter;
+        check_url("openrouter.base_url", &openrouter.base_url, out);
+        check_ids(
+            "openrouter.accounts",
+            openrouter.accounts.iter().map(|a| a.id.as_str()),
+            out,
+        );
+        for account in &openrouter.accounts {
+            if account.api_key.is_none() {
+                out.push(format!(
+                    "openrouter.accounts.{}.api_key: missing",
+                    account.id
+                ));
+            }
+        }
+        if let Some(id) = &openrouter.default_account {
+            openrouter.check_account("openrouter.default_account", id, out);
+        }
+    }
+
+    fn check_api_keys(&self, out: &mut Vec<String>) {
+        check_ids("api_keys", self.api_keys.iter().map(|k| k.id.as_str()), out);
+        let mut hashes = HashSet::new();
+        for key in &self.api_keys {
+            let at = format!("api_keys.{}", key.id);
+            if key.key_sha256.len() != 64 || !key.key_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                out.push(format!("{at}.key_sha256: must be 64 hex digits"));
+            } else if !hashes.insert(key.key_sha256.to_ascii_lowercase()) {
+                out.push(format!("{at}.key_sha256: used by another key"));
+            }
+            if let Some(id) = &key.openrouter_account {
+                self.openrouter
+                    .check_account(&format!("{at}.openrouter_account"), id, out);
+            }
+        }
+    }
+
+    fn has_model(&self, name: &str) -> bool {
+        self.models.iter().any(|m| m.name == name)
+    }
+}
+
+impl OpenRouter {
+    fn check_account(&self, field: &str, id: &str, out: &mut Vec<String>) {
+        if !self.accounts.iter().any(|a| a.id == id) {
+            out.push(format!("{field}: unknown account {id:?}"));
+        }
+    }
+}
+
+fn check_ids<'a>(field: &str, ids: impl Iterator<Item = &'a str>, out: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    for id in ids {
+        if id.is_empty() {
+            out.push(format!("{field}: empty id"));
+        } else if !seen.insert(id) {
+            out.push(format!("{field}: {id:?} is used more than once"));
+        }
+    }
+}
+
+fn check_url(field: &str, value: &str, out: &mut Vec<String>) {
+    match Url::parse(value) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => {}
+        Ok(_) => out.push(format!("{field}: must be an http or https URL")),
+        Err(error) => out.push(format!("{field}: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{Config, yaml::parse};
+
+    const VALID: &str = include_str!("../../tests/fixtures/config.yaml");
+
+    fn problems(edit: impl FnOnce(&mut Config)) -> Vec<String> {
+        let mut config = parse(VALID, |_| None).unwrap();
+        assert_eq!(config.problems(), Vec::<String>::new());
+        edit(&mut config);
+        config.problems()
+    }
+
+    macro_rules! rejects {
+        ($($name:ident: $edit:expr => $message:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                assert_eq!(problems($edit), [$message]);
+            }
+        )*};
+    }
+
+    rejects! {
+        secret_not_base64: |c| c.security.secret = crate::config::Secret::new("%%%")
+            => "security.secret: not valid base64";
+        secret_too_short: |c| c.security.secret = crate::config::Secret::new("c2hvcnQ=")
+            => "security.secret: needs at least 32 bytes, has 5";
+        relative_base_path: |c| c.server.public_base_path = "llm".into()
+            => "server.public_base_path: must start with /";
+        zero_interval: |c| c.health.interval_secs = 0
+            => "health.interval_secs: must be at least 1";
+        duplicate_model: |c| c.models.push(crate::config::Model { aliases: vec![], ..c.models[0].clone() })
+            => "models: \"model-a\" is used more than once";
+        alias_equal_to_a_name: |c| c.models[0].aliases.push("model-b".into())
+            => "models: \"model-b\" is used more than once";
+        unknown_fallback: |c| c.models[1].fallback_order.push("nope".into())
+            => "models.model-b.fallback_order: unknown model \"nope\"";
+        duplicate_backend: |c| c.backends[1].id = "a1".into()
+            => "backends: \"a1\" is used more than once";
+        empty_backend_id: |c| c.backends[1].id = String::new()
+            => "backends: empty id";
+        unknown_backend_model: |c| c.backends[0].model = "nope".into()
+            => "backends.a1.model: unknown model \"nope\"";
+        bad_backend_url: |c| c.backends[0].base_url = "10.0.0.1".into()
+            => "backends.a1.base_url: relative URL without a base";
+        wrong_backend_scheme: |c| c.backends[0].base_url = "ftp://host".into()
+            => "backends.a1.base_url: must be an http or https URL";
+        no_slots: |c| c.backends[0].slots = 0
+            => "backends.a1.slots: must be at least 1";
+        no_api: |c| c.backends[0].api.clear()
+            => "backends.a1.api: needs at least one format";
+        relative_health_path: |c| c.backends[0].health_path = "health".into()
+            => "backends.a1.health_path: must start with /";
+        account_without_key: |c| c.openrouter.accounts[0].api_key = None
+            => "openrouter.accounts.personal.api_key: missing";
+        unknown_default_account: |c| c.openrouter.default_account = Some("nope".into())
+            => "openrouter.default_account: unknown account \"nope\"";
+        unknown_key_account: |c| c.api_keys[0].openrouter_account = Some("nope".into())
+            => "api_keys.laptop.openrouter_account: unknown account \"nope\"";
+        bad_key_hash: |c| c.api_keys[0].key_sha256 = "abc".into()
+            => "api_keys.laptop.key_sha256: must be 64 hex digits";
+    }
+
+    #[test]
+    fn rejects_two_keys_with_one_hash() {
+        let found = problems(|c| {
+            let mut copy = c.api_keys[0].clone();
+            copy.id = "other".into();
+            copy.key_sha256.make_ascii_uppercase();
+            c.api_keys.push(copy);
+        });
+        assert_eq!(found, ["api_keys.other.key_sha256: used by another key"]);
+    }
+}

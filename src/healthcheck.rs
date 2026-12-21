@@ -2,13 +2,23 @@
 
 use std::{
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The address to reach a server on this machine that listens on `listen`.
+pub const fn local(listen: SocketAddr) -> SocketAddr {
+    let ip = match listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listen.port())
+}
 
 /// Succeeds when `GET /healthz` on `addr` answers 200.
 pub fn check(addr: SocketAddr) -> Result<()> {
@@ -45,6 +55,17 @@ mod tests {
         let addr = listener.local_addr()?;
         tokio::spawn(async move { axum::serve(listener, app).await });
         tokio::task::spawn_blocking(move || check(addr)).await?
+    }
+
+    #[test]
+    fn a_wildcard_address_is_checked_on_loopback() {
+        for (listen, expected) in [
+            ("0.0.0.0:80", "127.0.0.1:80"),
+            ("[::]:80", "[::1]:80"),
+            ("10.0.0.1:81", "10.0.0.1:81"),
+        ] {
+            assert_eq!(local(listen.parse().unwrap()), expected.parse().unwrap());
+        }
     }
 
     #[tokio::test]

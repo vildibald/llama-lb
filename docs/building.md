@@ -9,8 +9,9 @@ Linux and macOS are supported. You need Rust 1.85 or newer and a C compiler. `ma
 | `make fmt` | format the code |
 | `make coverage` | test coverage, needs `cargo-llvm-cov` |
 | `make build`, `make release` | debug and release binary |
-| `make run`, `make run-release` | build and start the server on port 8080 |
-| `make docker` | build the image `llama-lb:dev` |
+| `make run`, `make run-release` | build and start the server with `config.yaml` |
+| `make run-dev` | the same with `config.example.yaml` and a development secret |
+| `make docker` | build the image `llama-lb:dev`; it expects `/data/config.yaml` |
 | `make clean`, `make distclean` | remove build output; `distclean` also removes `.bin` |
 
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.

@@ -1,0 +1,80 @@
+# See docs/configuration.md for every setting.
+# ${VAR} is replaced with an environment variable; ${VAR:-default} makes it optional.
+
+server:
+  listen: 0.0.0.0:8080
+  public_base_path: /              # set when the reverse proxy serves llama-lb under a sub-path
+  trusted_proxies: [127.0.0.1/32, 172.16.0.0/12]   # whose X-Forwarded-For is believed
+  request_timeout_secs: 600        # longest silence of a backend
+  max_body_mb: 32
+  log_format: json                 # json | pretty
+
+database:
+  path: ${LLAMA_LB_DB:-/data/llama-lb.sqlite}
+
+security:
+  # Signs admin sessions and encrypts keys at rest. Create one with: openssl rand -base64 32
+  secret: ${LLAMA_LB_SECRET}
+  jwt_ttl_hours: 12
+
+health:
+  interval_secs: 60                # healthy backends
+  dead_interval_secs: 10           # dead backends, so they rejoin sooner
+  timeout_secs: 5
+  mark_dead_on_connect_error: true
+
+routing:
+  max_attempts: 3                  # backends tried when connecting fails
+  queue_wait_ms: 0                 # wait this long for a slot before going to OpenRouter
+  model_fallback: true             # use other local models when the requested one is full
+  openrouter_fallback: true
+
+retention:
+  request_log_days: 14
+  stats_days: 90                   # per-minute performance and slot usage
+
+models:
+  - name: model-a                  # the name clients send in "model"
+    aliases: [qwen, default]
+    fallback_order: [model-b]      # default: any other model, most free slots first
+  - name: model-b
+
+backends:
+  - id: a1
+    model: model-a
+    base_url: http://10.0.0.11:8000
+    upstream_model: qwen4-35b      # written into "model" when forwarding; default: the model's name
+    api: [openai, anthropic]       # formats the engine accepts
+    slots: 4
+    api_key: ${A1_KEY:-none}       # only if the engine needs one
+    health_path: /health
+    engine: radiance               # radiance | basalt | generic
+  - id: a2
+    model: model-a
+    base_url: http://10.0.0.12:8000
+    slots: 2
+    engine: basalt
+  - id: b1
+    model: model-b
+    base_url: http://10.0.0.13:8000
+    slots: 4
+    engine: radiance
+
+openrouter:
+  base_url: https://openrouter.ai/api/v1
+  accounts:
+    - id: personal
+      api_key: ${OPENROUTER_KEY:-none}
+      default_model: anthropic/claude-sonnet-5.5
+  default_account: personal        # used by API keys that name none
+
+# Client keys are usually created with `llama-lb apikey create` or in the admin UI.
+# api_keys:
+#   - id: laptop
+#     name: Laptop
+#     key_sha256: "…"              # hex SHA-256 of the key, never the key itself
+#     models: ["*"]
+#     openrouter_account: personal
+#     openrouter_model: openai/gpt-5   # overrides the account's default
+#     openrouter_fallback: true
+#     allow_model_fallback: true   # may be served by another local model

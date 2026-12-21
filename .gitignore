@@ -5,4 +5,5 @@
 
 # Local runtime state
 /data
+/config.yaml
 *.sqlite*
