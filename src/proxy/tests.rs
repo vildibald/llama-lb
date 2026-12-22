@@ -791,3 +791,78 @@ async fn records_an_answer_that_is_not_streamed() {
         assert!(record.sample.completion_tokens.is_some(), "{path}");
     }
 }
+
+/// Sends a request of a session and returns the backend that served it.
+async fn session_target(server: &TestServer, header: Option<(&str, &str)>, body: &Value) -> String {
+    let mut request = server.http.post(server.url("/v1/chat/completions"));
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
+    }
+    let response = request.bearer_auth(KEY).json(body).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let target = response.headers()["x-llama-lb-target"].to_str().unwrap();
+    let target = target.to_owned();
+    response.bytes().await.unwrap();
+    target
+}
+
+#[tokio::test]
+async fn finds_the_session_in_headers_and_body() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let plain = chat("model-a", false);
+    let sessions = || {
+        let pools = server.app.live.snapshot();
+        let sessions = pools.pools().affinity.sessions(tokio::time::Instant::now());
+        sessions.values().sum::<u32>()
+    };
+    let long = "x".repeat(257);
+    for header in [None, Some(("session-id", "")), Some(("session-id", &long))] {
+        session_target(&server, header, &plain).await;
+        assert_eq!(sessions(), 0);
+    }
+    let mut expected = 0;
+    for name in [
+        "x-session-affinity",
+        "x-claude-code-session-id",
+        "x-session-id",
+        "session-id",
+        "session_id",
+    ] {
+        expected += 1;
+        let home = session_target(&server, Some((name, name)), &plain).await;
+        for _ in 0..3 {
+            let next = session_target(&server, Some((name, name)), &plain).await;
+            assert_eq!(next, home, "{name}");
+        }
+        assert_eq!(sessions(), expected, "{name}");
+        assert!(!mock.requests().last().unwrap().headers.contains_key(name));
+    }
+    let mut body = plain;
+    body["prompt_cache_key"] = "body".into();
+    let home = session_target(&server, None, &body).await;
+    assert_eq!(session_target(&server, None, &body).await, home);
+    assert_eq!(sessions(), expected + 1);
+    // A header comes first.
+    session_target(&server, Some(("session-id", "session-id")), &body).await;
+    assert_eq!(sessions(), expected + 1);
+}
+
+#[tokio::test]
+async fn a_session_moves_for_good_when_its_backend_refuses_the_connection() {
+    let mock = Mock::start().await;
+    let (dead, url) = (dead_url().await, mock.url());
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url = dead;
+        c.backends[1].base_url = url;
+    })
+    .await;
+    let session = Some(("x-session-affinity", "s"));
+    let body = chat("model-a", false);
+    assert_eq!(session_target(&server, session, &body).await, "a2");
+    let snapshot = server.app.live.snapshot();
+    let (_, pool) = snapshot.backends().next().unwrap();
+    assert!(pool.health.is_down());
+    pool.health.set(&Ok(()));
+    assert_eq!(session_target(&server, session, &body).await, "a2");
+}

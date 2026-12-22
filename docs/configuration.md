@@ -36,6 +36,8 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `health.mark_dead_on_connect_error` | true | a failed connection takes the backend out of routing at once |
 | `routing.max_attempts` | 3 | backends tried when connecting fails |
 | `routing.queue_wait_ms` | 0 | wait for a free slot before going to OpenRouter |
+| `routing.session_affinity` | true | keep the requests of a session on the same backend while it is up, see [routing.md](routing.md#sessions) |
+| `routing.affinity_wait_ms` | 30000 | wait for a free slot on the session's own backend before going elsewhere |
 | `routing.model_fallback` | true | use other local models when the requested one is full |
 | `routing.openrouter_fallback` | true | use OpenRouter when no local slot is free |
 | `retention.request_log_days` | 14 | |

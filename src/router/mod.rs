@@ -1,15 +1,17 @@
 //! Decides which backend serves a request.
 
+mod affinity;
 mod health;
 mod plan;
 mod select;
 mod slots;
 mod usage;
 
+pub use affinity::{Affinity, Session};
 #[cfg(test)]
 pub use health::{Health, State};
 pub use plan::Plan;
-pub use select::{candidates, pick};
+pub use select::{candidates, pick, usable};
 pub use slots::{Pool, Pools, SlotGuard};
 pub use usage::{Holder, Usage};
 

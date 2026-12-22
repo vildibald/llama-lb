@@ -13,7 +13,7 @@ use std::{
 
 use tokio::sync::Notify;
 
-use super::{Holder, Usage, health::HealthCell};
+use super::{Affinity, Holder, Usage, health::HealthCell};
 use crate::{config::Config, db::now_ms};
 
 /// The slots of one backend.
@@ -106,6 +106,7 @@ pub struct Pools {
     /// Signalled whenever a slot becomes free on any backend.
     pub released: Arc<Notify>,
     pub usage: Arc<Usage>,
+    pub affinity: Affinity,
 }
 
 impl Pools {

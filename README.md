@@ -6,6 +6,7 @@ A slot-aware load balancer and API gateway for self-hosted LLM engines, written 
 
 - OpenAI and Anthropic API, with streaming
 - Exact slot counting, least loaded backend first
+- Session affinity, so that prompt caches are used again
 - Fallback to other local models and to OpenRouter
 - Health checks and retries
 - API keys with allowed models and their own OpenRouter account

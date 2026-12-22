@@ -26,6 +26,8 @@ health:
 routing:
   max_attempts: 3                  # backends tried when connecting fails
   queue_wait_ms: 0                 # wait this long for a slot before going to OpenRouter
+  session_affinity: true           # keep a session on the same backend while it is up
+  affinity_wait_ms: 30000          # wait this long for a slot there before going elsewhere
   model_fallback: true             # use other local models when the requested one is full
   openrouter_fallback: true
 

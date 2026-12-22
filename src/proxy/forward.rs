@@ -36,6 +36,18 @@ const FORWARDED_HEADERS: [HeaderName; 3] = [
     HeaderName::from_static("anthropic-beta"),
 ];
 
+/// Client headers with an id of the conversation, best first. Without one, `prompt_cache_key` in the
+/// body is used.
+const SESSION_HEADERS: [HeaderName; 5] = [
+    HeaderName::from_static("x-session-affinity"),
+    HeaderName::from_static("x-claude-code-session-id"),
+    HeaderName::from_static("x-session-id"),
+    HeaderName::from_static("session-id"),
+    HeaderName::from_static("session_id"),
+];
+/// Longer ids are ignored, because they are kept in memory.
+const MAX_SESSION_ID: usize = 256;
+
 /// Headers about the connection to the upstream rather than about its answer.
 const HOP_HEADERS: [HeaderName; 4] = [
     header::CONNECTION,
@@ -117,7 +129,8 @@ async fn generate(
     let hide_usage =
         endpoint.api == Api::OpenAi && recording.record.stream && ask_for_usage(&mut body);
     let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
-    let mut plan = Plan::new(&caller.snapshot, &caller.key, model, endpoint.api);
+    let session = session_id(headers, &body);
+    let mut plan = Plan::new(&caller.snapshot, &caller.key, model, endpoint.api, session);
     let mut failure = None;
     while plan.tried.len() < max_attempts {
         let Some(choice) = plan.next().await else {
@@ -156,6 +169,15 @@ async fn generate(
         None if plan.is_only_full() => ApiError::Busy,
         None => unavailable(model),
     })
+}
+
+/// The client's id of the conversation.
+fn session_id<'a>(headers: &'a HeaderMap, body: &'a Map<String, Value>) -> Option<&'a str> {
+    SESSION_HEADERS
+        .iter()
+        .filter_map(|name| headers.get(name)?.to_str().ok())
+        .chain(body.get("prompt_cache_key").and_then(Value::as_str))
+        .find(|id| !id.is_empty() && id.len() <= MAX_SESSION_ID)
 }
 
 /// Makes a stream end with its token counts. Returns whether that was our wish and not the client's.

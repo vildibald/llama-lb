@@ -4,6 +4,8 @@ Every backend has a fixed number of slots. A request takes one slot from the mom
 
 ## Order
 
+A request of a known session goes to the session's own backend, see [Sessions](#sessions). All others:
+
 1. **Requested model.** Among its backends with a free slot, the one with the lowest share of slots in use. If the shares are equal, the one with more free slots, then in turns.
 2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model.
 3. **Waiting.** With `routing.queue_wait_ms` set, llama-lb waits up to that long for a slot and tries steps 1 and 2 again on every slot that becomes free.
@@ -11,6 +13,18 @@ Every backend has a fixed number of slots. A request takes one slot from the mom
 5. **429** with `Retry-After: 1` when all slots are taken, or **502** when no backend can be reached.
 
 A backend is only used for the formats in its `api` list. `/v1/messages/count_tokens` takes no slot and always goes to the requested model.
+
+## Sessions
+
+An engine keeps the processed prompt of a conversation, so the next request is much faster on the same backend. With `routing.session_affinity`, all requests of a session go to the backend that served its first one.
+
+The session is recognized by the first of these that the client sends: the headers `x-session-affinity`, `x-claude-code-session-id`, `x-session-id`, `session-id` and `session_id`, or `prompt_cache_key` in the body. Ids longer than 256 bytes are ignored. Sessions are kept apart by API key and requested model. Requests without an id are not tied to a backend.
+
+- **New session:** the order above, but among equally loaded backends the one with the fewest sessions for its size comes first.
+- **All slots of its backend in use:** the request waits up to `routing.affinity_wait_ms` for one, also when the model has no other backend. After that it takes the order above, and the session stays where it is. `routing.queue_wait_ms` starts at the same time and is not added.
+- **Its backend is down, disabled, removed or fails for the request:** the session moves to another backend of the model and stays there, even when the first one is back. If there is no other, the request falls back as usual and the session does not move.
+
+Sessions are kept in memory, and forgotten after a restart or 24 hours without a request.
 
 ## Retries
 

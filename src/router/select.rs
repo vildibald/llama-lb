@@ -1,4 +1,7 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    collections::HashMap,
+    sync::{Arc, atomic::Ordering},
+};
 
 use super::{Pool, SlotGuard};
 use crate::{
@@ -8,20 +11,39 @@ use crate::{
 
 /// Takes a slot for an API key on the least loaded backend that serves `model` in the format `api`.
 ///
-/// Backends in `tried` already failed for this request.
+/// Backends in `tried` already failed for this request. `sessions` is the number of sessions per
+/// backend, which decides between equally loaded ones; leave it empty when they do not matter.
 pub fn pick<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
     tried: &[String],
     api_key_id: &str,
+    sessions: &HashMap<String, u32>,
 ) -> Option<(&'a Backend, SlotGuard)> {
-    candidates(snapshot, model, api, tried)
+    sorted(snapshot, model, api, tried, sessions)
         .into_iter()
         .find_map(|(backend, pool)| Some((backend, pool.try_acquire(api_key_id, model)?)))
 }
 
-/// The backends that could serve a request, least loaded first, whether or not a slot is free.
+/// The backends that could serve a request, in the order of the config, whether or not a slot is
+/// free.
+pub fn usable<'a>(
+    snapshot: &'a Snapshot,
+    model: &str,
+    api: Api,
+    tried: &[String],
+) -> impl Iterator<Item = (&'a Backend, &'a Arc<Pool>)> {
+    snapshot.backends().filter(move |(backend, pool)| {
+        backend.enabled
+            && !pool.health.is_down()
+            && backend.model == model
+            && backend.api.contains(&api)
+            && !tried.contains(&backend.id)
+    })
+}
+
+/// The [`usable`] backends, least loaded first.
 ///
 /// Load is relative to the backend's size, so that requests spread over the machines instead of
 /// filling one first.
@@ -31,36 +53,41 @@ pub fn candidates<'a>(
     api: Api,
     tried: &[String],
 ) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
-    let mut candidates: Vec<_> = snapshot
-        .backends()
-        .filter(|(backend, pool)| {
-            backend.enabled
-                && !pool.health.is_down()
-                && backend.model == model
-                && backend.api.contains(&api)
-                && !tried.contains(&backend.id)
-        })
-        .collect();
+    sorted(snapshot, model, api, tried, &HashMap::new())
+}
+
+fn sorted<'a>(
+    snapshot: &'a Snapshot,
+    model: &str,
+    api: Api,
+    tried: &[String],
+    sessions: &HashMap<String, u32>,
+) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
+    let mut candidates: Vec<_> = usable(snapshot, model, api, tried).collect();
     if !candidates.is_empty() {
         // The sort is stable, so among equals the order that the cursor rotated decides.
         let start = snapshot.pools().cursor.fetch_add(1, Ordering::Relaxed) % candidates.len();
         candidates.rotate_left(start);
-        candidates.sort_by_cached_key(|(_, pool)| Load::of(pool));
+        candidates.sort_by_cached_key(|(_, pool)| {
+            Load::of(pool, sessions.get(&pool.id).copied().unwrap_or_default())
+        });
     }
     candidates
 }
 
-/// Orders by `used / capacity`, then by most free slots.
+/// Orders by `used / capacity`, then by `sessions / capacity`, then by most free slots.
 #[derive(PartialEq, Eq)]
 struct Load {
     used: u64,
+    sessions: u64,
     capacity: u64,
 }
 
 impl Load {
-    fn of(pool: &Pool) -> Self {
+    fn of(pool: &Pool, sessions: u32) -> Self {
         Self {
             used: pool.in_flight().into(),
+            sessions: sessions.into(),
             capacity: pool.capacity().into(),
         }
     }
@@ -71,7 +98,8 @@ impl Ord for Load {
         // Cross-multiplied, to compare the ratios exactly.
         (self.used * other.capacity)
             .cmp(&(other.used * self.capacity))
-            // At the same ratio, the larger backend has more free slots.
+            .then((self.sessions * other.capacity).cmp(&(other.sessions * self.capacity)))
+            // At the same ratios, the larger backend has more free slots.
             .then(other.capacity.cmp(&self.capacity))
     }
 }
@@ -98,13 +126,15 @@ mod tests {
 
     /// Ids in the order they are picked while every request keeps running.
     fn fill(snapshot: &Snapshot, model: &str) -> Vec<String> {
-        std::iter::repeat_with(|| pick(snapshot, model, Api::OpenAi, &[], "laptop"))
-            .map_while(|picked| picked)
-            .map(|(backend, guard)| {
-                std::mem::forget(guard);
-                backend.id.clone()
-            })
-            .collect()
+        std::iter::repeat_with(|| {
+            pick(snapshot, model, Api::OpenAi, &[], "laptop", &HashMap::new())
+        })
+        .map_while(|picked| picked)
+        .map(|(backend, guard)| {
+            std::mem::forget(guard);
+            backend.id.clone()
+        })
+        .collect()
     }
 
     #[test]
@@ -114,11 +144,31 @@ mod tests {
         for _ in 0..2 {
             // From any position of the cursor.
             let guards: Vec<_> = (0..6)
-                .map(|_| pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").unwrap())
+                .map(|_| {
+                    pick(
+                        &snapshot,
+                        "model-a",
+                        Api::OpenAi,
+                        &[],
+                        "laptop",
+                        &HashMap::new(),
+                    )
+                    .unwrap()
+                })
                 .collect();
             let ids: Vec<_> = guards.iter().map(|(b, _)| b.id.as_str()).collect();
             assert_eq!(ids, ["a1", "a2", "a1", "a1", "a2", "a1"]);
-            assert!(pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").is_none());
+            assert!(
+                pick(
+                    &snapshot,
+                    "model-a",
+                    Api::OpenAi,
+                    &[],
+                    "laptop",
+                    &HashMap::new()
+                )
+                .is_none()
+            );
         }
     }
 
@@ -127,11 +177,18 @@ mod tests {
         let snapshot = snapshot(|c| c.backends[1].slots = 4);
         let ids: Vec<_> = (0..4)
             .map(|_| {
-                pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop")
-                    .unwrap()
-                    .0
-                    .id
-                    .as_str()
+                pick(
+                    &snapshot,
+                    "model-a",
+                    Api::OpenAi,
+                    &[],
+                    "laptop",
+                    &HashMap::new(),
+                )
+                .unwrap()
+                .0
+                .id
+                .as_str()
             })
             .collect();
         assert_eq!(ids, ["a1", "a2", "a1", "a2"]);
@@ -143,25 +200,71 @@ mod tests {
             c.backends[0].enabled = false;
             c.backends[1].api = vec![Api::Anthropic];
         });
-        assert!(pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop").is_none());
+        assert!(
+            pick(
+                &snapshot,
+                "model-a",
+                Api::OpenAi,
+                &[],
+                "laptop",
+                &HashMap::new()
+            )
+            .is_none()
+        );
         assert!(
             pick(
                 &snapshot,
                 "model-a",
                 Api::Anthropic,
                 &["a2".into()],
-                "laptop"
+                "laptop",
+                &HashMap::new(),
             )
             .is_none()
         );
         assert_eq!(
-            pick(&snapshot, "model-a", Api::Anthropic, &[], "laptop")
-                .unwrap()
-                .0
-                .id,
+            pick(
+                &snapshot,
+                "model-a",
+                Api::Anthropic,
+                &[],
+                "laptop",
+                &HashMap::new()
+            )
+            .unwrap()
+            .0
+            .id,
             "a2"
         );
-        assert!(pick(&snapshot, "nope", Api::OpenAi, &[], "laptop").is_none());
+        assert!(
+            pick(
+                &snapshot,
+                "nope",
+                Api::OpenAi,
+                &[],
+                "laptop",
+                &HashMap::new()
+            )
+            .is_none()
+        );
         assert_eq!(fill(&snapshot, "model-b"), ["b1"; 4]);
+    }
+
+    #[test]
+    fn sessions_decide_between_equally_loaded_backends() {
+        let snapshot = snapshot(|_| {});
+        let first = |sessions: [(&str, u32); 2]| {
+            let sessions = sessions.map(|(id, n)| (id.to_owned(), n)).into();
+            pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop", &sessions)
+                .unwrap()
+                .0
+                .id
+                .as_str()
+        };
+        // a1 has 4 slots, a2 has 2.
+        assert_eq!(first([("a1", 1), ("a2", 0)]), "a2");
+        assert_eq!(first([("a1", 1), ("a2", 1)]), "a1");
+        assert_eq!(first([("a1", 2), ("a2", 1)]), "a1");
+        assert_eq!(first([("a1", 3), ("a2", 1)]), "a2");
     }
 }
