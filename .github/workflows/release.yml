@@ -102,7 +102,25 @@ jobs:
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:${TAG#v}-${{ matrix.arch }}"
+          image="$IMAGE:${TAG#v}-${{ matrix.arch }}"
+          # GHCR can briefly lose a blob after accepting it; retry only that error.
+          for attempt in 1 2 3; do
+            if output=$(docker push "$image" 2>&1); then
+              printf '%s\n' "$output"
+              exit 0
+            else
+              status=$?
+            fi
+            printf '%s\n' "$output"
+            if [[ "$output" != *"unknown blob"* &&
+                  "$output" != *"blob unknown"* ]] ||
+               [[ "$attempt" == 3 ]]; then
+              exit "$status"
+            fi
+            echo "GHCR transient blob error; retrying in $((attempt * 10)) seconds" \
+              "(attempt $attempt/3)" >&2
+            sleep $((attempt * 10))
+          done
 
   publish:
     needs: [prepare, image]
