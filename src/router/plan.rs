@@ -1,12 +1,15 @@
-use std::{cmp::Reverse, pin::pin};
+use std::{cmp::Reverse, collections::HashMap, pin::pin, sync::Arc, time::Duration};
 
 use tokio::time::{Instant, timeout_at};
 
-use super::{RouteKind, SlotGuard, candidates, pick};
+use super::{Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
 use crate::{
     config::{Api, ApiKey, Backend, Model},
     live::Snapshot,
 };
+
+/// While waiting for a slot of one backend, how often to check that it is still up.
+const HOME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Finds local backends for one request, one after the other.
 pub struct Plan<'a> {
@@ -18,6 +21,9 @@ pub struct Plan<'a> {
     pub tried: Vec<String>,
     /// When to stop waiting for a slot.
     pub deadline: Instant,
+    session: Option<Session>,
+    /// When to stop waiting for a slot on the session's own backend.
+    home_deadline: Instant,
 }
 
 pub struct Choice<'a> {
@@ -27,19 +33,42 @@ pub struct Choice<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub fn new(snapshot: &'a Snapshot, key: &'a ApiKey, model: &'a Model, api: Api) -> Self {
+    /// `session` is the client's id of the conversation, if it sent one.
+    pub fn new(
+        snapshot: &'a Snapshot,
+        key: &'a ApiKey,
+        model: &'a Model,
+        api: Api,
+        session: Option<&str>,
+    ) -> Self {
+        let (routing, now) = (&snapshot.config().routing, Instant::now());
+        let session = session
+            .filter(|_| routing.session_affinity)
+            .map(|id| Session {
+                api_key_id: key.id.clone(),
+                model: model.name.clone(),
+                id: id.to_owned(),
+            });
         Self {
             snapshot,
             key,
             model,
             api,
             tried: Vec::new(),
-            deadline: Instant::now() + snapshot.config().routing.queue_wait(),
+            deadline: now + routing.queue_wait(),
+            session,
+            home_deadline: now + routing.affinity_wait(),
         }
     }
 
-    /// Takes a slot on the best backend, waiting for one to become free if that is configured.
+    /// Takes a slot on the session's own backend or else on the best one, waiting for one to become
+    /// free if that is configured.
     pub async fn next(&self) -> Option<Choice<'a>> {
+        if let Some(session) = &self.session
+            && let Some(choice) = self.at_home(session).await
+        {
+            return Some(choice);
+        }
         let released = &self.snapshot.pools().released;
         loop {
             // Registered before looking, so that a release in between is not missed.
@@ -54,9 +83,59 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Takes a slot on the backend the session belongs to, waiting for one while it is usable.
+    async fn at_home(&self, session: &Session) -> Option<Choice<'a>> {
+        let pools = self.snapshot.pools();
+        let home = pools.affinity.home(session, Instant::now())?;
+        loop {
+            let mut wake = pin!(pools.released.notified());
+            wake.as_mut().enable();
+            let (backend, pool) = self.usable().find(|(backend, _)| backend.id == home)?;
+            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name) {
+                return Some(Choice {
+                    backend,
+                    slot,
+                    route: RouteKind::Primary,
+                });
+            }
+            let now = Instant::now();
+            if now >= self.home_deadline {
+                return None;
+            }
+            // Nothing wakes us when the backend goes down.
+            let until = self.home_deadline.min(now + HOME_CHECK_INTERVAL);
+            let _ = timeout_at(until, wake).await;
+        }
+    }
+
+    /// The backends of the requested model that could serve the request.
+    fn usable(&self) -> impl Iterator<Item = (&'a Backend, &'a Arc<Pool>)> {
+        usable(self.snapshot, &self.model.name, self.api, &self.tried)
+    }
+
     fn choose(&self) -> Option<Choice<'a>> {
+        let affinity = &self.snapshot.pools().affinity;
+        let sessions = if self.session.is_some() {
+            affinity.sessions(Instant::now())
+        } else {
+            HashMap::new()
+        };
         self.models().into_iter().find_map(|(name, route)| {
-            let (backend, slot) = pick(self.snapshot, name, self.api, &self.tried, &self.key.id)?;
+            let (backend, slot) = pick(
+                self.snapshot,
+                name,
+                self.api,
+                &self.tried,
+                &self.key.id,
+                &sessions,
+            )?;
+            // Another model is only a stand-in, so the session does not move there.
+            if let Some(session) = &self.session
+                && route == RouteKind::Primary
+            {
+                let is_usable = |id: &str| self.usable().any(|(backend, _)| backend.id == id);
+                affinity.settle(session, &backend.id, is_usable, Instant::now());
+            }
             Some(Choice {
                 backend,
                 slot,
@@ -111,8 +190,6 @@ impl<'a> Plan<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
-
     use super::*;
     use crate::{
         config::{Config, testing::config},
@@ -134,20 +211,25 @@ mod tests {
         Snapshot::for_test(config, &Arc::new(Pools::default()))
     }
 
-    fn plan<'a>(snapshot: &'a Snapshot, model: &str) -> Plan<'a> {
+    fn plan<'a>(snapshot: &'a Snapshot, model: &str, session: Option<&str>) -> Plan<'a> {
         let key = &snapshot.config().api_keys[0];
-        Plan::new(snapshot, key, snapshot.model(model).unwrap(), Api::OpenAi)
+        let model = snapshot.model(model).unwrap();
+        Plan::new(snapshot, key, model, Api::OpenAi, session)
     }
 
     fn take(snapshot: &Snapshot, model: &str, slots: usize) -> Vec<SlotGuard> {
         (0..slots)
-            .map(|_| pick(snapshot, model, Api::OpenAi, &[], "laptop").unwrap().1)
+            .map(|_| {
+                pick(snapshot, model, Api::OpenAi, &[], "laptop", &HashMap::new())
+                    .unwrap()
+                    .1
+            })
             .collect()
     }
 
     /// Where a request for `model` goes, if anywhere.
     async fn route(snapshot: &Snapshot, model: &str) -> Option<(String, RouteKind)> {
-        let choice = plan(snapshot, model).next().await?;
+        let choice = plan(snapshot, model, None).next().await?;
         Some((choice.backend.id.clone(), choice.route))
     }
 
@@ -250,5 +332,152 @@ mod tests {
         let start = Instant::now();
         assert_eq!(route(&disabled, "model-b").await, None);
         assert_eq!(start.elapsed().as_millis(), 0);
+    }
+
+    /// Takes a slot for a request of a session, and tells where.
+    async fn turn(snapshot: &Snapshot, session: &str) -> Option<(String, SlotGuard)> {
+        let choice = plan(snapshot, "model-a", Some(session)).next().await?;
+        Some((choice.backend.id.clone(), choice.slot))
+    }
+
+    async fn target(snapshot: &Snapshot, session: &str) -> String {
+        turn(snapshot, session).await.unwrap().0
+    }
+
+    /// Takes all slots of a1 for the session `s`.
+    async fn fill_home(snapshot: &Snapshot) -> Vec<SlotGuard> {
+        let mut slots = Vec::new();
+        for _ in 0..4 {
+            let (id, slot) = turn(snapshot, "s").await.unwrap();
+            assert_eq!(id, "a1");
+            slots.push(slot);
+        }
+        slots
+    }
+
+    fn set_down(snapshot: &Snapshot, id: &str, down: bool) {
+        let (_, pool) = snapshot.backends().find(|(b, _)| b.id == id).unwrap();
+        let result = if down { Err("test".to_owned()) } else { Ok(()) };
+        pool.health.set(&result);
+    }
+
+    #[tokio::test]
+    async fn a_session_stays_on_its_backend_although_another_is_less_loaded() {
+        let snapshot = snapshot(|_| {});
+        let (home, _first) = turn(&snapshot, "s").await.unwrap();
+        assert_eq!(home, "a1");
+        let (again, _second) = turn(&snapshot, "s").await.unwrap();
+        assert_eq!(again, "a1");
+        // Others go to the less loaded one.
+        assert_eq!(route(&snapshot, "model-a").await.unwrap().0, "a2");
+    }
+
+    #[tokio::test]
+    async fn new_sessions_spread_over_idle_backends_by_size() {
+        let snapshot = snapshot(|_| {});
+        let mut on_a1 = 0;
+        for session in 0..12 {
+            on_a1 += u32::from(target(&snapshot, &session.to_string()).await == "a1");
+        }
+        // a1 has 4 slots, a2 has 2.
+        assert_eq!(on_a1, 8);
+    }
+
+    #[tokio::test]
+    async fn without_affinity_a_session_goes_to_the_least_loaded_backend() {
+        let snapshot = snapshot(|c| c.routing.session_affinity = false);
+        let (first, _first) = turn(&snapshot, "s").await.unwrap();
+        let (second, _second) = turn(&snapshot, "s").await.unwrap();
+        assert_eq!((first.as_str(), second.as_str()), ("a1", "a2"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_waits_for_its_backend_and_returns_after_an_overflow() {
+        let snapshot = snapshot(|c| c.routing.affinity_wait_ms = 5000);
+        let mut slots = fill_home(&snapshot).await;
+        let start = Instant::now();
+        let overflow = turn(&snapshot, "s").await.unwrap();
+        assert_eq!(overflow.0, "a2");
+        assert_eq!(start.elapsed().as_millis(), 5000);
+
+        // A slot that becomes free in time is used at once.
+        let start = Instant::now();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(slots.pop());
+        };
+        let (next, ()) = tokio::join!(target(&snapshot, "s"), release);
+        assert_eq!(next, "a1");
+        assert_eq!(start.elapsed().as_millis(), 300);
+    }
+
+    #[tokio::test]
+    async fn a_session_moves_when_its_backend_is_down_and_stays_there() {
+        let snapshot = snapshot(|_| {});
+        assert_eq!(target(&snapshot, "s").await, "a1");
+        set_down(&snapshot, "a1", true);
+        assert_eq!(target(&snapshot, "s").await, "a2");
+        set_down(&snapshot, "a1", false);
+        assert_eq!(target(&snapshot, "s").await, "a2");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_moves_when_its_backend_goes_down_while_it_waits() {
+        let snapshot = snapshot(|_| {});
+        let _slots = fill_home(&snapshot).await;
+        let start = Instant::now();
+        let fail = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            set_down(&snapshot, "a1", true);
+        };
+        let (next, ()) = tokio::join!(target(&snapshot, "s"), fail);
+        assert_eq!(next, "a2");
+        assert_eq!(start.elapsed().as_millis(), 2000);
+    }
+
+    #[tokio::test]
+    async fn a_session_moves_when_its_backend_failed_for_the_request() {
+        let snapshot = snapshot(|_| {});
+        assert_eq!(target(&snapshot, "s").await, "a1");
+        let mut plan = plan(&snapshot, "model-a", Some("s"));
+        plan.tried.push("a1".into());
+        assert_eq!(plan.next().await.unwrap().backend.id, "a2");
+        assert_eq!(target(&snapshot, "s").await, "a2");
+    }
+
+    #[tokio::test]
+    async fn a_session_survives_config_changes_unless_its_backend_is_gone() {
+        let pools = Arc::new(Pools::default());
+        let load = |edit: fn(&mut Config)| {
+            let mut config = config();
+            edit(&mut config);
+            Snapshot::for_test(config, &pools)
+        };
+        assert_eq!(target(&load(|_| {}), "s").await, "a1");
+        assert_eq!(target(&load(|c| c.backends[1].slots = 9), "s").await, "a1");
+        let disabled = load(|c| c.backends[0].enabled = false);
+        assert_eq!(target(&disabled, "s").await, "a2");
+        let removed = load(|c| drop(c.backends.remove(1)));
+        assert_eq!(target(&removed, "s").await, "a1");
+    }
+
+    #[tokio::test]
+    async fn a_session_returns_from_another_model() {
+        let snapshot = snapshot(|c| c.backends[1].enabled = false);
+        assert_eq!(target(&snapshot, "s").await, "a1");
+        set_down(&snapshot, "a1", true);
+        assert_eq!(target(&snapshot, "s").await, "b1");
+        let session = Session {
+            api_key_id: "laptop".into(),
+            model: "model-a".into(),
+            id: "s".into(),
+        };
+        let home = || {
+            let affinity = &snapshot.pools().affinity;
+            affinity.home(&session, Instant::now()).unwrap()
+        };
+        assert_eq!(home(), "a1");
+        set_down(&snapshot, "a1", false);
+        assert_eq!(target(&snapshot, "s").await, "a1");
     }
 }

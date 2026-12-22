@@ -10,6 +10,8 @@ const sections = (accounts) => [
       { name: "model_fallback", label: "Model fallback", type: "check", text: "Try other local models when the requested one is busy" },
       { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "Try OpenRouter when all local slots are in use" },
       { name: "queue_wait_ms", label: "Wait for a free slot, in milliseconds", type: "number", hint: "Before OpenRouter is asked or the request is refused. 0: do not wait." },
+      { name: "session_affinity", label: "Session affinity", type: "check", text: "Keep the requests of a session on the same backend while it is up" },
+      { name: "affinity_wait_ms", label: "Wait for the session's own backend, in milliseconds", type: "number", hint: "When all its slots are in use, before the request goes elsewhere. 0: do not wait." },
       { name: "max_attempts", label: "Attempts", type: "number", min: 1, hint: "How many backends a request is tried on when the connection fails." },
     ],
   },

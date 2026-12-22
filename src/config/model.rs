@@ -122,6 +122,10 @@ pub struct Routing {
     pub max_attempts: u32,
     /// How long to wait for a free slot before falling back to OpenRouter.
     pub queue_wait_ms: u64,
+    /// Whether the requests of a session go to the same backend while it is up.
+    pub session_affinity: bool,
+    /// How long a session waits for a free slot on its own backend before it uses another one.
+    pub affinity_wait_ms: u64,
     pub model_fallback: bool,
     pub openrouter_fallback: bool,
 }
@@ -131,6 +135,8 @@ impl Default for Routing {
         Self {
             max_attempts: 3,
             queue_wait_ms: 0,
+            session_affinity: true,
+            affinity_wait_ms: 30_000,
             model_fallback: true,
             openrouter_fallback: true,
         }
@@ -140,6 +146,10 @@ impl Default for Routing {
 impl Routing {
     pub const fn queue_wait(&self) -> Duration {
         Duration::from_millis(self.queue_wait_ms)
+    }
+
+    pub const fn affinity_wait(&self) -> Duration {
+        Duration::from_millis(self.affinity_wait_ms)
     }
 }
 
