@@ -1,4 +1,4 @@
-//! A stand-in for an engine, which speaks the OpenAI and the Anthropic format.
+//! A stand-in for an engine, which speaks the OpenAI, Anthropic, and Responses formats.
 
 use std::{
     io,
@@ -70,6 +70,7 @@ impl Mock {
         let app = Router::new()
             .route("/v1/chat/completions", post(generate))
             .route("/v1/completions", post(generate))
+            .route("/v1/responses", post(generate))
             .route("/v1/messages", post(generate))
             .route(
                 "/v1/messages/count_tokens",
@@ -169,11 +170,14 @@ async fn generate(
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
     let anthropic = path == "/v1/messages";
+    let responses = path == "/v1/responses";
     if !streamed {
         released(&shared).await;
         tokio::time::sleep(behaviour.delays.0).await;
         return Json(if anthropic {
             whole_message()
+        } else if responses {
+            whole_response()
         } else {
             whole_completion()
         })
@@ -181,6 +185,8 @@ async fn generate(
     }
     let events = if anthropic {
         message_events()
+    } else if responses {
+        response_events()
     } else {
         completion_events(with_usage)
     };
@@ -192,6 +198,7 @@ fn effort_rejection(shared: &Shared, body: &Value) -> Option<Value> {
     let accepted = (*shared.efforts.lock().unwrap())?;
     let effort = [
         &body["reasoning_effort"],
+        &body["reasoning"]["effort"],
         &body["chat_template_kwargs"]["reasoning_effort"],
         &body["output_config"]["effort"],
         &body["thinking"]["type"],
@@ -258,6 +265,82 @@ fn whole_message() -> Value {
         "stop_reason": "end_turn",
         "usage": {"input_tokens": 10, "output_tokens": TOKENS},
     })
+}
+
+fn whole_response() -> Value {
+    json!({
+        "id": "resp_mock",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": "mock",
+        "output": [{
+            "id": "msg_mock",
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{
+                "type": "output_text",
+                "text": text(),
+                "annotations": []
+            }]
+        }],
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": TOKENS,
+            "total_tokens": 10 + TOKENS,
+            "input_tokens_details": {"cached_tokens": 0}
+        }
+    })
+}
+
+fn response_events() -> Vec<String> {
+    let started = || {
+        json!({
+            "response": {
+                "id": "resp_mock",
+                "object": "response",
+                "status": "in_progress",
+                "model": "mock",
+                "output": []
+            }
+        })
+    };
+    let mut events = vec![
+        json!({"type": "response.created", "response": started()["response"]}),
+        json!({"type": "response.in_progress", "response": started()["response"]}),
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {"id": "msg_mock", "type": "message", "status": "in_progress", "role": "assistant", "content": []}
+        }),
+        json!({
+            "type": "response.content_part.added",
+            "item_id": "msg_mock",
+            "output_index": 0,
+            "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []}
+        }),
+    ];
+    events.extend((0..TOKENS).map(|i| {
+        json!({
+            "type": "response.output_text.delta",
+            "item_id": "msg_mock",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": token(i)
+        })
+    }));
+    events.push(json!({"type": "response.completed", "response": whole_response()}));
+    events
+        .into_iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect()
 }
 
 fn completion_events(with_usage: bool) -> Vec<String> {

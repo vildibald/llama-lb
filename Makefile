@@ -26,6 +26,7 @@ fmt:
 
 test:
 	$(CARGO) test --all-targets
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
 
 # Compares llama-lb with a mock backend alone, see docs/deployment.md.
 load-test:

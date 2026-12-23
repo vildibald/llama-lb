@@ -211,6 +211,7 @@ pub enum Api {
     #[serde(rename = "openai")]
     OpenAi,
     Anthropic,
+    Responses,
 }
 
 impl Api {
@@ -218,6 +219,7 @@ impl Api {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::Responses => "responses",
         }
     }
 }

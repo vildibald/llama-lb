@@ -20,6 +20,7 @@ pub use usage::{Holder, Usage};
 pub enum EndpointKind {
     ChatCompletions,
     Completions,
+    Responses,
     Messages,
     CountTokens,
 }

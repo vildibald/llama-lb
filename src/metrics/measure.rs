@@ -113,6 +113,9 @@ impl Meter {
                     || is_text(&delta["reasoning"])
                     || delta["tool_calls"].is_array()
             }
+            Api::Responses => event["delta"]
+                .as_str()
+                .is_some_and(|delta| !delta.is_empty()),
         }
     }
 
@@ -120,7 +123,11 @@ impl Meter {
         if value["timings"].is_object() {
             self.timings = Some(Timings::parse(&value["timings"]));
         }
-        let usage = [&value["usage"], &value["message"]["usage"]];
+        let usage = [
+            &value["usage"],
+            &value["message"]["usage"],
+            &value["response"]["usage"],
+        ];
         for usage in usage.into_iter().filter(|usage| usage.is_object()) {
             self.usage.update(self.api, usage);
         }
@@ -130,7 +137,7 @@ impl Meter {
         let usage = &self.usage;
         let cached = usage.cached.unwrap_or(0);
         let prompt = match self.api {
-            Api::OpenAi => usage.input,
+            Api::OpenAi | Api::Responses => usage.input,
             Api::Anthropic => usage
                 .input
                 .map(|n| n + cached + usage.cache_written.unwrap_or(0)),
@@ -177,6 +184,12 @@ impl Usage {
                 set(&mut self.input, &usage["prompt_tokens"]);
                 set(&mut self.output, &usage["completion_tokens"]);
                 let details = &usage["prompt_tokens_details"];
+                set(&mut self.cached, &details["cached_tokens"]);
+            }
+            Api::Responses => {
+                set(&mut self.input, &usage["input_tokens"]);
+                set(&mut self.output, &usage["output_tokens"]);
+                let details = &usage["input_tokens_details"];
                 set(&mut self.cached, &details["cached_tokens"]);
             }
             Api::Anthropic => {
@@ -248,6 +261,58 @@ mod tests {
                 source: Source::Measured,
             }
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn measures_a_responses_stream() {
+        let mut meter = Meter::new(Api::Responses);
+        advance(100 * MS).await;
+        meter.event(&json!({"type": "response.created"}));
+        advance(100 * MS).await;
+        for event in [
+            json!({"type": "response.reasoning_text.delta", "delta": "r"}),
+            json!({"type": "response.reasoning_summary_text.delta", "delta": "s"}),
+            json!({"type": "response.output_text.delta", "delta": "t"}),
+            json!({"type": "response.function_call_arguments.delta", "delta": "{"}),
+            json!({"type": "response.custom_tool_call_input.delta", "delta": "}"}),
+        ] {
+            meter.event(&event);
+            advance(50 * MS).await;
+        }
+        meter.event(&json!({
+            "type": "response.completed",
+            "response": {"usage": {
+                "input_tokens": 1000,
+                "output_tokens": 5,
+                "input_tokens_details": {"cached_tokens": 100}
+            }}
+        }));
+        assert_eq!(
+            meter.sample(),
+            Sample {
+                prompt_tokens: Some(1000),
+                completion_tokens: Some(5),
+                ttft_ms: Some(200),
+                prefill_tps: Some(4500.0),
+                tg_tps: Some(20.0),
+                source: Source::Measured,
+            }
+        );
+    }
+
+    #[test]
+    fn reads_usage_from_a_whole_responses_answer() {
+        let mut meter = Meter::new(Api::Responses);
+        meter.whole(&json!({"usage": {
+            "input_tokens": 100,
+            "output_tokens": 9,
+            "input_tokens_details": {"cached_tokens": 30}
+        }}));
+        let sample = meter.sample();
+        assert_eq!(sample.prompt_tokens, Some(100));
+        assert_eq!(sample.completion_tokens, Some(9));
+        assert_eq!(sample.prefill_tps, None);
+        assert_eq!(sample.tg_tps, None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -400,6 +465,24 @@ mod tests {
         }
         for event in [text(""), json!({"choices": []}), json!(null)] {
             assert!(!openai.has_content(&event), "{event}");
+        }
+
+        let responses = Meter::new(Api::Responses);
+        for event in [
+            json!({"type": "response.output_text.delta", "delta": "x"}),
+            json!({"type": "response.reasoning_text.delta", "delta": "x"}),
+            json!({"type": "response.reasoning_summary_text.delta", "delta": "x"}),
+            json!({"type": "response.function_call_arguments.delta", "delta": "x"}),
+            json!({"type": "response.custom_tool_call_input.delta", "delta": "x"}),
+        ] {
+            assert!(responses.has_content(&event), "{event}");
+        }
+        for event in [
+            json!({"type": "response.created"}),
+            json!({"type": "response.output_text.delta", "delta": ""}),
+            json!(null),
+        ] {
+            assert!(!responses.has_content(&event), "{event}");
         }
     }
 }

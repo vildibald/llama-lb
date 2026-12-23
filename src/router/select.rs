@@ -304,6 +304,43 @@ mod tests {
     }
 
     #[test]
+    fn responses_are_opt_in() {
+        let default_snapshot = snapshot(|_| {});
+        assert!(
+            pick(
+                &default_snapshot,
+                "model-a",
+                Api::Responses,
+                EndpointKind::Responses,
+                &[],
+                "laptop",
+                &HashMap::new(),
+            )
+            .is_none()
+        );
+
+        let snapshot = snapshot(|c| {
+            c.backends[0].api = vec![Api::Responses];
+            c.backends[0].engine = Engine::Strata;
+        });
+        assert_eq!(
+            pick(
+                &snapshot,
+                "model-a",
+                Api::Responses,
+                EndpointKind::Responses,
+                &[],
+                "laptop",
+                &HashMap::new(),
+            )
+            .unwrap()
+            .0
+            .id,
+            "a1"
+        );
+    }
+
+    #[test]
     fn sessions_decide_between_equally_loaded_backends() {
         let snapshot = snapshot(|_| {});
         let first = |sessions: [(&str, u32); 2]| {

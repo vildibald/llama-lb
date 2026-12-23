@@ -43,6 +43,15 @@ pub fn routes() -> Router<Arc<App>> {
             ),
         )
         .route(
+            "/v1/responses",
+            endpoint(
+                "/v1/responses",
+                Api::Responses,
+                true,
+                EndpointKind::Responses,
+            ),
+        )
+        .route(
             "/v1/messages",
             endpoint("/v1/messages", Api::Anthropic, true, EndpointKind::Messages),
         )
