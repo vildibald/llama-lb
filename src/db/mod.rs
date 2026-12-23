@@ -4,6 +4,7 @@ mod admins;
 mod events;
 mod log;
 mod overrides;
+mod responses;
 mod slots;
 
 use std::{
@@ -12,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use serde_json::{Value, json};
 use sqlx::{
     Sqlite, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
@@ -20,6 +22,11 @@ use sqlx::{
 pub use admins::Admin;
 pub use log::{LogFilter, MINUTE_MS, OwnRequest, Period, Stats, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
+pub use responses::{
+    ConversationState, NewConversation, NewConversationItem, NewResponse, ResponseState,
+};
+#[allow(unused_imports)]
+pub use responses::{NewResponseItem, Pruned};
 pub use slots::{SlotFilter, SlotMinute, SlotUsage};
 
 /// The time format of every table: Unix milliseconds.
@@ -27,6 +34,96 @@ pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Whether an error represents a SQLite relationship or uniqueness constraint.
+pub fn is_constraint_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
+        .is_some_and(|error| match error {
+            sqlx::Error::Database(database) => {
+                database.is_unique_violation()
+                    || database.is_foreign_key_violation()
+                    || database.is_check_violation()
+                    || matches!(database.code().as_deref(), Some("1811" | "2299"))
+            }
+            _ => false,
+        })
+}
+
+const RESTART_ERROR_MESSAGE: &str = "the response was interrupted by a restart";
+
+#[derive(sqlx::FromRow)]
+struct ActiveResponseRow {
+    api_key_id: String,
+    id: String,
+    parent_response_id: Option<String>,
+    conversation_id: Option<String>,
+    requested_model: String,
+    original_request_json: String,
+    response_json: Option<String>,
+    created_at: i64,
+}
+
+/// Makes a terminal snapshot without depending on the proxy's in-memory state.
+fn recovery_snapshot(row: &ActiveResponseRow, request: &Value, saved: Option<Value>) -> Value {
+    let mut response = saved.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let object = response
+        .as_object_mut()
+        .expect("a recovery snapshot is always an object");
+    object.insert("id".to_owned(), row.id.clone().into());
+    object.insert("object".to_owned(), "response".into());
+    object.insert("status".to_owned(), "failed".into());
+    object
+        .entry("created_at".to_owned())
+        .or_insert_with(|| (row.created_at / 1000).into());
+    object
+        .entry("model".to_owned())
+        .or_insert_with(|| row.requested_model.clone().into());
+    if !object.get("output").is_some_and(Value::is_array) {
+        object.insert("output".to_owned(), json!([]));
+    }
+    object.insert(
+        "background".to_owned(),
+        (request.get("background") == Some(&Value::Bool(true))).into(),
+    );
+    object.insert(
+        "store".to_owned(),
+        (request.get("store") != Some(&Value::Bool(false))).into(),
+    );
+    // The durable columns are authoritative after an unlink or recovery. Do not
+    // resurrect selectors from an older request or saved snapshot.
+    match row.parent_response_id.as_deref() {
+        Some(parent_id) => {
+            object.insert("previous_response_id".to_owned(), parent_id.into());
+        }
+        None => {
+            object.remove("previous_response_id");
+        }
+    }
+    if let Some(conversation_id) = row.conversation_id.as_deref() {
+        let conversation = object
+            .entry("conversation".to_owned())
+            .or_insert_with(|| json!({}));
+        if let Some(conversation) = conversation.as_object_mut() {
+            conversation.insert("id".to_owned(), conversation_id.into());
+        } else {
+            *conversation = json!({"id": conversation_id});
+        }
+        if object.contains_key("conversation_id") {
+            object.insert("conversation_id".to_owned(), conversation_id.into());
+        }
+    } else {
+        object.remove("conversation");
+        object.remove("conversation_id");
+    }
+    object.insert(
+        "error".to_owned(),
+        json!({"code": "server_error", "message": RESTART_ERROR_MESSAGE}),
+    );
+    object.remove("last_error");
+    response
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +152,69 @@ impl Db {
             .run(&pool)
             .await
             .with_context(|| format!("migrating the database {}", path.display()))?;
+        // Do not prune or infer that another process died merely because this
+        // database was opened. Multiple gateways and CLI commands can share this
+        // file, including with live peer tasks. Expiry sweeps and recovery are
+        // explicit offline operations instead.
         Ok(Self { pool })
+    }
+
+    /// Fails work whose process-local task did not survive a restart.
+    ///
+    /// This is deliberately not called by [`Db::open`]. Run it only while every
+    /// gateway instance using the database is stopped; otherwise it can fail a
+    /// live peer's response. Owner leases can make automatic recovery safe later.
+    pub async fn recover_interrupted_responses_offline(&self) -> Result<()> {
+        let mut tx = self.begin_write().await?;
+        let timestamp = now_ms();
+        let rows = sqlx::query_as::<_, ActiveResponseRow>(
+            "SELECT api_key_id, id, parent_response_id, conversation_id, requested_model,
+                    original_request_json, response_json, created_at
+             FROM response_state
+             WHERE status IN ('pending', 'queued', 'in_progress')
+               AND (expires_at IS NULL OR expires_at > ?1)",
+        )
+        .bind(timestamp)
+        .fetch_all(&mut *tx)
+        .await
+        .context("reading active responses")?;
+        for row in rows {
+            let request: Value = serde_json::from_str(&row.original_request_json)
+                .with_context(|| format!("decoding the request for response {}", row.id))?;
+            let saved: Option<Value> = row
+                .response_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .with_context(|| format!("decoding the snapshot for response {}", row.id))?;
+            let snapshot = serde_json::to_string(&recovery_snapshot(&row, &request, saved))
+                .context("encoding an interrupted response snapshot")?;
+            let updated = sqlx::query(
+                "UPDATE response_state
+                 SET status = 'failed', response_json = ?3, updated_at = ?4
+                 WHERE api_key_id = ?1 AND id = ?2
+                   AND status IN ('pending', 'queued', 'in_progress')
+                   AND (expires_at IS NULL OR expires_at > ?4)
+                   AND parent_response_id IS ?5
+                   AND conversation_id IS ?6",
+            )
+            .bind(&row.api_key_id)
+            .bind(&row.id)
+            .bind(snapshot)
+            .bind(timestamp)
+            .bind(&row.parent_response_id)
+            .bind(&row.conversation_id)
+            .execute(&mut *tx)
+            .await
+            .context("marking an interrupted response failed")?;
+            if updated.rows_affected() != 1 {
+                anyhow::bail!("an active response changed during startup recovery");
+            }
+        }
+        tx.commit()
+            .await
+            .context("committing interrupted response recovery")?;
+        Ok(())
     }
 
     /// Opens an existing database without changing it, not even its schema.
@@ -162,6 +321,276 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(foreign_keys, 1);
+    }
+
+    #[tokio::test]
+    async fn fails_interrupted_responses_when_the_database_is_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let db = Db::open(&path).await.unwrap();
+        for (key, id, status) in [
+            ("key-a", "resp_pending", "pending"),
+            ("key-a", "resp_queued", "queued"),
+            ("key-b", "resp_in_progress", "in_progress"),
+            ("key-b", "resp_pending", "in_progress"),
+        ] {
+            let mut row = NewResponse::new(
+                key,
+                id,
+                "model-a",
+                serde_json::json!({"input": "hello", "store": true, "background": true}),
+                serde_json::json!([]),
+            );
+            row.status = status.into();
+            row.response = Some(serde_json::json!({
+                "id": "upstream-id",
+                "status": status,
+                "output": [{"type": "output_text", "text": id}]
+            }));
+            db.insert_response(&row).await.unwrap();
+        }
+        for (id, status) in [
+            ("resp_completed", "completed"),
+            ("resp_cancelled", "cancelled"),
+            ("resp_failed", "failed"),
+        ] {
+            let mut row = NewResponse::new(
+                "key-a",
+                id,
+                "model-a",
+                serde_json::json!({"input": "hello"}),
+                serde_json::json!([]),
+            );
+            row.status = status.into();
+            row.response = Some(serde_json::json!({
+                "id": id,
+                "status": status,
+                "output": [{"type": "terminal"}]
+            }));
+            db.insert_response(&row).await.unwrap();
+        }
+        db.close().await;
+
+        let db = Db::open(&path).await.unwrap();
+        db.recover_interrupted_responses_offline().await.unwrap();
+        for (key, id, _) in [
+            ("key-a", "resp_pending", "pending"),
+            ("key-a", "resp_queued", "queued"),
+            ("key-b", "resp_in_progress", "in_progress"),
+            ("key-b", "resp_pending", "in_progress"),
+        ] {
+            let saved = db.load_response(key, id).await.unwrap().unwrap();
+            assert_eq!(saved.api_key_id, key);
+            assert_eq!(saved.id, id);
+            assert_eq!(saved.status, "failed");
+            let response = saved.response.unwrap();
+            assert_eq!(response["id"], id);
+            assert_eq!(response["status"], "failed");
+            assert_eq!(response["output"][0]["text"], id);
+            assert_eq!(response["background"], true);
+            assert_eq!(response["store"], true);
+            assert_eq!(
+                response["error"],
+                serde_json::json!({
+                    "code": "server_error",
+                    "message": RESTART_ERROR_MESSAGE
+                })
+            );
+        }
+        for (id, status) in [
+            ("resp_completed", "completed"),
+            ("resp_cancelled", "cancelled"),
+            ("resp_failed", "failed"),
+        ] {
+            let saved = db.load_response("key-a", id).await.unwrap().unwrap();
+            assert_eq!(saved.status, status);
+            assert_eq!(
+                saved.response,
+                Some(serde_json::json!({
+                    "id": id,
+                    "status": status,
+                    "output": [{"type": "terminal"}]
+                }))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_peer_preserves_active_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let first = Db::open(&path).await.unwrap();
+        let mut row = NewResponse::new(
+            "key-a",
+            "resp_active",
+            "model-a",
+            serde_json::json!({"input": "hello", "background": true}),
+            serde_json::json!([]),
+        );
+        row.status = "in_progress".into();
+        first.insert_response(&row).await.unwrap();
+
+        let second = Db::open(&path).await.unwrap();
+        assert_eq!(
+            second
+                .load_response("key-a", "resp_active")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "in_progress"
+        );
+        first.close().await;
+        second.close().await;
+    }
+
+    #[tokio::test]
+    async fn opening_a_peer_preserves_expired_active_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let first = Db::open(&path).await.unwrap();
+        let mut row = NewResponse::new(
+            "key-a",
+            "resp_active_expired",
+            "model-a",
+            serde_json::json!({"input": "hello", "background": true}),
+            serde_json::json!([]),
+        );
+        row.status = "in_progress".into();
+        row.expires_at = Some(now_ms() - 1);
+        first.insert_response(&row).await.unwrap();
+        first.close().await;
+
+        let second = Db::open(&path).await.unwrap();
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM response_state WHERE api_key_id = 'key-a' AND id = 'resp_active_expired'",
+        )
+        .fetch_one(&second.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "in_progress");
+        second.close().await;
+    }
+
+    #[tokio::test]
+    async fn offline_recovery_normalizes_selectors_and_skips_expired_rows() {
+        let (db, _dir) = temp_db().await;
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut parent = NewResponse::new(
+            "key",
+            "parent",
+            "model-a",
+            serde_json::json!({"input": "hello"}),
+            serde_json::json!([]),
+        );
+        parent.conversation_id = Some("conversation".into());
+        parent.status = "completed".into();
+        parent.response = Some(serde_json::json!({"id": "parent", "status": "completed"}));
+        db.insert_response(&parent).await.unwrap();
+
+        let mut attached = NewResponse::new(
+            "key",
+            "attached",
+            "model-a",
+            serde_json::json!({"input": "hello"}),
+            serde_json::json!([]),
+        );
+        attached.parent_response_id = Some("parent".into());
+        attached.conversation_id = Some("conversation".into());
+        attached.status = "in_progress".into();
+        attached.response = Some(serde_json::json!({
+            "id": "attached",
+            "status": "in_progress",
+            "previous_response_id": "stale-parent",
+            "conversation": {"id": "stale-conversation"},
+            "conversation_id": "stale-conversation"
+        }));
+        db.insert_response(&attached).await.unwrap();
+
+        let mut detached = NewResponse::new(
+            "key",
+            "detached",
+            "model-a",
+            serde_json::json!({
+                "input": "hello",
+                "previous_response_id": "stale-parent",
+                "conversation": {"id": "stale-conversation"}
+            }),
+            serde_json::json!([]),
+        );
+        detached.status = "in_progress".into();
+        detached.response = Some(serde_json::json!({
+            "id": "detached",
+            "status": "in_progress",
+            "previous_response_id": "stale-parent",
+            "conversation": {"id": "stale-conversation"},
+            "conversation_id": "stale-conversation"
+        }));
+        db.insert_response(&detached).await.unwrap();
+
+        let mut expired = NewResponse::new(
+            "key",
+            "expired",
+            "model-a",
+            serde_json::json!({"input": "hello"}),
+            serde_json::json!([]),
+        );
+        expired.status = "in_progress".into();
+        expired.expires_at = Some(now_ms() - 1);
+        db.insert_response(&expired).await.unwrap();
+
+        db.recover_interrupted_responses_offline().await.unwrap();
+        let attached = db.load_response("key", "attached").await.unwrap().unwrap();
+        let body = attached.response.unwrap();
+        assert_eq!(body["previous_response_id"], "parent");
+        assert_eq!(body["conversation"]["id"], "conversation");
+        assert_eq!(body["conversation_id"], "conversation");
+
+        let detached = db.load_response("key", "detached").await.unwrap().unwrap();
+        let body = detached.response.unwrap();
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("conversation").is_none());
+        assert!(body.get("conversation_id").is_none());
+        let expired_status: String = sqlx::query_scalar(
+            "SELECT status FROM response_state WHERE api_key_id = 'key' AND id = 'expired'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(expired_status, "in_progress");
+    }
+
+    #[tokio::test]
+    async fn reports_response_recovery_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let db = Db::open(&path).await.unwrap();
+        let row = NewResponse::new(
+            "key-a",
+            "resp_active",
+            "model-a",
+            serde_json::json!({"input": "hello"}),
+            serde_json::json!([]),
+        );
+        db.insert_response(&row).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_response_recovery BEFORE UPDATE ON response_state
+             BEGIN SELECT RAISE(ABORT, 'recovery blocked'); END",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        db.close().await;
+
+        let db = Db::open(&path).await.unwrap();
+        let error = db
+            .recover_interrupted_responses_offline()
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("recovery blocked"), "{message}");
     }
 
     #[tokio::test]

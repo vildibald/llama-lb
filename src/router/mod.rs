@@ -21,6 +21,8 @@ pub enum EndpointKind {
     ChatCompletions,
     Completions,
     Responses,
+    ResponsesInputTokens,
+    ResponsesCompact,
     Messages,
     CountTokens,
 }
