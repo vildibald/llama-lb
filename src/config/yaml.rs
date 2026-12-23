@@ -148,6 +148,19 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_responses_api_format() {
+        let config = parse(
+            "security: {secret: x}\n\
+             backends: [{id: r1, model: m, base_url: 'http://h', slots: 1, api: [responses]}]\n\
+             models: [{name: m}]",
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(config.backends[0].api, [Api::Responses]);
+        assert_eq!(config.backends[0].api[0].as_str(), "responses");
+    }
+
+    #[test]
     fn fills_in_defaults() {
         let config = parse(
             "security: {secret: x}\n\

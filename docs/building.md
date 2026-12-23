@@ -5,7 +5,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C compiler. `ma
 | Command | |
 |---|---|
 | `make lint` | formatting check and clippy (all, pedantic, nursery) |
-| `make test` | tests |
+| `make test` | Rust and Python tests |
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
 | `make coverage` | test coverage, needs `cargo-llvm-cov` |

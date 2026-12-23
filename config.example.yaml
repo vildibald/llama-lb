@@ -46,7 +46,7 @@ backends:
     model: model-a
     base_url: http://10.0.0.11:8000
     upstream_model: qwen4-35b      # written into "model" when forwarding; default: the model's name
-    api: [openai, anthropic]       # formats the engine accepts
+    api: [openai, anthropic]       # formats the engine accepts; add responses only if it supports /v1/responses
     slots: 4
     api_key: ${A1_KEY:-none}       # only if the engine needs one
     health_path: /health

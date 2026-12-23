@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{Config, OpenRouterAccount, Secret},
+    config::{Api, Config, OpenRouterAccount, Secret},
     testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
 };
 
@@ -82,6 +82,21 @@ async fn with_backends(mocks: [&Mock; 3]) -> TestServer {
     .await
 }
 
+async fn with_responses_backends(mocks: [&Mock; 3]) -> TestServer {
+    let urls = mocks.map(Mock::url);
+    TestServer::start(|c| {
+        for (backend, url) in c.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await
+}
+
+fn response_request(model: &str, stream: bool) -> Value {
+    json!({"model": model, "input": "hi", "stream": stream})
+}
+
 #[tokio::test]
 async fn passes_openai_requests_through() {
     let mock = Mock::start().await;
@@ -107,6 +122,69 @@ async fn passes_openai_requests_through() {
 }
 
 #[tokio::test]
+async fn passes_responses_requests_through() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/responses", &response_request("default", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["object"], "response");
+    assert_eq!(body["output"][0]["content"][0]["text"], "t0 t1 t2 ");
+
+    let seen = mock.requests().remove(0);
+    assert_eq!(seen.path, "/v1/responses");
+    assert_eq!(seen.body["model"], "model-a");
+    assert_eq!(seen.body["input"], "hi");
+    assert_eq!(seen.body["store"], false);
+    assert_eq!(seen.body["background"], false);
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer backend-key-0123456789"
+    );
+}
+
+#[tokio::test]
+async fn rejects_stateful_responses_requests_before_forwarding() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    for (field, value) in [
+        ("previous_response_id", json!("resp_1")),
+        ("conversation", json!("conv_1")),
+        ("prompt", json!({"id": "pmpt_1"})),
+        ("store", json!(true)),
+        ("store", json!(1)),
+        ("store", json!("true")),
+        ("background", json!(true)),
+        ("background", json!(1)),
+        ("background", json!("true")),
+    ] {
+        let mut body = response_request("model-a", false);
+        body[field] = value;
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(error["error"]["type"], "invalid_request_error");
+    }
+    assert!(mock.requests().is_empty());
+
+    let mut body = response_request("model-a", false);
+    body["previous_response_id"] = Value::Null;
+    body["conversation"] = Value::Null;
+    body["prompt"] = Value::Null;
+    body["store"] = Value::Null;
+    body["background"] = Value::Null;
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.body["store"], false);
+    assert_eq!(seen.body["background"], false);
+}
+
+#[tokio::test]
 async fn streams_both_formats() {
     let mock = Mock::start().await;
     let server = with_backends([&mock; 3]).await;
@@ -123,6 +201,26 @@ async fn streams_both_formats() {
         assert!(text.trim_end().ends_with(last), "{text}");
     }
     assert_eq!(server.in_flight(), 0);
+}
+
+#[tokio::test]
+async fn streams_responses_without_chat_usage_injection() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let response = server
+        .post("/v1/responses", &response_request("model-a", true))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    assert!(text.contains("response.output_text.delta"), "{text}");
+    assert!(text.contains("response.completed"), "{text}");
+    assert!(text.contains("input_tokens"), "{text}");
+    assert!(!text.contains("stream_options"), "{text}");
+    assert_eq!(server.in_flight(), 0);
+
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.path, "/v1/responses");
+    assert!(seen.body.get("stream_options").is_none());
 }
 
 #[tokio::test]
@@ -592,6 +690,17 @@ async fn uses_openrouter_when_no_slot_is_free() {
 }
 
 #[tokio::test]
+async fn responses_do_not_use_openrouter_fallback() {
+    let mock = Mock::start().await;
+    let server = only_openrouter(&mock, |_| {}).await;
+    let response = server
+        .post("/v1/responses", &response_request("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
 async fn an_api_key_can_have_its_own_account_and_model() {
     type Edit = fn(&mut Config);
     let mock = Mock::start().await;
@@ -686,6 +795,40 @@ async fn measures_streams_in_both_formats() {
         assert!((8.0..=21.0).contains(&tg), "{tg}");
         assert!(record.duration_ms >= 200);
     }
+}
+
+#[tokio::test]
+async fn measures_responses_streams_and_whole_answers() {
+    let mock = Mock::start().await;
+    mock.delays(Duration::from_millis(100), Duration::from_millis(50));
+    let server = with_responses_backends([&mock; 3]).await;
+
+    let response = server
+        .post("/v1/responses", &response_request("model-a", true))
+        .await;
+    response.text().await.unwrap();
+    let record = server.app.metrics.recent("a1").pop().unwrap();
+    assert_eq!(record.api, Api::Responses);
+    assert_eq!(
+        (record.sample.prompt_tokens, record.sample.completion_tokens),
+        (Some(10), Some(3))
+    );
+    assert!(record.sample.ttft_ms.is_some());
+    assert!(record.sample.prefill_tps.is_some());
+    assert!(record.sample.tg_tps.is_some());
+
+    let response = server
+        .post("/v1/responses", &response_request("model-a", false))
+        .await;
+    response.json::<Value>().await.unwrap();
+    eventually(|| server.in_flight() == 0).await;
+    let record = server.app.metrics.recent("a1").pop().unwrap();
+    assert_eq!(record.api, Api::Responses);
+    assert_eq!(
+        (record.sample.prompt_tokens, record.sample.completion_tokens),
+        (Some(10), Some(3))
+    );
+    assert_eq!(server.in_flight(), 0);
 }
 
 #[tokio::test]

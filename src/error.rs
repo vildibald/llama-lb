@@ -51,7 +51,7 @@ impl ApiError {
     pub fn response(&self, api: Api) -> Response {
         let message = self.message();
         let body = match api {
-            Api::OpenAi => {
+            Api::OpenAi | Api::Responses => {
                 let (kind, code) = match self {
                     Self::Unauthorized => ("invalid_request_error", Some("invalid_api_key")),
                     Self::ModelNotFound(_) => ("invalid_request_error", Some("model_not_found")),
@@ -98,7 +98,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_error_has_both_formats() {
+    async fn every_error_has_the_expected_formats() {
         for (error, status, openai, anthropic) in [
             (
                 ApiError::Unauthorized,
@@ -136,6 +136,8 @@ mod tests {
             let body_openai = body(&error, Api::OpenAi).await;
             assert_eq!(body_openai["error"]["type"], openai);
             assert_eq!(body_openai["error"]["message"], error.message());
+            let body_responses = body(&error, Api::Responses).await;
+            assert_eq!(body_responses, body_openai);
             let body_anthropic = body(&error, Api::Anthropic).await;
             assert_eq!(body_anthropic["type"], "error");
             assert_eq!(body_anthropic["error"]["type"], anthropic);

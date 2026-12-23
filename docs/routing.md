@@ -9,10 +9,10 @@ A request of a known session goes to the session's own backend, see [Sessions](#
 1. **Requested model.** Among its backends with a free slot, the one with the lowest share of slots in use. If the shares are equal, the one with more free slots, then in turns.
 2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model.
 3. **Waiting.** With `routing.queue_wait_ms` set, llama-lb waits up to that long for a slot and tries steps 1 and 2 again on every slot that becomes free.
-4. **OpenRouter** (`route: openrouter`). Needs `routing.openrouter_fallback` and the API key's `openrouter_fallback`. The account is the key's `openrouter_account`, or else `openrouter.default_account`. The model is the key's `openrouter_model`, or else the account's `default_model`. Requests are passed on in the format of the client.
+4. **OpenRouter** (`route: openrouter`). Needs `routing.openrouter_fallback` and the API key's `openrouter_fallback`. The account is the key's `openrouter_account`, or else `openrouter.default_account`. The model is the key's `openrouter_model`, or else the account's `default_model`. Requests are passed on in the format of the client, except Responses requests, which are local-only and never use OpenRouter fallback.
 5. **429** with `Retry-After: 1` when all slots are taken, or **502** when no backend can be reached.
 
-A backend is only used for the formats in its `api` list. `/v1/messages/count_tokens` takes no slot and always goes to the requested model.
+A backend is only used for the formats in its `api` list. `/v1/messages/count_tokens` takes no slot and always goes to the requested model. `POST /v1/responses` uses the opt-in `responses` format and is forwarded without translation. It is stateless: session affinity can reuse a backend for prompt caching, but it does not preserve Responses conversations or make `previous_response_id` work. The gateway rejects non-null `previous_response_id`, `conversation`, and `prompt` fields, and any `store` or `background` value other than `false` or `null`. Omitted or null `store` and `background` values are normalized to `false` before forwarding.
 
 ## Sessions
 

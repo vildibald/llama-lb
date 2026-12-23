@@ -9,6 +9,7 @@ root of the repository (never commit it); the environment wins:
     LLAMA_LB_ADMIN_USER      without user and password, the admin API is skipped
     LLAMA_LB_ADMIN_PASSWORD
     LLAMA_LB_MODELS          models to test, separated by commas; default: all the first key sees
+    LLAMA_LB_RESPONSES_MODELS Responses-capable models to test separately, separated by commas
 
 Run it with `python3 scripts/smoke_test.py`. It exits with 1 when a check fails. It changes no
 configuration, but it sends a few short requests to every model, and they appear in the log.
@@ -138,6 +139,8 @@ def api_needs_a_key():
     ensure(openai["error"]["code"] == "invalid_api_key", "not an OpenAI error")
     anthropic = expect(request("/v1/messages", {}), 401).json()
     ensure(anthropic["error"]["type"] == "authentication_error", "not an Anthropic error")
+    responses = expect(request("/v1/responses", {}), 401).json()
+    ensure(responses["error"]["code"] == "invalid_api_key", "not a Responses error")
 
 
 # --- with a key ---
@@ -160,7 +163,9 @@ def rejects_bad_requests(key):
     body = {"model": "no-such-model", "messages": MESSAGES}
     expect(request("/v1/chat/completions", body, bearer(key)), 404)
     expect(request("/v1/messages", body, bearer(key)), 404)
+    expect(request("/v1/responses", {"model": "no-such-model", "input": "hi"}, bearer(key)), 404)
     expect(request("/v1/chat/completions", b"{", bearer(key)), 400)
+    expect(request("/v1/responses", b"{", bearer(key)), 400)
 
 
 # --- models ---
@@ -237,6 +242,100 @@ def message_with_effort(key, model):
     return efforts("/v1/messages", key, model, lambda level: {"output_config": {"effort": level}})
 
 
+def responses_generate(key, model, **fields):
+    body = {
+        "model": model,
+        "max_output_tokens": MAX_TOKENS,
+        "input": MESSAGES[0]["content"],
+        "store": False,
+        "background": False,
+        **fields,
+    }
+    return expect(request("/v1/responses", body, bearer(key)))
+
+
+def ensure_responses_answer(answer):
+    ensure(answer.get("object") == "response", "not a Responses object")
+    ensure(answer.get("status") in ("completed", "incomplete"), "response did not finish")
+    ensure(isinstance(answer.get("output"), list), "Responses output is missing")
+
+
+def responses_answer(response):
+    answer = response.json()
+    ensure_responses_answer(answer)
+    return answer
+
+
+def responses_text(answer):
+    return "".join(
+        part.get("text") or ""
+        for item in answer.get("output", [])
+        for part in item.get("content", [])
+        if part.get("type") == "output_text"
+    )
+
+
+def responses(key, model):
+    response = responses_generate(key, model)
+    answer = responses_answer(response)
+    ensure(answer["status"] == "completed", "response did not complete")
+    text = responses_text(answer)
+    ensure("5" in text, f"unexpected answer {text!r}")
+    return served_by(response)
+
+
+def responses_events(response):
+    raw_events = response.events()
+    while raw_events and raw_events[-1] == "[DONE]":
+        raw_events.pop()
+    return [json.loads(event) for event in raw_events]
+
+
+def validate_responses_stream(events):
+    ensure(events, "the stream has no events")
+    terminal = events[-1]
+    ensure(
+        terminal["type"] in ("response.completed", "response.incomplete"),
+        f"unexpected terminal event {terminal['type']}",
+    )
+    terminal_response = terminal.get("response", {})
+    expected_status = "completed" if terminal["type"] == "response.completed" else "incomplete"
+    ensure(
+        terminal_response.get("status") == expected_status,
+        "terminal event and response status disagree",
+    )
+    ensure_responses_answer(terminal_response)
+    text = "".join(
+        event.get("delta") or ""
+        for event in events
+        if event.get("type") == "response.output_text.delta"
+    )
+    terminal_text = responses_text(terminal_response)
+    ensure("5" in text, f"unexpected answer {text!r}")
+    ensure("5" in terminal_text, f"unexpected terminal answer {terminal_text!r}")
+    ensure(terminal_text == text, "terminal output and deltas disagree")
+    return terminal
+
+
+def responses_stream(key, model):
+    response = responses_generate(key, model, stream=True)
+    validate_responses_stream(responses_events(response))
+    return served_by(response)
+
+
+def responses_with_effort(key, model):
+    used = []
+    for level in ("none", "low", "medium", "high", "xhigh", "max"):
+        response = responses_generate(key, model, reasoning={"effort": level})
+        answer = responses_answer(response)
+        ensure(answer["status"] == "completed", "effort response did not complete")
+        text = responses_text(answer)
+        ensure("5" in text, f"unexpected effort answer {text!r}")
+        replaced = response.headers.get("x-llama-lb-effort")
+        used.append(f"{level} as {replaced}" if replaced else level)
+    return ", ".join(used)
+
+
 def count_tokens(key, model):
     body = {"model": model, "messages": MESSAGES}
     response = expect(request("/v1/messages/count_tokens", body, bearer(key)))
@@ -256,6 +355,8 @@ MODEL_CHECKS = [
     message_with_effort,
     count_tokens,
 ]
+
+RESPONSES_MODEL_CHECKS = [responses, responses_stream, responses_with_effort]
 
 
 # --- admin API ---
@@ -355,14 +456,20 @@ def main():
     if not models:
         response = request("/v1/models", headers=bearer(first))
         models = [model["id"] for model in response.json()["data"]] if response.status == 200 else []
+    responses_models = items("LLAMA_LB_RESPONSES_MODELS")
 
     def check_model(model):
         # One request at a time, so that the test never fills the slots of a model.
         for check in MODEL_CHECKS:
             report.run(f"{model}: {check.__name__}", check, first, model)
 
+    def check_responses_model(model):
+        for check in RESPONSES_MODEL_CHECKS:
+            report.run(f"{model}: {check.__name__}", check, first, model)
+
     with ThreadPoolExecutor() as pool:
         list(pool.map(check_model, models))
+        list(pool.map(check_responses_model, responses_models))
 
     if user and password:
         report.run("admin API needs a login", admin_needs_a_login)

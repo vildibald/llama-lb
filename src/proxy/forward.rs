@@ -93,8 +93,9 @@ async fn forward(
             ApiError::BadRequest("the request body was cut off".to_owned())
         }
     })?;
-    let body: Map<String, Value> = serde_json::from_slice(&body)
+    let mut body: Map<String, Value> = serde_json::from_slice(&body)
         .map_err(|error| ApiError::BadRequest(format!("the body is not a JSON object: {error}")))?;
+    validate_responses_body(endpoint, &mut body)?;
     if !endpoint.takes_slot {
         return count(app, &caller, endpoint, headers, body).await;
     }
@@ -234,6 +235,37 @@ async fn count(
     result
 }
 
+/// The gateway deliberately exposes only stateless Responses requests.
+fn validate_responses_body(
+    endpoint: Endpoint,
+    body: &mut Map<String, Value>,
+) -> Result<(), ApiError> {
+    if endpoint.api != Api::Responses {
+        return Ok(());
+    }
+    for field in ["previous_response_id", "conversation", "prompt"] {
+        if body.get(field).is_some_and(|value| !value.is_null()) {
+            return Err(ApiError::BadRequest(format!(
+                "\"{field}\" is not supported by the stateless Responses route"
+            )));
+        }
+    }
+    for field in ["store", "background"] {
+        match body.get(field).cloned() {
+            None | Some(Value::Null) => {
+                body.insert(field.to_owned(), Value::Bool(false));
+            }
+            Some(Value::Bool(false)) => {}
+            _ => {
+                return Err(ApiError::BadRequest(format!(
+                    "\"{field}\" must be false or null for the stateless Responses route"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn unavailable(model: &Model) -> ApiError {
     ApiError::Unavailable(format!("no backend for {} is available", model.name))
 }
@@ -306,8 +338,12 @@ impl<'a> Target<'a> {
 
     /// The account and model for this API key, if it may use OpenRouter at all.
     ///
-    /// OpenRouter accepts both wire formats, so requests need no translation.
+    /// OpenRouter accepts these wire formats, so requests need no translation.
     fn openrouter(caller: &'a Caller, endpoint: Endpoint) -> Option<Self> {
+        // Responses is opt-in and local-only; never forward it to a cloud account implicitly.
+        if endpoint.api == Api::Responses {
+            return None;
+        }
         let (config, key) = (caller.snapshot.config(), &caller.key);
         if !config.routing.openrouter_fallback || !key.openrouter_fallback {
             return None;
