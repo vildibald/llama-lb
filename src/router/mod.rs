@@ -15,6 +15,15 @@ pub use select::{candidates, pick, usable};
 pub use slots::{Pool, Pools, SlotGuard};
 pub use usage::{Holder, Usage};
 
+/// The client endpoint being routed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointKind {
+    ChatCompletions,
+    Completions,
+    Messages,
+    CountTokens,
+}
+
 /// How a request came to its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteKind {

@@ -3,9 +3,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use super::{Pool, SlotGuard};
+use super::{EndpointKind, Pool, SlotGuard};
 use crate::{
-    config::{Api, Backend},
+    config::{Api, Backend, Engine},
     live::Snapshot,
 };
 
@@ -17,11 +17,12 @@ pub fn pick<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
+    endpoint: EndpointKind,
     tried: &[String],
     api_key_id: &str,
     sessions: &HashMap<String, u32>,
 ) -> Option<(&'a Backend, SlotGuard)> {
-    sorted(snapshot, model, api, tried, sessions)
+    sorted(snapshot, model, api, endpoint, tried, sessions)
         .into_iter()
         .find_map(|(backend, pool)| Some((backend, pool.try_acquire(api_key_id, model)?)))
 }
@@ -32,6 +33,7 @@ pub fn usable<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
+    endpoint: EndpointKind,
     tried: &[String],
 ) -> impl Iterator<Item = (&'a Backend, &'a Arc<Pool>)> {
     snapshot.backends().filter(move |(backend, pool)| {
@@ -39,6 +41,7 @@ pub fn usable<'a>(
             && !pool.health.is_down()
             && backend.model == model
             && backend.api.contains(&api)
+            && (endpoint != EndpointKind::Completions || backend.engine != Engine::Strata)
             && !tried.contains(&backend.id)
     })
 }
@@ -51,19 +54,21 @@ pub fn candidates<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
+    endpoint: EndpointKind,
     tried: &[String],
 ) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
-    sorted(snapshot, model, api, tried, &HashMap::new())
+    sorted(snapshot, model, api, endpoint, tried, &HashMap::new())
 }
 
 fn sorted<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
+    endpoint: EndpointKind,
     tried: &[String],
     sessions: &HashMap<String, u32>,
 ) -> Vec<(&'a Backend, &'a Arc<Pool>)> {
-    let mut candidates: Vec<_> = usable(snapshot, model, api, tried).collect();
+    let mut candidates: Vec<_> = usable(snapshot, model, api, endpoint, tried).collect();
     if !candidates.is_empty() {
         // The sort is stable, so among equals the order that the cursor rotated decides.
         let start = snapshot.pools().cursor.fetch_add(1, Ordering::Relaxed) % candidates.len();
@@ -127,7 +132,15 @@ mod tests {
     /// Ids in the order they are picked while every request keeps running.
     fn fill(snapshot: &Snapshot, model: &str) -> Vec<String> {
         std::iter::repeat_with(|| {
-            pick(snapshot, model, Api::OpenAi, &[], "laptop", &HashMap::new())
+            pick(
+                snapshot,
+                model,
+                Api::OpenAi,
+                EndpointKind::ChatCompletions,
+                &[],
+                "laptop",
+                &HashMap::new(),
+            )
         })
         .map_while(|picked| picked)
         .map(|(backend, guard)| {
@@ -149,6 +162,7 @@ mod tests {
                         &snapshot,
                         "model-a",
                         Api::OpenAi,
+                        EndpointKind::ChatCompletions,
                         &[],
                         "laptop",
                         &HashMap::new(),
@@ -163,6 +177,7 @@ mod tests {
                     &snapshot,
                     "model-a",
                     Api::OpenAi,
+                    EndpointKind::ChatCompletions,
                     &[],
                     "laptop",
                     &HashMap::new()
@@ -181,6 +196,7 @@ mod tests {
                     &snapshot,
                     "model-a",
                     Api::OpenAi,
+                    EndpointKind::ChatCompletions,
                     &[],
                     "laptop",
                     &HashMap::new(),
@@ -205,6 +221,7 @@ mod tests {
                 &snapshot,
                 "model-a",
                 Api::OpenAi,
+                EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
                 &HashMap::new()
@@ -216,6 +233,7 @@ mod tests {
                 &snapshot,
                 "model-a",
                 Api::Anthropic,
+                EndpointKind::Messages,
                 &["a2".into()],
                 "laptop",
                 &HashMap::new(),
@@ -227,6 +245,7 @@ mod tests {
                 &snapshot,
                 "model-a",
                 Api::Anthropic,
+                EndpointKind::Messages,
                 &[],
                 "laptop",
                 &HashMap::new()
@@ -241,6 +260,7 @@ mod tests {
                 &snapshot,
                 "nope",
                 Api::OpenAi,
+                EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
                 &HashMap::new()
@@ -251,15 +271,56 @@ mod tests {
     }
 
     #[test]
+    fn strata_does_not_serve_raw_completions() {
+        let snapshot = snapshot(|c| {
+            for backend in &mut c.backends {
+                backend.engine = Engine::Strata;
+            }
+        });
+        assert!(
+            pick(
+                &snapshot,
+                "model-a",
+                Api::OpenAi,
+                EndpointKind::Completions,
+                &[],
+                "laptop",
+                &HashMap::new(),
+            )
+            .is_none()
+        );
+        assert!(
+            pick(
+                &snapshot,
+                "model-a",
+                Api::OpenAi,
+                EndpointKind::ChatCompletions,
+                &[],
+                "laptop",
+                &HashMap::new(),
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn sessions_decide_between_equally_loaded_backends() {
         let snapshot = snapshot(|_| {});
         let first = |sessions: [(&str, u32); 2]| {
             let sessions = sessions.map(|(id, n)| (id.to_owned(), n)).into();
-            pick(&snapshot, "model-a", Api::OpenAi, &[], "laptop", &sessions)
-                .unwrap()
-                .0
-                .id
-                .as_str()
+            pick(
+                &snapshot,
+                "model-a",
+                Api::OpenAi,
+                EndpointKind::ChatCompletions,
+                &[],
+                "laptop",
+                &sessions,
+            )
+            .unwrap()
+            .0
+            .id
+            .as_str()
         };
         // a1 has 4 slots, a2 has 2.
         assert_eq!(first([("a1", 1), ("a2", 0)]), "a2");

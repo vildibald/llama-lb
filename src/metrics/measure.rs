@@ -300,6 +300,73 @@ mod tests {
     }
 
     #[test]
+    fn reads_strata_timings_from_a_whole_openai_answer() {
+        let mut meter = Meter::new(Api::OpenAi);
+        meter.whole(&json!({
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 9,
+                "prompt_tokens_details": {"cached_tokens": 30}
+            },
+            "timings": {
+                "cache_n": 30,
+                "prompt_n": 70,
+                "prompt_ms": 100.0,
+                "prompt_per_second": 700.0,
+                "predicted_n": 9,
+                "predicted_ms": 200.0,
+                "predicted_per_second": 45.0
+            }
+        }));
+        let sample = meter.sample();
+        assert_eq!(sample.prompt_tokens, Some(100));
+        assert_eq!(sample.completion_tokens, Some(9));
+        assert_eq!(sample.prefill_tps, Some(700.0));
+        assert_eq!(sample.tg_tps, Some(45.0));
+        assert_eq!(sample.source, Source::Engine);
+        assert_eq!(sample.ttft_ms, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconstructs_strata_anthropic_usage_and_measures_streams() {
+        let mut meter = Meter::new(Api::Anthropic);
+        meter.event(&json!({"type": "message_start", "message": {"usage": {
+            "input_tokens": 100, "output_tokens": 0
+        }}}));
+        advance(100 * MS).await;
+        meter.event(&json!({"type": "content_block_delta", "delta": {
+            "type": "thinking_delta", "thinking": "x"
+        }}));
+        advance(100 * MS).await;
+        meter.event(&json!({"type": "message_delta", "usage": {
+            "input_tokens": 1,
+            "cache_creation_input_tokens": 69,
+            "cache_read_input_tokens": 30,
+            "output_tokens": 9
+        }}));
+        let sample = meter.sample();
+        assert_eq!(sample.prompt_tokens, Some(100));
+        assert_eq!(sample.completion_tokens, Some(9));
+        assert_eq!(sample.prefill_tps, Some(700.0));
+        assert_eq!(sample.source, Source::Measured);
+
+        let mut whole = Meter::new(Api::Anthropic);
+        whole.whole(&json!({"usage": {
+            "input_tokens": 1,
+            "cache_creation_input_tokens": 69,
+            "cache_read_input_tokens": 30,
+            "output_tokens": 9
+        }}));
+        let sample = whole.sample();
+        assert_eq!(sample.prompt_tokens, Some(100));
+        assert_eq!(sample.completion_tokens, Some(9));
+        assert_eq!(
+            (sample.prefill_tps, sample.tg_tps, sample.ttft_ms),
+            (None, None, None)
+        );
+    }
+
+    #[test]
     fn an_answer_that_is_not_streamed_has_speeds_only_from_the_engine() {
         let usage = json!({"input_tokens": 7, "output_tokens": 3});
         let mut meter = Meter::new(Api::Anthropic);

@@ -136,6 +136,18 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_strata_engine() {
+        let config = parse(
+            "security: {secret: MDEyMzQ1Njc4OTAxMjM0NTY3ODkzOTAxMjM0NTY3ODkzOTAxMjM0NTY3ODkzOTAx}\n\
+             backends: [{id: s1, model: m, base_url: 'http://h', slots: 1, engine: strata}]\n\
+             models: [{name: m}]",
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(config.backends[0].engine, Engine::Strata);
+    }
+
+    #[test]
     fn fills_in_defaults() {
         let config = parse(
             "security: {secret: x}\n\

@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::HashMap, pin::pin, sync::Arc, time::Duratio
 
 use tokio::time::{Instant, timeout_at};
 
-use super::{Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
+use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
 use crate::{
     config::{Api, ApiKey, Backend, Model},
     live::Snapshot,
@@ -17,6 +17,7 @@ pub struct Plan<'a> {
     pub key: &'a ApiKey,
     pub model: &'a Model,
     pub api: Api,
+    pub endpoint: EndpointKind,
     /// Backends that failed for this request.
     pub tried: Vec<String>,
     /// When to stop waiting for a slot.
@@ -39,6 +40,7 @@ impl<'a> Plan<'a> {
         key: &'a ApiKey,
         model: &'a Model,
         api: Api,
+        endpoint: EndpointKind,
         session: Option<&str>,
     ) -> Self {
         let (routing, now) = (&snapshot.config().routing, Instant::now());
@@ -54,6 +56,7 @@ impl<'a> Plan<'a> {
             key,
             model,
             api,
+            endpoint,
             tried: Vec::new(),
             deadline: now + routing.queue_wait(),
             session,
@@ -110,7 +113,13 @@ impl<'a> Plan<'a> {
 
     /// The backends of the requested model that could serve the request.
     fn usable(&self) -> impl Iterator<Item = (&'a Backend, &'a Arc<Pool>)> {
-        usable(self.snapshot, &self.model.name, self.api, &self.tried)
+        usable(
+            self.snapshot,
+            &self.model.name,
+            self.api,
+            self.endpoint,
+            &self.tried,
+        )
     }
 
     fn choose(&self) -> Option<Choice<'a>> {
@@ -125,6 +134,7 @@ impl<'a> Plan<'a> {
                 self.snapshot,
                 name,
                 self.api,
+                self.endpoint,
                 &self.tried,
                 &self.key.id,
                 &sessions,
@@ -146,9 +156,9 @@ impl<'a> Plan<'a> {
 
     /// Whether some backend could serve the request once it has a free slot.
     pub fn is_only_full(&self) -> bool {
-        self.models()
-            .iter()
-            .any(|(name, _)| !candidates(self.snapshot, name, self.api, &self.tried).is_empty())
+        self.models().iter().any(|(name, _)| {
+            !candidates(self.snapshot, name, self.api, self.endpoint, &self.tried).is_empty()
+        })
     }
 
     /// The models that may serve the request, best first.
@@ -181,7 +191,7 @@ impl<'a> Plan<'a> {
     }
 
     fn free_slots(&self, model: &str) -> u32 {
-        candidates(self.snapshot, model, self.api, &self.tried)
+        candidates(self.snapshot, model, self.api, self.endpoint, &self.tried)
             .iter()
             .map(|(_, pool)| pool.capacity().saturating_sub(pool.in_flight()))
             .sum()
@@ -214,15 +224,30 @@ mod tests {
     fn plan<'a>(snapshot: &'a Snapshot, model: &str, session: Option<&str>) -> Plan<'a> {
         let key = &snapshot.config().api_keys[0];
         let model = snapshot.model(model).unwrap();
-        Plan::new(snapshot, key, model, Api::OpenAi, session)
+        Plan::new(
+            snapshot,
+            key,
+            model,
+            Api::OpenAi,
+            EndpointKind::ChatCompletions,
+            session,
+        )
     }
 
     fn take(snapshot: &Snapshot, model: &str, slots: usize) -> Vec<SlotGuard> {
         (0..slots)
             .map(|_| {
-                pick(snapshot, model, Api::OpenAi, &[], "laptop", &HashMap::new())
-                    .unwrap()
-                    .1
+                pick(
+                    snapshot,
+                    model,
+                    Api::OpenAi,
+                    EndpointKind::ChatCompletions,
+                    &[],
+                    "laptop",
+                    &HashMap::new(),
+                )
+                .unwrap()
+                .1
             })
             .collect()
     }

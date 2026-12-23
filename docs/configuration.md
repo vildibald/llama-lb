@@ -45,7 +45,9 @@ Changes are stored in the database and applied on top of the file, field by fiel
 
 **Models** have a `name`, optional `aliases` and an optional `fallback_order`. Names and aliases must all be different.
 
-**Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: both formats), `api_key`, `health_path` (`/health`), `engine` (`generic`) and `enabled`.
+**Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: both formats), `api_key`, `health_path` (`/health`), `engine` (`generic`: `radiance`, `basalt`, `strata` or `generic`) and `enabled`.
+
+For Strata, use the canonical Python server and set `base_url` to its root, for example `http://127.0.0.1:8080`; llama-lb appends the API paths. Set `upstream_model` to the Strata model ID or alias and `slots` to its effective concurrency. Strata supports lazy loading, so a successful `/health` response keeps the backend eligible even when `loaded` is false. The `strata` engine currently covers OpenAI Chat Completions and Anthropic Messages. Strata also exposes a Responses API at `/v1/responses`, but llama-lb does not currently expose that route. Raw `/v1/completions` is not a Strata endpoint and is excluded for Strata backends.
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
