@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -57,6 +57,12 @@ enum Command {
     /// Manage the API keys of clients
     #[command(subcommand, name = "apikey")]
     ApiKey(apikey::Command),
+    /// Fail orphaned Responses after every gateway instance is stopped
+    RecoverResponses {
+        /// Confirm that no gateway instance is using this database
+        #[arg(long)]
+        confirm_offline: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -83,6 +89,17 @@ impl Cli {
                 let db = Db::open(&config.database.path).await?;
                 let live = Live::load(&self.config, config, db.clone()).await?;
                 let result = command.run(&live, &db, &mut out).await;
+                db.close().await;
+                result
+            }
+            Command::RecoverResponses { confirm_offline } => {
+                if !confirm_offline {
+                    bail!(
+                        "refusing offline response recovery while gateway instances may be live; pass --confirm-offline only after stopping them all"
+                    );
+                }
+                let db = Db::open(&config.database.path).await?;
+                let result = db.recover_interrupted_responses_offline().await;
                 db.close().await;
                 result
             }
@@ -206,6 +223,28 @@ mod tests {
         .unwrap();
         db.close().await;
         assert!(run().await.contains("id: phone"));
+    }
+
+    #[tokio::test]
+    async fn offline_recovery_requires_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let database = dir.path().join("db.sqlite");
+        let yaml = format!(
+            "{}\ndatabase: {{path: {}}}",
+            include_str!("../../tests/fixtures/config.yaml"),
+            database.display()
+        );
+        fs::write(&path, yaml).unwrap();
+        let cli = Cli::parse_from([
+            "llama-lb",
+            "--config",
+            path.to_str().unwrap(),
+            "recover-responses",
+        ]);
+        let error = cli.run().await.unwrap_err();
+        assert!(error.to_string().contains("--confirm-offline"));
+        assert!(!database.exists());
     }
 
     #[test]

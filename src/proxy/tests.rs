@@ -1,11 +1,20 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use futures::StreamExt;
+use axum::{
+    body::{Body, Bytes},
+    http::{HeaderMap, HeaderValue, header},
+    response::IntoResponse,
+};
+use futures::{StreamExt, stream};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use crate::{
     config::{Api, Config, OpenRouterAccount, Secret},
+    db::{
+        Change, Kind, NewConversation, NewConversationItem, NewResponse, NewResponseItem, Override,
+    },
+    router::EndpointKind,
     testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
 };
 
@@ -93,8 +102,433 @@ async fn with_responses_backends(mocks: [&Mock; 3]) -> TestServer {
     .await
 }
 
+/// A small raw upstream for responses that the standard mock cannot express.
+struct RawUpstream {
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RawUpstream {
+    async fn start(content_type: &'static str, chunks: Vec<Vec<u8>>) -> Self {
+        Self::start_at("/v1/responses", content_type, chunks).await
+    }
+
+    async fn start_at(
+        path: &'static str,
+        content_type: &'static str,
+        chunks: Vec<Vec<u8>>,
+    ) -> Self {
+        Self::start_at_with_headers(path, content_type, chunks, HeaderMap::new()).await
+    }
+
+    async fn start_with_headers(
+        content_type: &'static str,
+        chunks: Vec<Vec<u8>>,
+        headers: HeaderMap,
+    ) -> Self {
+        Self::start_at_with_headers("/v1/responses", content_type, chunks, headers).await
+    }
+
+    async fn start_at_with_headers(
+        path: &'static str,
+        content_type: &'static str,
+        chunks: Vec<Vec<u8>>,
+        headers: HeaderMap,
+    ) -> Self {
+        let chunks = Arc::new(chunks);
+        let headers = Arc::new(headers);
+        let app = axum::Router::new().route(
+            path,
+            axum::routing::post(move || {
+                let chunks = Arc::clone(&chunks);
+                let headers = Arc::clone(&headers);
+                async move {
+                    let chunks = chunks
+                        .iter()
+                        .cloned()
+                        .map(|chunk| Ok::<Bytes, std::io::Error>(Bytes::from(chunk)))
+                        .collect::<Vec<_>>();
+                    let body = Body::from_stream(stream::iter(chunks));
+                    let mut response =
+                        ([(header::CONTENT_TYPE, content_type)], body).into_response();
+                    for (name, value) in headers.iter() {
+                        response.headers_mut().insert(name.clone(), value.clone());
+                    }
+                    response
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(crate::server::without_delay(listener), app)
+                .await
+                .unwrap();
+        });
+        Self { url, task }
+    }
+}
+
+impl Drop for RawUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn with_raw_responses_backend(upstream: &RawUpstream) -> TestServer {
+    let url = upstream.url.clone();
+    TestServer::start(move |config| {
+        for backend in &mut config.backends {
+            backend.base_url = url.clone();
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await
+}
+
+/// An upstream whose response headers are held until the test releases them.
+/// This makes the two-request preparation race deterministic.
+struct GatedUpstream {
+    url: String,
+    requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    release: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl GatedUpstream {
+    async fn start() -> Self {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler_requests = Arc::clone(&requests);
+        let (release, released) = tokio::sync::watch::channel(false);
+        let app = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let requests = Arc::clone(&handler_requests);
+                let mut released = released.clone();
+                async move {
+                    requests.lock().unwrap().push(body.clone());
+                    released.wait_for(|value| *value).await.unwrap();
+                    if body["stream"] == true {
+                        let created = json!({
+                            "type": "response.created",
+                            "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+                        });
+                        let completed = json!({
+                            "type": "response.completed",
+                            "response": {"id": "resp_upstream", "status": "completed", "output": []}
+                        });
+                        let chunks = vec![sse_event(&created), sse_event(&completed)];
+                        let body = Body::from_stream(stream::iter(chunks.into_iter().map(
+                            |chunk| Ok::<Bytes, std::io::Error>(Bytes::from(chunk)),
+                        )));
+                        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+                    } else {
+                        axum::Json(json!({
+                            "id": "resp_upstream",
+                            "status": "completed",
+                            "output": []
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(crate::server::without_delay(listener), app)
+                .await
+                .unwrap();
+        });
+        Self {
+            url,
+            requests,
+            release,
+            task,
+        }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn release(&self) {
+        self.release.send_replace(true);
+    }
+}
+
+impl Drop for GatedUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn with_gated_responses_backend(upstream: &GatedUpstream) -> TestServer {
+    let url = upstream.url.clone();
+    TestServer::start(move |config| {
+        for backend in &mut config.backends {
+            backend.base_url = url.clone();
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await
+}
+
+fn spawn_response_request(
+    server: &TestServer,
+    body: Value,
+) -> tokio::task::JoinHandle<reqwest::Response> {
+    let client = server.http.clone();
+    let url = server.url("/v1/responses");
+    tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(KEY)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    })
+}
+
 fn response_request(model: &str, stream: bool) -> Value {
-    json!({"model": model, "input": "hi", "stream": stream})
+    // Existing pass-through tests deliberately use the stateless mode. The
+    // Responses API default (`store: true`) is covered by the stateful tests.
+    json!({"model": model, "input": "hi", "stream": stream, "store": false})
+}
+
+/// Invokes an operation through the forwarding handler directly. The main route
+/// table is registered separately; keeping this helper here lets the forwarding
+/// tests run before that integration lands.
+async fn forward_operation(
+    server: &TestServer,
+    path: &'static str,
+    kind: EndpointKind,
+    takes_slot: bool,
+    body: &Value,
+) -> axum::response::Response {
+    let endpoint = super::forward::Endpoint {
+        path,
+        api: Api::Responses,
+        kind,
+        takes_slot,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {KEY}")).unwrap(),
+    );
+    super::forward::handle(
+        &server.app,
+        endpoint,
+        &headers,
+        Body::from(serde_json::to_vec(body).unwrap()),
+    )
+    .await
+}
+
+async fn operation_json(response: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn operation_text(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn user_message(text: &str) -> Value {
+    json!({"role": "user", "content": text})
+}
+
+fn sse_events(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str(data).ok())
+        .collect()
+}
+
+fn sse_event(event: &Value) -> Vec<u8> {
+    format!(
+        "event: {}\ndata: {}\n\n",
+        event["type"].as_str().unwrap(),
+        event
+    )
+    .into_bytes()
+}
+
+fn non_replayable_partial_item() -> Value {
+    json!({
+        "id": "msg_partial",
+        "type": "message",
+        "status": "in_progress",
+        "role": "assistant",
+        "content": [{
+            "type": "output_audio",
+            "data": "UklGRg==",
+            "format": {"type": "audio/wav"}
+        }]
+    })
+}
+
+async fn response_count(server: &TestServer) -> i64 {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    sqlx::query_scalar("SELECT COUNT(*) FROM response_state WHERE api_key_id = 'laptop'")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+async fn wait_for_failure_cleanup(server: &TestServer, id: &str) -> bool {
+    for _ in 0..500 {
+        match server.app.db.load_response("laptop", id).await.unwrap() {
+            None => return true,
+            Some(row) if matches!(row.status.as_str(), "failed" | "cancelled") => return true,
+            Some(_) => {}
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+async fn inject_terminal_update_failure(server: &TestServer) {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER inject_terminal_update_failure
+         BEFORE UPDATE ON response_state
+         WHEN NEW.status IN ('completed', 'failed', 'incomplete', 'cancelled')
+         BEGIN SELECT RAISE(ABORT, 'injected terminal update failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn remove_terminal_update_failure(server: &TestServer) {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    sqlx::query("DROP TRIGGER inject_terminal_update_failure")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Keeps terminal persistence and every failed-cleanup attempt failing, while
+/// counting the latter so a test can wait until retry work is actually running.
+async fn inject_retry_failures(server: &TestServer) {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    sqlx::query("CREATE TABLE retry_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER inject_terminal_save_failure
+         BEFORE UPDATE ON response_state
+         WHEN NEW.status = 'completed'
+         BEGIN SELECT RAISE(ABORT, 'injected terminal save failure'); END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER inject_retry_failure
+         BEFORE UPDATE ON response_state
+         WHEN NEW.status = 'failed'
+         BEGIN
+             INSERT INTO retry_attempts (id) VALUES (NULL);
+             SELECT RAISE(FAIL, 'injected retry failure');
+         END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn retry_attempt_count(server: &TestServer) -> i64 {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    sqlx::query_scalar("SELECT COUNT(*) FROM retry_attempts")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+async fn remove_retry_failures(server: &TestServer) {
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    for statement in [
+        "DROP TRIGGER IF EXISTS inject_retry_failure",
+        "DROP TRIGGER IF EXISTS inject_terminal_save_failure",
+        "DROP TABLE IF EXISTS retry_attempts",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn management_json(server: &TestServer, path: &str) -> Value {
+    let response = server.get(path).await;
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    response.json().await.unwrap()
+}
+
+async fn add_conversation_items<S: AsRef<str> + Sync>(
+    server: &TestServer,
+    conversation_id: &str,
+    items: &[(S, Value)],
+) {
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    for (item_id, item) in items {
+        server
+            .app
+            .db
+            .insert_conversation_item(&NewConversationItem::new_append(
+                "laptop",
+                conversation_id,
+                item_id.as_ref(),
+                item.clone(),
+            ))
+            .await
+            .unwrap();
+    }
+}
+
+async fn add_response_state(server: &TestServer, response_id: &str, input: Value, output: Value) {
+    let input_items = input.as_array().cloned().unwrap();
+    let output_items = output.as_array().cloned().unwrap();
+    let mut row = NewResponse::new(
+        "laptop",
+        response_id,
+        "model-a",
+        json!({"input": input.clone()}),
+        input,
+    );
+    row.status = "completed".into();
+    row.response = Some(json!({"id": response_id, "status": "completed", "output": output}));
+    server.app.db.insert_response(&row).await.unwrap();
+    for (position, item) in input_items.iter().chain(&output_items).enumerate() {
+        let position = i64::try_from(position).unwrap();
+        server
+            .app
+            .db
+            .insert_response_item(&NewResponseItem::new(
+                "laptop",
+                response_id,
+                position,
+                item.clone(),
+            ))
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -147,17 +581,326 @@ async fn passes_responses_requests_through() {
 }
 
 #[tokio::test]
-async fn rejects_stateful_responses_requests_before_forwarding() {
+async fn responses_operations_use_their_own_routes_without_persistence() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let request = json!({"model": "model-a", "input": "hi"});
+
+    let response = server.post("/v1/responses/input_tokens", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["object"], "response.input_tokens");
+    assert!(body["input_tokens"].as_u64().is_some());
+
+    let response = server.post("/v1/responses/compact", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["object"], "response.compaction");
+    assert!(body["output"].is_array());
+    for field in ["input_tokens", "output_tokens", "total_tokens"] {
+        assert!(body["usage"][field].as_u64().is_some(), "{field}");
+    }
+    let id = body["id"].as_str().unwrap();
+    assert!(
+        server
+            .app
+            .db
+            .load_response("laptop", id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/v1/responses/input_tokens");
+    assert_eq!(requests[1].path, "/v1/responses/compact");
+    for request in requests {
+        assert!(request.body.get("store").is_none());
+        assert!(request.body.get("background").is_none());
+        assert!(request.body.get("stream").is_none());
+    }
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn response_operations_reconstruct_history_and_keep_the_backend_pin() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let third = Mock::start().await;
+    let server = with_responses_backends([&first, &second, &third]).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    request["input"] = json!("first");
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first_body: Value = response.json().await.unwrap();
+    let first_id = first_body["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 0).await;
+
+    let continuation = json!({
+        "input": "next",
+        "previous_response_id": first_id,
+        "store": false
+    });
+    let response = forward_operation(
+        &server,
+        "/v1/responses/input_tokens",
+        EndpointKind::ResponsesInputTokens,
+        false,
+        &continuation,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    operation_json(response).await;
+
+    let response = forward_operation(
+        &server,
+        "/v1/responses/compact",
+        EndpointKind::ResponsesCompact,
+        true,
+        &continuation,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    operation_json(response).await;
+
+    let requests = first.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].path, "/v1/responses/input_tokens");
+    assert_eq!(requests[2].path, "/v1/responses/compact");
+    for seen in &requests[1..] {
+        assert_eq!(seen.body["model"], "model-a");
+        assert_eq!(seen.body["input"].as_array().unwrap().len(), 3);
+        assert!(seen.body.get("previous_response_id").is_none());
+        assert!(seen.body.get("store").is_none());
+    }
+    assert!(second.requests().is_empty());
+    assert!(third.requests().is_empty());
+
+    let mismatch = json!({
+        "model": "model-b",
+        "input": "no",
+        "previous_response_id": first_id,
+        "store": false
+    });
+    let response = forward_operation(
+        &server,
+        "/v1/responses/input_tokens",
+        EndpointKind::ResponsesInputTokens,
+        false,
+        &mismatch,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(first.requests().len(), 3);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn response_operations_normalize_successful_upstream_bodies() {
+    let input_upstream = RawUpstream::start_at(
+        "/v1/responses/input_tokens",
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "object": "response",
+                "input_tokens": 7
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let input_server = with_raw_responses_backend(&input_upstream).await;
+    let response = forward_operation(
+        &input_server,
+        "/v1/responses/input_tokens",
+        EndpointKind::ResponsesInputTokens,
+        false,
+        &json!({"model": "model-a", "input": "hi"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = operation_json(response).await;
+    assert_eq!(body["object"], "response.input_tokens");
+    assert_eq!(body["input_tokens"], 7);
+
+    let compact_upstream = RawUpstream::start_at(
+        "/v1/responses/compact",
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_raw",
+                "object": "response",
+                "created_at": 0,
+                "output": [{"id": "cmp_raw", "type": "compaction", "encrypted_content": "raw"}],
+                "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let compact_server = with_raw_responses_backend(&compact_upstream).await;
+    let response = forward_operation(
+        &compact_server,
+        "/v1/responses/compact",
+        EndpointKind::ResponsesCompact,
+        true,
+        &json!({"model": "model-a", "input": "hi"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = operation_json(response).await;
+    assert_eq!(body["object"], "response.compaction");
+    assert_eq!(body["output"][0]["id"], "cmp_raw");
+    assert_eq!(body["usage"]["total_tokens"], 7);
+    eventually(|| compact_server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn malformed_response_operation_bodies_are_rejected() {
+    let cases = vec![
+        (
+            "/v1/responses/input_tokens",
+            EndpointKind::ResponsesInputTokens,
+            false,
+            b"{not-json}".to_vec(),
+        ),
+        (
+            "/v1/responses/input_tokens",
+            EndpointKind::ResponsesInputTokens,
+            false,
+            serde_json::to_vec(&json!({"input_tokens": "11"})).unwrap(),
+        ),
+        (
+            "/v1/responses/compact",
+            EndpointKind::ResponsesCompact,
+            true,
+            serde_json::to_vec(&json!({
+                "output": {},
+                "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}
+            }))
+            .unwrap(),
+        ),
+        (
+            "/v1/responses/compact",
+            EndpointKind::ResponsesCompact,
+            true,
+            serde_json::to_vec(&json!({
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 2}
+            }))
+            .unwrap(),
+        ),
+        (
+            "/v1/responses/compact",
+            EndpointKind::ResponsesCompact,
+            true,
+            serde_json::to_vec(&json!({
+                "object": "response",
+                "output": [{
+                    "id": "msg_ordinary",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "not a compaction"}]
+                }],
+                "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}
+            }))
+            .unwrap(),
+        ),
+    ];
+    for (path, kind, takes_slot, raw) in cases {
+        let upstream = RawUpstream::start_at(path, "application/json", vec![raw]).await;
+        let server = with_raw_responses_backend(&upstream).await;
+        let response = forward_operation(
+            &server,
+            path,
+            kind,
+            takes_slot,
+            &json!({"model": "model-a", "input": "hi"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{path}");
+        let error = operation_json(response).await;
+        assert_eq!(error["error"]["type"], "server_error", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn unsupported_response_operations_pass_through_the_upstream_error() {
+    let upstream = RawUpstream::start(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_mock",
+                "object": "response",
+                "status": "completed",
+                "output": [],
+                "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    for (path, kind, takes_slot) in [
+        (
+            "/v1/responses/input_tokens",
+            EndpointKind::ResponsesInputTokens,
+            false,
+        ),
+        (
+            "/v1/responses/compact",
+            EndpointKind::ResponsesCompact,
+            true,
+        ),
+    ] {
+        let response = forward_operation(
+            &server,
+            path,
+            kind,
+            takes_slot,
+            &json!({"model": "model-a", "input": "hi"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        operation_text(response).await;
+    }
+}
+
+#[tokio::test]
+async fn oversized_response_operation_bodies_are_rejected() {
+    let chunk = vec![b'x'; 1 << 20];
+    let mut chunks = (0..32).map(|_| chunk.clone()).collect::<Vec<_>>();
+    chunks.push(vec![b'x']);
+    let upstream =
+        RawUpstream::start_at("/v1/responses/input_tokens", "application/json", chunks).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let response = forward_operation(
+        &server,
+        "/v1/responses/input_tokens",
+        EndpointKind::ResponsesInputTokens,
+        false,
+        &json!({"model": "model-a", "input": "hi"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn rejects_malformed_or_unsupported_responses_fields_before_forwarding() {
     let mock = Mock::start().await;
     let server = with_responses_backends([&mock; 3]).await;
     for (field, value) in [
-        ("previous_response_id", json!("resp_1")),
-        ("conversation", json!("conv_1")),
+        ("previous_response_id", json!(1)),
+        ("previous_response_id", json!("")),
+        ("conversation", json!(1)),
+        ("conversation", json!({})),
         ("prompt", json!({"id": "pmpt_1"})),
-        ("store", json!(true)),
         ("store", json!(1)),
         ("store", json!("true")),
-        ("background", json!(true)),
         ("background", json!(1)),
         ("background", json!("true")),
     ] {
@@ -167,14 +910,24 @@ async fn rejects_stateful_responses_requests_before_forwarding() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
         let error: Value = response.json().await.unwrap();
         assert_eq!(error["error"]["type"], "invalid_request_error");
+        if field == "prompt" {
+            assert_eq!(error["error"]["code"], "saved_prompts_deprecated");
+            assert_eq!(error["error"]["param"], "prompt");
+        }
     }
+    let mut conflicting = response_request("model-a", false);
+    conflicting["previous_response_id"] = json!("resp_1");
+    conflicting["conversation"] = json!("conv_1");
+    assert_eq!(
+        server.post("/v1/responses", &conflicting).await.status(),
+        StatusCode::BAD_REQUEST
+    );
     assert!(mock.requests().is_empty());
 
     let mut body = response_request("model-a", false);
     body["previous_response_id"] = Value::Null;
     body["conversation"] = Value::Null;
     body["prompt"] = Value::Null;
-    body["store"] = Value::Null;
     body["background"] = Value::Null;
     let response = server.post("/v1/responses", &body).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -182,6 +935,1940 @@ async fn rejects_stateful_responses_requests_before_forwarding() {
     let seen = mock.requests().pop().unwrap();
     assert_eq!(seen.body["store"], false);
     assert_eq!(seen.body["background"], false);
+    assert!(!seen.body.as_object().unwrap().contains_key("prompt"));
+}
+
+#[tokio::test]
+async fn rejects_background_combinations_that_need_no_generation() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    for body in [
+        json!({
+            "model": "model-a",
+            "input": "hi",
+            "store": false,
+            "background": true
+        }),
+        json!({
+            "model": "model-a",
+            "input": "hi",
+            "store": true,
+            "background": true,
+            "stream": true
+        }),
+    ] {
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(error["error"]["type"], "invalid_request_error");
+    }
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn background_responses_return_snapshots_and_complete() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "background": true
+    });
+    let response = tokio::time::timeout(
+        Duration::from_secs(1),
+        server.post("/v1/responses", &request),
+    )
+    .await
+    .expect("background creation waited for generation");
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("resp_"));
+    assert_eq!(initial["object"], "response");
+    assert!(matches!(
+        initial["status"].as_str(),
+        Some("queued" | "in_progress")
+    ));
+    assert_eq!(initial["output"], json!([]));
+    assert_eq!(initial["background"], true);
+
+    let fetched = server.get(&format!("/v1/responses/{id}")).await;
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let snapshot: Value = fetched.json().await.unwrap();
+    assert_eq!(snapshot["id"], id);
+    assert!(matches!(
+        snapshot["status"].as_str(),
+        Some("queued" | "in_progress")
+    ));
+    eventually(|| server.in_flight() == 1).await;
+
+    mock.hold(false);
+    let mut completed = None;
+    for _ in 0..500 {
+        if let Some(stored) = server.app.db.load_response("laptop", &id).await.unwrap()
+            && stored.status == "completed"
+        {
+            completed = Some(stored);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let completed = completed.expect("background response did not complete");
+    assert_eq!(completed.response.as_ref().unwrap()["id"], id);
+    assert_eq!(
+        completed.backend_base_url.as_deref(),
+        Some(mock.url().as_str())
+    );
+    let fetched = management_json(&server, &format!("/v1/responses/{id}")).await;
+    assert_eq!(fetched["status"], "completed");
+    assert_eq!(fetched["output"][0]["content"][0]["text"], "t0 t1 t2 ");
+    let cancel = server
+        .http
+        .post(server.url(&format!("/v1/responses/{id}/cancel")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel.status(), StatusCode::CONFLICT);
+    eventually(|| server.in_flight() == 0).await;
+    let target = completed
+        .backend_id
+        .as_deref()
+        .expect("completed background response has a backend")
+        .to_owned();
+    eventually(|| server.app.metrics.recent(&target).len() == 1).await;
+    let record = server.app.metrics.recent(&target).pop().unwrap();
+    assert_eq!(record.status, 200);
+    assert_eq!(
+        (record.sample.prompt_tokens, record.sample.completion_tokens),
+        (Some(10), Some(3))
+    );
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.body["stream"], false);
+    assert_eq!(seen.body["store"], false);
+    assert_eq!(seen.body["background"], false);
+}
+
+#[tokio::test]
+async fn background_upstream_errors_become_failed_snapshots() {
+    let mock = Mock::start().await;
+    mock.status(500);
+    let server = with_responses_backends([&mock; 3]).await;
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "background": true
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    let mut failed = None;
+    for _ in 0..500 {
+        if let Some(stored) = server.app.db.load_response("laptop", &id).await.unwrap()
+            && stored.status == "failed"
+        {
+            failed = Some(stored);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(failed.is_some(), "background response did not fail");
+    let fetched = management_json(&server, &format!("/v1/responses/{id}")).await;
+    assert_eq!(fetched["id"], id);
+    assert_eq!(fetched["status"], "failed");
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn background_cleanup_retries_after_transient_database_failure() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "input": "hello",
+                "store": true,
+                "background": true
+            }),
+        )
+        .await;
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 1).await;
+
+    inject_terminal_update_failure(&server).await;
+    mock.hold(false);
+    // Let the terminal save and the first cleanup attempt both hit the trigger.
+    eventually(|| server.in_flight() == 0).await;
+    remove_terminal_update_failure(&server).await;
+
+    assert!(wait_for_failure_cleanup(&server, &id).await);
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "failed");
+    assert_eq!(
+        stored.response.as_ref().unwrap()["error"]["code"],
+        "server_error"
+    );
+}
+
+#[tokio::test]
+async fn background_retry_remains_cancellable() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "input": "hello",
+                "store": true,
+                "background": true
+            }),
+        )
+        .await;
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 1).await;
+
+    inject_retry_failures(&server).await;
+    mock.hold(false);
+    for _ in 0..500 {
+        if retry_attempt_count(&server).await > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(retry_attempt_count(&server).await > 0);
+    eventually(|| server.in_flight() == 0).await;
+    let owned = server.app.background_active("laptop", &id);
+
+    let cancelled = server
+        .http
+        .post(server.url(&format!("/v1/responses/{id}/cancel")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    let status = cancelled.status();
+    // Let an unregistered retry finish on a failing implementation rather than
+    // leaking it into the rest of the test run.
+    remove_retry_failures(&server).await;
+    assert!(owned, "the registered task finished before its retry");
+    assert_eq!(status, StatusCode::OK);
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "cancelled");
+    assert!(!server.app.background_active("laptop", &id));
+}
+
+#[tokio::test]
+async fn background_admission_is_bounded_before_rows_are_inserted() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(move |c| {
+        c.routing.model_fallback = false;
+        c.backends[0].base_url = url;
+        c.backends[0].api.push(Api::Responses);
+        c.backends[0].slots = 1;
+        c.backends[1].enabled = false;
+        c.backends[2].enabled = false;
+    })
+    .await;
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "background": true
+    });
+    let first = server.post("/v1/responses", &request).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let initial: Value = first.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 1).await;
+    let before = response_count(&server).await;
+
+    let saturated = server.post("/v1/responses", &request).await;
+    assert_eq!(saturated.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(saturated.headers()["retry-after"], "1");
+    assert_eq!(response_count(&server).await, before);
+    assert_eq!(mock.requests().len(), 1);
+    assert_eq!(server.in_flight(), 1);
+
+    mock.hold(false);
+    eventually(|| server.in_flight() == 0).await;
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+}
+
+#[tokio::test]
+async fn background_cancellation_is_owner_scoped_and_releases_slots() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let urls = [&mock; 3].map(Mock::url);
+    let server = TestServer::start(|c| {
+        for (backend, url) in c.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+        let mut other = c.api_keys[0].clone();
+        other.id = "phone".into();
+        other.key_sha256 = crate::auth::api_key::hash("other");
+        c.api_keys.push(other);
+    })
+    .await;
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "background": true
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 1).await;
+
+    let foreign = server
+        .http
+        .post(server.url(&format!("/v1/responses/{id}/cancel")))
+        .bearer_auth("other")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    let missing = server
+        .http
+        .post(server.url("/v1/responses/resp_missing/cancel"))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let cancelled = server
+        .http
+        .post(server.url(&format!("/v1/responses/{id}/cancel")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), StatusCode::OK);
+    let cancelled: Value = cancelled.json().await.unwrap();
+    assert_eq!(cancelled["id"], id);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(server.in_flight(), 0);
+    let fetched = management_json(&server, &format!("/v1/responses/{id}")).await;
+    assert_eq!(fetched["status"], "cancelled");
+    let again = server
+        .http
+        .post(server.url(&format!("/v1/responses/{id}/cancel")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    mock.hold(false);
+}
+
+#[tokio::test]
+async fn deleting_an_active_background_response_stops_it() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "background": true
+    });
+    let response = server.post("/v1/responses", &request).await;
+    let initial: Value = response.json().await.unwrap();
+    let id = initial["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 1).await;
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/responses/{id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    assert_eq!(server.in_flight(), 0);
+    assert_eq!(
+        server.get(&format!("/v1/responses/{id}")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    mock.hold(false);
+}
+
+#[tokio::test]
+async fn stores_rewrites_and_retrieves_a_whole_response() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    request["input"] = json!("hello");
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("resp_"));
+    assert_ne!(id, "resp_mock");
+
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+    assert_eq!(
+        stored.response.as_ref().unwrap()["id"].as_str(),
+        Some(id.as_str())
+    );
+    assert_eq!(stored.upstream_input, json!([user_message("hello")]));
+    assert_eq!(stored.original_request["store"], true);
+    assert_eq!(stored.backend_id.as_deref(), Some("a1"));
+    assert_eq!(
+        stored.backend_base_url.as_deref(),
+        Some(mock.url().as_str())
+    );
+    assert_eq!(stored.upstream_model.as_deref(), Some("model-a"));
+    assert_eq!(
+        server
+            .app
+            .db
+            .list_response_items("laptop", &id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.body["input"], json!([user_message("hello")]));
+    assert_eq!(seen.body["store"], false);
+    let fetched = server.get(&format!("/v1/responses/{id}")).await;
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let fetched: Value = fetched.json().await.unwrap();
+    assert_eq!(fetched["id"].as_str(), Some(id.as_str()));
+    let input = server.get(&format!("/v1/responses/{id}/input_items")).await;
+    assert_eq!(input.status(), StatusCode::OK);
+    let input: Value = input.json().await.unwrap();
+    assert_eq!(input["object"], "list");
+    assert_eq!(input["data"], json!([user_message("hello")]));
+
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/responses/{id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let deleted_body: Value = deleted.json().await.unwrap();
+    assert_eq!(deleted_body["id"], id);
+    assert_eq!(deleted_body["object"], "response.deleted");
+    assert_eq!(deleted_body["deleted"], true);
+    assert_eq!(
+        server.get(&format!("/v1/responses/{id}")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn stateful_whole_response_drops_stale_representation_headers() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ETAG, HeaderValue::from_static("\"upstream-etag\""));
+    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    let upstream = RawUpstream::start_with_headers(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_upstream",
+                "status": "completed",
+                "output": []
+            }))
+            .unwrap(),
+        ],
+        headers,
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::ETAG).is_none());
+    assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+    let body: Value = response.json().await.unwrap();
+    assert!(body["id"].as_str().unwrap().starts_with("resp_"));
+    assert_ne!(body["id"], "resp_upstream");
+}
+
+#[tokio::test]
+async fn whole_unsuccessful_responses_default_missing_output() {
+    for status in ["failed", "cancelled", "incomplete"] {
+        let upstream = RawUpstream::start(
+            "application/json",
+            vec![
+                serde_json::to_vec(&json!({
+                    "id": "resp_upstream",
+                    "status": status
+                }))
+                .unwrap(),
+            ],
+        )
+        .await;
+        let server = with_raw_responses_backend(&upstream).await;
+        let mut request = response_request("model-a", false);
+        request["store"] = json!(true);
+        let response = server.post("/v1/responses", &request).await;
+        assert_eq!(response.status(), StatusCode::OK, "status: {status}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["status"], status);
+        assert_eq!(body["output"], json!([]));
+        let id = body["id"].as_str().unwrap();
+        let stored = server
+            .app
+            .db
+            .load_response("laptop", id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, status);
+        assert_eq!(stored.response.unwrap()["output"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn unsuccessful_whole_snapshots_keep_non_replayable_output() {
+    for status in ["failed", "cancelled", "incomplete"] {
+        let output = json!([non_replayable_partial_item()]);
+        let mut snapshot = json!({
+            "id": "resp_upstream",
+            "status": status,
+            "output": output.clone()
+        });
+        if status == "failed" {
+            snapshot["error"] = json!({"code": "backend_error", "message": "raw failure"});
+        }
+        let upstream = RawUpstream::start(
+            "application/json",
+            vec![serde_json::to_vec(&snapshot).unwrap()],
+        )
+        .await;
+        let server = with_raw_responses_backend(&upstream).await;
+        let conversation_id = format!("conv_unsuccessful_whole_{status}");
+        server
+            .app
+            .db
+            .insert_conversation(&NewConversation::new("laptop", &conversation_id))
+            .await
+            .unwrap();
+        let response = server
+            .post(
+                "/v1/responses",
+                &json!({
+                    "model": "model-a",
+                    "input": "hello",
+                    "store": true,
+                    "conversation": conversation_id
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "status: {status}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["status"], status);
+        assert_eq!(body["output"], output);
+        let id = body["id"].as_str().unwrap();
+        let stored = server
+            .app
+            .db
+            .load_response("laptop", id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, status);
+        assert_eq!(stored.response.as_ref().unwrap()["output"], output);
+        if status == "failed" {
+            assert_eq!(
+                stored.response.as_ref().unwrap()["error"]["code"],
+                "backend_error"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn completed_standalone_rejects_malformed_output() {
+    for output in [
+        json!([{"type": "message"}]),
+        json!([42]),
+        json!("not-an-array"),
+    ] {
+        let upstream = RawUpstream::start(
+            "application/json",
+            vec![
+                serde_json::to_vec(&json!({
+                    "id": "resp_upstream",
+                    "status": "completed",
+                    "output": output
+                }))
+                .unwrap(),
+            ],
+        )
+        .await;
+        let server = with_raw_responses_backend(&upstream).await;
+        let mut request = response_request("model-a", false);
+        request["store"] = json!(true);
+        let response = server.post("/v1/responses", &request).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{output}");
+    }
+}
+
+#[tokio::test]
+async fn compaction_trigger_cannot_be_followed_by_stored_output() {
+    let upstream = RawUpstream::start(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_upstream",
+                "status": "completed",
+                "output": [{
+                    "id": "msg_after_trigger",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "after trigger"}]
+                }]
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let conversation_id = "conv_compaction_trigger_output";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "input": [{"id": "trigger", "type": "compaction_trigger"}],
+                "store": true,
+                "conversation": conversation_id,
+                "stream": false
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let items = server
+        .app
+        .db
+        .list_conversation_items("laptop", conversation_id)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 0);
+}
+
+#[tokio::test]
+async fn persists_responses_only_output_items_in_a_conversation() {
+    let output = json!([
+        {
+            "id": "cfg_1",
+            "type": "configuration_update",
+            "reasoning": {"effort": "high"}
+        },
+        {"id": "clock_1", "type": "clock_call", "call_id": "call_clock"},
+        {
+            "id": "deadline_1",
+            "type": "reasoning_deadline",
+            "deadline": "2026-12-23T12:00:00Z",
+            "reason": "turn_start"
+        },
+        {
+            "id": "video_1",
+            "type": "video_metadata_call",
+            "call_id": "call_video",
+            "execution": "server",
+            "file_id": "file_video"
+        }
+    ]);
+    let upstream = RawUpstream::start(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_upstream",
+                "status": "completed",
+                "output": output.clone()
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let conversation_id = "conv_responses_only_output";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let request = json!({
+        "model": "model-a",
+        "input": "hello",
+        "store": true,
+        "conversation": conversation_id
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let response_id = body["id"].as_str().unwrap();
+    assert_eq!(body["output"], output);
+
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", response_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+    let items = server
+        .app
+        .db
+        .list_conversation_items("laptop", conversation_id)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 5);
+    assert_eq!(items[0].item, user_message("hello"));
+    let persisted_output = items
+        .iter()
+        .skip(1)
+        .map(|item| item.item.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(persisted_output, output.as_array().unwrap().clone());
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn continues_from_the_stored_response_and_inherits_its_model() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut first = response_request("model-a", false);
+    first["store"] = json!(true);
+    first["input"] = json!("first");
+    let response = server.post("/v1/responses", &first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: Value = response.json().await.unwrap();
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    // An unchanged reload must not invalidate an otherwise identical pin.
+    server.app.live.change(&[]).await.unwrap();
+
+    let mut second = response_request("model-a", false);
+    second["store"] = json!(true);
+    second["input"] = json!("second");
+    second["previous_response_id"] = json!(first_id);
+    let response = server.post("/v1/responses", &second).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: Value = response.json().await.unwrap();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let sent = &requests[1].body;
+    assert_eq!(sent["input"].as_array().unwrap().len(), 3);
+    assert_eq!(sent["input"][0], user_message("first"));
+    assert_eq!(sent["input"][1]["content"][0]["type"], "input_text");
+    assert_eq!(sent["input"][2], user_message("second"));
+
+    // The model is filled from the parent when the client omits it.
+    let third = json!({
+        "input": "third",
+        "previous_response_id": second_id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &third).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let requests = mock.requests();
+    assert_eq!(requests[2].body["model"], "model-a");
+    assert_eq!(requests[2].body["input"].as_array().unwrap().len(), 5);
+
+    let mismatch = json!({
+        "model": "model-b",
+        "input": "no",
+        "previous_response_id": first_id,
+        "store": true
+    });
+    assert_eq!(
+        server.post("/v1/responses", &mismatch).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(mock.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn initial_stateful_response_falls_back_and_keeps_its_actual_pin() {
+    let mock = Mock::start().await;
+    let url = mock.url();
+    let server = TestServer::start(move |c| {
+        c.routing.model_fallback = true;
+        c.backends[0].enabled = false;
+        c.backends[1].enabled = false;
+        for backend in &mut c.backends {
+            backend.base_url = url.clone();
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await;
+
+    // Omitted store means the Responses default, true. There is no stored pin
+    // yet, so the usual model fallback must remain available.
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({"model": "model-a", "input": "first"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "b1");
+    assert_eq!(response.headers()["x-llama-lb-route"], "model_fallback");
+    let first: Value = response.json().await.unwrap();
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &first_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.backend_id.as_deref(), Some("b1"));
+    assert_eq!(stored.requested_model, "model-a");
+    assert_eq!(stored.upstream_model.as_deref(), Some("model-b"));
+
+    // The continuation inherits the requested model but must route with the
+    // configured model of the pinned fallback backend.
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({"input": "next", "previous_response_id": first_id}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "b1");
+    response.json::<Value>().await.unwrap();
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body["model"], "model-b");
+    assert_eq!(requests[1].body["model"], "model-b");
+    assert_eq!(requests[1].body["input"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn stored_responses_and_continuations_are_isolated_by_api_key() {
+    let mock = Mock::start().await;
+    let urls = [&mock; 3].map(Mock::url);
+    let server = TestServer::start(|c| {
+        for (backend, url) in c.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+        let mut other = c.api_keys[0].clone();
+        other.id = "phone".into();
+        other.key_sha256 = crate::auth::api_key::hash("other");
+        c.api_keys.push(other);
+    })
+    .await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    let other = server
+        .http
+        .get(server.url(&format!("/v1/responses/{id}")))
+        .bearer_auth("other")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    let continuation = json!({
+        "model": "model-a",
+        "input": "other",
+        "previous_response_id": id,
+        "store": true
+    });
+    let other = server
+        .http
+        .post(server.url("/v1/responses"))
+        .bearer_auth("other")
+        .json(&continuation)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_continuation_stays_on_its_parent_backend() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let third = Mock::start().await;
+    let server = with_responses_backends([&first, &second, &third]).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    let mut continuation = response_request("model-a", false);
+    continuation["store"] = json!(true);
+    continuation["input"] = json!("next");
+    continuation["previous_response_id"] = json!(id);
+    let response = server.post("/v1/responses", &continuation).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    response.json::<Value>().await.unwrap();
+    assert_eq!(first.requests().len(), 2);
+    assert!(second.requests().is_empty());
+    assert!(third.requests().is_empty());
+}
+
+#[tokio::test]
+async fn continuation_rejects_a_reused_backend_id_with_a_new_url() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let server = with_responses_backends([&first, &second, &second]).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    let patch = serde_json::from_value(json!({"base_url": second.url()})).unwrap();
+    server
+        .app
+        .live
+        .change(&[Change::Put(Override {
+            patch,
+            ..Override::new(Kind::Backend, "a1", true)
+        })])
+        .await
+        .unwrap();
+    let continuation = json!({
+        "model": "model-a",
+        "input": "next",
+        "previous_response_id": id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &continuation).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(second.requests().is_empty());
+    assert_eq!(first.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn continuation_rejects_a_changed_actual_upstream_model() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let urls = [first.url(), second.url(), second.url()];
+    let server = TestServer::start(|config| {
+        for (backend, url) in config.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+        config.backends[0].upstream_model = Some("upstream-a".into());
+    })
+    .await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.upstream_model.as_deref(), Some("upstream-a"));
+
+    let patch = serde_json::from_value(json!({"upstream_model": "upstream-b"})).unwrap();
+    server
+        .app
+        .live
+        .change(&[Change::Put(Override {
+            patch,
+            ..Override::new(Kind::Backend, "a1", true)
+        })])
+        .await
+        .unwrap();
+    let continuation = json!({
+        "model": "model-a",
+        "input": "next",
+        "previous_response_id": id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &continuation).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(second.requests().is_empty());
+    assert_eq!(first.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn conversation_continuation_rejects_an_advanced_parent() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let created = server
+        .http
+        .post(server.url("/v1/conversations"))
+        .bearer_auth(KEY)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let created: Value = created.json().await.unwrap();
+    let conversation_id = created["id"].as_str().unwrap().to_owned();
+    let mut first = response_request("model-a", false);
+    first["store"] = json!(true);
+    first["conversation"] = json!(conversation_id);
+    let response = server.post("/v1/responses", &first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second = first.clone();
+    let first: Value = response.json().await.unwrap();
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let response = server.post("/v1/responses", &second).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+
+    let stale = json!({
+        "model": "model-a",
+        "input": "stale branch",
+        "previous_response_id": first_id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &stale).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(mock.requests().len(), 2);
+}
+
+async fn assert_conversation_continuation_single_flight(stream: bool) {
+    let upstream = GatedUpstream::start().await;
+    let server = with_gated_responses_backend(&upstream).await;
+    let conversation_id = "conv_single_flight";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let request = |input: &str| {
+        json!({
+            "model": "model-a",
+            "input": input,
+            "conversation": conversation_id,
+            "store": true,
+            "stream": stream
+        })
+    };
+    let mut first = spawn_response_request(&server, request("first"));
+    let mut second = spawn_response_request(&server, request("second"));
+    let (loser, response) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            result = &mut first => (0, result.unwrap()),
+            result = &mut second => (1, result.unwrap()),
+        }
+    })
+    .await
+    .expect("both continuations waited for upstream instead of single-flighting");
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(upstream.requests().len(), 1);
+
+    upstream.release();
+    let winner = if loser == 0 {
+        second.await.unwrap()
+    } else {
+        first.await.unwrap()
+    };
+    assert_eq!(winner.status(), StatusCode::OK);
+    let text = winner.text().await.unwrap();
+    if stream {
+        assert!(text.contains("response.completed"), "{text}");
+    } else {
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["status"], "completed");
+    }
+    assert_eq!(upstream.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_whole_conversation_continuations_run_one_upstream() {
+    assert_conversation_continuation_single_flight(false).await;
+}
+
+#[tokio::test]
+async fn concurrent_streaming_conversation_continuations_run_one_upstream() {
+    assert_conversation_continuation_single_flight(true).await;
+}
+
+#[tokio::test]
+async fn non_persisting_continuation_does_not_block_an_unrelated_conversation() {
+    let gated = GatedUpstream::start().await;
+    let mock = Mock::start().await;
+    let gated_url = gated.url.clone();
+    let mock_url = mock.url();
+    let server = TestServer::start(move |config| {
+        for (backend, url) in
+            config
+                .backends
+                .iter_mut()
+                .zip([gated_url, mock_url.clone(), mock_url])
+        {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await;
+    for conversation_id in ["conv_long_stream", "conv_unrelated"] {
+        server
+            .app
+            .db
+            .insert_conversation(&NewConversation::new("laptop", conversation_id))
+            .await
+            .unwrap();
+    }
+
+    let long = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-a",
+            "input": "wait",
+            "conversation": "conv_long_stream",
+            "store": false,
+            "stream": true
+        }),
+    );
+    eventually(|| gated.requests().len() == 1).await;
+
+    // This request must not wait for the first request's upstream headers or
+    // response body, even though both are continuations.
+    let unrelated = tokio::time::timeout(
+        Duration::from_secs(1),
+        server.post(
+            "/v1/responses",
+            &json!({
+                "model": "model-b",
+                "input": "other",
+                "conversation": "conv_unrelated",
+                "store": false,
+                "stream": false
+            }),
+        ),
+    )
+    .await;
+    gated.release();
+    let first = long.await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    first.text().await.unwrap();
+    let unrelated = unrelated.expect("unrelated continuation was blocked by the gated upstream");
+    assert_eq!(unrelated.status(), StatusCode::OK);
+    unrelated.json::<Value>().await.unwrap();
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn active_foreground_work_blocks_response_and_conversation_deletion() {
+    let upstream = GatedUpstream::start().await;
+    let server = with_gated_responses_backend(&upstream).await;
+    let conversation_id = "conv_active_delete";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let pending = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-a",
+            "input": "wait",
+            "conversation": conversation_id,
+            "store": true,
+            "stream": false
+        }),
+    );
+    eventually(|| upstream.requests().len() == 1).await;
+    let active = server
+        .app
+        .db
+        .load_latest_response("laptop", conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let response_id = active.id;
+
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/responses/{response_id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::CONFLICT);
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{conversation_id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::CONFLICT);
+
+    upstream.release();
+    let response = pending.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{conversation_id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn conversation_rejects_reused_item_ids_before_upstream() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let conversation_id = "conv_duplicate_item_id";
+    server
+        .app
+        .db
+        .insert_conversation_with_items(
+            &NewConversation::new("laptop", conversation_id),
+            &[NewConversationItem::new_append(
+                "laptop",
+                conversation_id,
+                "existing",
+                json!({"id": "existing", "type": "message", "role": "user", "content": "old"}),
+            )],
+        )
+        .await
+        .unwrap();
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "conversation": conversation_id,
+                "store": true,
+                "input": [{
+                    "id": "existing",
+                    "type": "message",
+                    "role": "user",
+                    "content": "new"
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(mock.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn non_stored_conversation_continuation_allows_reused_item_ids() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let conversation_id = "conv_duplicate_item_id_not_stored";
+    server
+        .app
+        .db
+        .insert_conversation_with_items(
+            &NewConversation::new("laptop", conversation_id),
+            &[NewConversationItem::new_append(
+                "laptop",
+                conversation_id,
+                "existing",
+                json!({"id": "existing", "type": "message", "role": "user", "content": "old"}),
+            )],
+        )
+        .await
+        .unwrap();
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "conversation": conversation_id,
+                "store": false,
+                "input": [{
+                    "id": "existing",
+                    "type": "message",
+                    "role": "user",
+                    "content": "new"
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body["input"].as_array().unwrap().len(), 2);
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn conversation_routes_store_replayable_items() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let created = server
+        .http
+        .post(server.url("/v1/conversations"))
+        .bearer_auth(KEY)
+        .json(&json!({"metadata": {"topic": "test"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let mut first = response_request("model-a", false);
+    first["store"] = json!(true);
+    first["input"] = json!("one");
+    first["conversation"] = json!(id);
+    let response = server.post("/v1/responses", &first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let items = server
+        .get(&format!("/v1/conversations/{id}/items?order=asc"))
+        .await;
+    let items: Value = items.json().await.unwrap();
+    assert_eq!(items["data"].as_array().unwrap().len(), 2);
+    assert_eq!(items["data"][1]["content"][0]["type"], "input_text");
+
+    let mut second = response_request("model-a", false);
+    second["store"] = json!(true);
+    second["input"] = json!("two");
+    second["conversation"] = json!(id);
+    let response = server.post("/v1/responses", &second).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let sent = mock.requests().pop().unwrap();
+    assert_eq!(sent.body["input"].as_array().unwrap().len(), 3);
+    assert_eq!(sent.body["input"][0], user_message("one"));
+    assert_eq!(sent.body["input"][1]["content"][0]["type"], "input_text");
+    assert_eq!(sent.body["input"][2], user_message("two"));
+
+    let updated = server
+        .http
+        .post(server.url(&format!("/v1/conversations/{id}")))
+        .bearer_auth(KEY)
+        .json(&json!({"metadata": {"topic": "updated"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated: Value = updated.json().await.unwrap();
+    assert_eq!(updated["metadata"]["topic"], "updated");
+
+    let added = server
+        .http
+        .post(server.url(&format!("/v1/conversations/{id}/items")))
+        .bearer_auth(KEY)
+        .json(&json!({"item": {"id": "manual", "type": "message", "role": "user", "content": "manual"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(added.status(), StatusCode::OK);
+    let duplicate = server
+        .post(
+            &format!("/v1/conversations/{id}/items"),
+            &json!({"item": {"id": "manual", "type": "message", "role": "user", "content": "manual"}}),
+        )
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    let empty = server
+        .post(
+            &format!("/v1/conversations/{id}/items"),
+            &json!({"item": {"id": "", "type": "message"}}),
+        )
+        .await;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{id}/items/manual")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let deleted_item: Value = deleted.json().await.unwrap();
+    assert_eq!(deleted_item["id"], id);
+    assert_eq!(deleted_item["object"], "conversation");
+    assert!(deleted_item.get("deleted").is_none());
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{id}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let deleted_conversation: Value = deleted.json().await.unwrap();
+    assert_eq!(deleted_conversation["id"], id);
+    assert_eq!(deleted_conversation["object"], "conversation.deleted");
+    assert_eq!(deleted_conversation["deleted"], true);
+    assert_eq!(
+        server
+            .get(&format!("/v1/conversations/{id}"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn conversation_official_payloads_validate_and_return_lists() {
+    let server = TestServer::start(|_| {}).await;
+    let created = server
+        .post(
+            "/v1/conversations",
+            &json!({
+                "metadata": null,
+                "safety_identifier": "safety-1",
+                "items": [
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "hello"}]
+                    },
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": "second"
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(created["object"], "conversation");
+    assert_eq!(created["metadata"], json!({}));
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let initial =
+        management_json(&server, &format!("/v1/conversations/{id}/items?order=asc")).await;
+    assert_eq!(initial["object"], "list");
+    assert_eq!(initial["data"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["first_id"], initial["data"][0]["id"]);
+    assert_eq!(initial["last_id"], initial["data"][1]["id"]);
+    assert_eq!(initial["has_more"], false);
+    assert!(initial["data"].as_array().unwrap().iter().all(|item| {
+        item["id"]
+            .as_str()
+            .is_some_and(|item_id| !item_id.is_empty())
+    }));
+
+    let appended = server
+        .post(
+            &format!("/v1/conversations/{id}/items"),
+            &json!({
+                "items": [
+                    {"id": "manual", "type": "message", "role": "user", "content": "third"},
+                    {"type": "message", "role": "user", "content": "fourth"}
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(appended.status(), StatusCode::OK);
+    let appended: Value = appended.json().await.unwrap();
+    assert_eq!(appended["object"], "list");
+    assert_eq!(appended["data"].as_array().unwrap().len(), 2);
+    assert_eq!(appended["data"][0]["id"], "manual");
+    assert!(
+        appended["data"][1]["id"]
+            .as_str()
+            .is_some_and(|item_id| !item_id.is_empty())
+    );
+    assert_eq!(appended["first_id"], "manual");
+    assert_eq!(appended["last_id"], appended["data"][1]["id"]);
+    assert_eq!(appended["has_more"], false);
+
+    let too_many: Vec<Value> = (0..21)
+        .map(|position| json!({"type": "message", "role": "user", "content": position.to_string()}))
+        .collect();
+    for body in [
+        json!({}),
+        json!({"items": null}),
+        json!({"items": {}}),
+        json!({"items": [1]}),
+        json!({"items": [{"id": "", "type": "message"}]}),
+        json!({"items": [{"id": "manual", "type": "message", "role": "user", "content": "manual"}]}),
+        json!({"items": [
+            {"id": "duplicate", "type": "message"},
+            {"id": "duplicate", "type": "message"}
+        ]}),
+        json!({"items": too_many}),
+    ] {
+        let response = server
+            .post(&format!("/v1/conversations/{id}/items"), &body)
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    let all = management_json(&server, &format!("/v1/conversations/{id}/items?order=asc")).await;
+    assert_eq!(all["data"].as_array().unwrap().len(), 4);
+    assert!(
+        all["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| { item.get("items").is_none() })
+    );
+
+    for body in [json!({}), json!({"metadata": null})] {
+        let response = server.post(&format!("/v1/conversations/{id}"), &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    let null_created = server
+        .post(
+            "/v1/conversations",
+            &json!({"metadata": null, "safety_identifier": null, "items": null}),
+        )
+        .await;
+    assert_eq!(null_created.status(), StatusCode::OK);
+    let bad_safety = server
+        .post("/v1/conversations", &json!({"safety_identifier": 7}))
+        .await;
+    assert_eq!(bad_safety.status(), StatusCode::BAD_REQUEST);
+    let long_safety = server
+        .post(
+            "/v1/conversations",
+            &json!({"safety_identifier": "x".repeat(129)}),
+        )
+        .await;
+    assert_eq!(long_safety.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn conversation_initial_items_are_replayed() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let created = server
+        .post(
+            "/v1/conversations",
+            &json!({
+                "items": [{
+                    "type": "message",
+                    "role": "user",
+                    "content": "initial"
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    request["conversation"] = json!(id);
+    request["input"] = json!("next");
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.body["input"].as_array().unwrap().len(), 2);
+    assert_eq!(seen.body["input"][0]["content"], "initial");
+    assert_eq!(seen.body["input"][1], user_message("next"));
+}
+
+#[tokio::test]
+async fn conversation_replays_stored_audio_and_hosted_items_directly() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let audio = json!({
+        "id": "audio-1",
+        "type": "message",
+        "role": "user",
+        "content": [{
+            "type": "input_audio",
+            "audio_url": "data:audio/wav;base64,UklGRg==",
+            "format": {"type": "audio/wav"}
+        }]
+    });
+    let hosted = json!({
+        "id": "search-1",
+        "type": "web_search_call",
+        "status": "completed",
+        "action": {"type": "search", "query": "rust"}
+    });
+    add_conversation_items(
+        &server,
+        "conv_replayable_items",
+        &[("audio-1", audio.clone()), ("search-1", hosted.clone())],
+    )
+    .await;
+    let request = json!({
+        "model": "model-a",
+        "input": "next",
+        "conversation": "conv_replayable_items",
+        "store": true
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    let seen = mock.requests().pop().unwrap();
+    let input = seen.body["input"].as_array().unwrap();
+    assert_eq!(input[0], audio);
+    assert_eq!(input[1], hosted);
+    assert_eq!(input[2], user_message("next"));
+}
+
+#[tokio::test]
+async fn conversation_item_pages_follow_cursors_in_both_orders() {
+    let server = TestServer::start(|_| {}).await;
+    add_conversation_items(
+        &server,
+        "conv_pages",
+        &[
+            ("item-0", json!({"value": 0})),
+            ("item-1", json!({"id": "json-one", "value": 1})),
+            ("item-2", json!({"value": 2})),
+            ("item-3", json!({"value": 3})),
+            ("item-4", json!({"value": 4})),
+        ],
+    )
+    .await;
+    let values = |page: &Value| {
+        page["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["value"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let page = management_json(&server, "/v1/conversations/conv_pages/items").await;
+    assert_eq!(values(&page), [4, 3, 2, 1, 0]);
+    assert_eq!(page["first_id"], "item-4");
+    assert_eq!(page["last_id"], "item-0");
+    assert_eq!(page["has_more"], false);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_pages/items?order=asc&limit=2",
+    )
+    .await;
+    assert_eq!(values(&page), [0, 1]);
+    assert_eq!(page["first_id"], "item-0");
+    assert_eq!(page["last_id"], "item-1");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_pages/items?order=asc&limit=2&after=item-1",
+    )
+    .await;
+    assert_eq!(values(&page), [2, 3]);
+    assert_eq!(page["first_id"], "item-2");
+    assert_eq!(page["last_id"], "item-3");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_pages/items?order=asc&limit=2&after=item-3",
+    )
+    .await;
+    assert_eq!(values(&page), [4]);
+    assert_eq!(page["has_more"], false);
+
+    let page = management_json(&server, "/v1/conversations/conv_pages/items?limit=2").await;
+    assert_eq!(values(&page), [4, 3]);
+    assert_eq!(page["first_id"], "item-4");
+    assert_eq!(page["last_id"], "item-3");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_pages/items?limit=2&after=item-3",
+    )
+    .await;
+    assert_eq!(values(&page), [2, 1]);
+    assert_eq!(page["first_id"], "item-2");
+    assert_eq!(page["last_id"], "item-1");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_pages/items?limit=2&after=item-1",
+    )
+    .await;
+    assert_eq!(values(&page), [0]);
+    assert_eq!(page["has_more"], false);
+}
+
+#[tokio::test]
+async fn response_input_pages_hide_output_and_keep_fallback_ids() {
+    let server = TestServer::start(|_| {}).await;
+    let input = json!([
+        {"type": "message", "value": "zero"},
+        {"id": "msg-one", "type": "message", "value": "one"},
+        "raw two",
+        {"id": "msg-three", "value": "three"},
+        {"value": "four"}
+    ]);
+    let output = json!([
+        {"id": "output-five", "value": "output five"},
+        {"id": "output-six", "value": "output six"}
+    ]);
+    add_response_state(&server, "resp_pages", input, output).await;
+
+    let page = management_json(&server, "/v1/responses/resp_pages/input_items?limit=2").await;
+    assert_eq!(
+        page["data"],
+        json!([{"value": "four"}, {"id": "msg-three", "value": "three"}])
+    );
+    assert_eq!(page["first_id"], "item_4");
+    assert_eq!(page["last_id"], "msg-three");
+    assert_eq!(page["has_more"], true);
+    assert!(page["data"].as_array().unwrap().iter().all(|item| {
+        !item["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("output"))
+    }));
+
+    let page = management_json(
+        &server,
+        "/v1/responses/resp_pages/input_items?order=asc&limit=2",
+    )
+    .await;
+    assert_eq!(
+        page["data"],
+        json!([
+            {"type": "message", "value": "zero"},
+            {"id": "msg-one", "type": "message", "value": "one"}
+        ])
+    );
+    assert_eq!(page["first_id"], "item_0");
+    assert_eq!(page["last_id"], "msg-one");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/responses/resp_pages/input_items?order=asc&limit=2&after=item_0",
+    )
+    .await;
+    assert_eq!(
+        page["data"],
+        json!([{"id": "msg-one", "type": "message", "value": "one"}, "raw two"])
+    );
+    assert_eq!(page["first_id"], "msg-one");
+    assert_eq!(page["last_id"], "item_2");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/responses/resp_pages/input_items?limit=2&after=msg-three",
+    )
+    .await;
+    assert_eq!(
+        page["data"],
+        json!(["raw two", {"id": "msg-one", "type": "message", "value": "one"}])
+    );
+    assert_eq!(page["first_id"], "item_2");
+    assert_eq!(page["last_id"], "msg-one");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/responses/resp_pages/input_items?order=asc&after=msg-three",
+    )
+    .await;
+    assert_eq!(page["data"], json!([{"value": "four"}]));
+    assert_eq!(page["first_id"], "item_4");
+    assert_eq!(page["last_id"], "item_4");
+    assert_eq!(page["has_more"], false);
+
+    let response = server
+        .get("/v1/responses/resp_pages/input_items?after=output-five")
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn management_pages_enforce_default_max_and_invalid_parameters() {
+    let server = TestServer::start(|_| {}).await;
+    let items: Vec<(String, Value)> = (0..25)
+        .map(|value| (format!("item-{value}"), json!({"value": value})))
+        .collect();
+    add_conversation_items(&server, "conv_limits", &items).await;
+
+    let page = management_json(&server, "/v1/conversations/conv_limits/items").await;
+    assert_eq!(page["data"].as_array().unwrap().len(), 20);
+    assert_eq!(page["first_id"], "item-24");
+    assert_eq!(page["last_id"], "item-5");
+    assert_eq!(page["has_more"], true);
+
+    let page = management_json(
+        &server,
+        "/v1/conversations/conv_limits/items?order=asc&limit=100",
+    )
+    .await;
+    assert_eq!(page["data"].as_array().unwrap().len(), 25);
+    assert_eq!(page["first_id"], "item-0");
+    assert_eq!(page["last_id"], "item-24");
+    assert_eq!(page["has_more"], false);
+
+    for query in [
+        "limit=0",
+        "limit=101",
+        "limit=nope",
+        "limit=-1",
+        "order=sideways",
+        "after=",
+        "after=missing",
+    ] {
+        let response = server
+            .get(&format!("/v1/conversations/conv_limits/items?{query}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{query}");
+    }
+}
+
+#[tokio::test]
+async fn conversation_item_retrieval_and_management_routes_are_owner_scoped() {
+    let server = TestServer::start(|config| {
+        let mut other = config.api_keys[0].clone();
+        other.id = "phone".into();
+        other.key_sha256 = crate::auth::api_key::hash("other");
+        config.api_keys.push(other);
+    })
+    .await;
+    add_conversation_items(
+        &server,
+        "conv_single",
+        &[
+            ("item-0", json!({"value": 0})),
+            ("item-1", json!({"id": "json-one", "value": 1})),
+        ],
+    )
+    .await;
+    add_response_state(&server, "resp_single", json!(["secret"]), json!([])).await;
+
+    let item = management_json(&server, "/v1/conversations/conv_single/items/item-1").await;
+    assert_eq!(item, json!({"id": "json-one", "value": 1}));
+    assert_eq!(
+        server
+            .get("/v1/conversations/conv_single/items/json-one")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        server
+            .get("/v1/conversations/conv_single/items/missing")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    for path in [
+        "/v1/conversations/conv_single/items",
+        "/v1/conversations/conv_single/items/item-1",
+        "/v1/responses/resp_single/input_items",
+    ] {
+        let response = server
+            .http
+            .get(server.url(path))
+            .bearer_auth("other")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+
+    let foreign_append = server
+        .http
+        .post(server.url("/v1/conversations/conv_single/items"))
+        .bearer_auth("other")
+        .json(&json!({"items": [{"type": "message"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_append.status(), StatusCode::NOT_FOUND);
+    let foreign_delete_item = server
+        .http
+        .delete(server.url("/v1/conversations/conv_single/items/item-1"))
+        .bearer_auth("other")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_delete_item.status(), StatusCode::NOT_FOUND);
+    let foreign_delete = server
+        .http
+        .delete(server.url("/v1/conversations/conv_single"))
+        .bearer_auth("other")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_delete.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        server.get("/v1/conversations/conv_single").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        management_json(&server, "/v1/conversations/conv_single/items").await["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -216,11 +2903,1057 @@ async fn streams_responses_without_chat_usage_injection() {
     assert!(text.contains("response.completed"), "{text}");
     assert!(text.contains("input_tokens"), "{text}");
     assert!(!text.contains("stream_options"), "{text}");
+    assert!(
+        sse_events(&text)
+            .iter()
+            .filter(|event| event.get("response").is_some())
+            .all(|event| event["response"]["id"] == "resp_mock")
+    );
     assert_eq!(server.in_flight(), 0);
+    assert!(
+        server
+            .app
+            .db
+            .load_response("laptop", "resp_mock")
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let seen = mock.requests().pop().unwrap();
     assert_eq!(seen.path, "/v1/responses");
+    assert_eq!(seen.body["stream"], true);
+    assert_eq!(seen.body["store"], false);
     assert!(seen.body.get("stream_options").is_none());
+}
+
+#[tokio::test]
+async fn an_expired_older_response_does_not_block_a_live_conversation() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let conversation_id = "conv_expiry_history";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    for (id, expires_at) in [
+        ("resp_expired", Some(crate::db::now_ms() - 1)),
+        ("resp_live", None),
+    ] {
+        let mut row = NewResponse::new("laptop", id, "model-a", json!({"input": []}), json!([]));
+        row.status = "completed".into();
+        row.response = Some(json!({"id": id, "status": "completed", "output": []}));
+        row.conversation_id = Some(conversation_id.into());
+        row.backend_id = Some("a1".into());
+        row.backend_base_url = Some(mock.url());
+        row.upstream_model = Some("model-a".into());
+        row.expires_at = expires_at;
+        server.app.db.insert_response(&row).await.unwrap();
+        let mut item = NewConversationItem::new_append(
+            "laptop",
+            conversation_id,
+            format!("item_{id}"),
+            user_message(id),
+        );
+        item.response_id = Some(id.into());
+        server.app.db.insert_conversation_item(&item).await.unwrap();
+    }
+
+    let request = json!({
+        "model": "model-a",
+        "input": "next",
+        "conversation": conversation_id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn conversation_generation_fences_reservation_and_terminal_save() {
+    let (db, _dir) = crate::db::testing::temp_db().await;
+    let conversation_id = "conv_generation_recreate";
+    db.insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let before = db
+        .load_conversation("laptop", conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        db.delete_conversation("laptop", conversation_id)
+            .await
+            .unwrap()
+    );
+    db.insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let after = db
+        .load_conversation("laptop", conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.version, after.version);
+    assert_ne!(before.generation, after.generation);
+
+    let mut reserved = NewResponse::new(
+        "laptop",
+        "resp_stale_reservation",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    reserved.conversation_id = Some(conversation_id.into());
+    reserved.status = "in_progress".into();
+    assert!(
+        !db.insert_response_reserved(
+            &reserved,
+            Some(before.version),
+            Some(before.generation.as_str()),
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        db.insert_response_reserved(
+            &reserved,
+            Some(after.version),
+            Some(after.generation.as_str()),
+        )
+        .await
+        .unwrap()
+    );
+
+    let mut terminal = NewResponse::new(
+        "laptop",
+        "resp_stale_terminal",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    terminal.conversation_id = Some(conversation_id.into());
+    db.insert_response(&terminal).await.unwrap();
+    terminal.status = "completed".into();
+    terminal.response = Some(json!({"id": "resp_stale_terminal", "output": []}));
+    assert!(
+        !db.save_response_batch(
+            &terminal,
+            &[],
+            &[],
+            Some(after.version),
+            Some(before.generation.as_str()),
+            false,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        db.load_response("laptop", "resp_stale_terminal")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "pending"
+    );
+}
+
+#[tokio::test]
+async fn expired_parent_cannot_be_reserved_after_preparation() {
+    let (db, _dir) = crate::db::testing::temp_db().await;
+    let conversation_id = "conv_parent_expiry";
+    db.insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let conversation = db
+        .load_conversation("laptop", conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut parent = NewResponse::new(
+        "laptop",
+        "resp_parent_expiry",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    parent.conversation_id = Some(conversation_id.into());
+    parent.status = "completed".into();
+    parent.response = Some(json!({"id": "resp_parent_expiry", "output": []}));
+    parent.expires_at = Some(crate::db::now_ms() + 50);
+    db.insert_response(&parent).await.unwrap();
+    assert!(
+        db.load_response("laptop", "resp_parent_expiry")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let mut child = NewResponse::new(
+        "laptop",
+        "resp_expired_parent_child",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    child.parent_response_id = Some("resp_parent_expiry".into());
+    child.conversation_id = Some(conversation_id.into());
+    child.status = "in_progress".into();
+    assert!(
+        !db.insert_response_reserved(
+            &child,
+            Some(conversation.version),
+            Some(conversation.generation.as_str()),
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        db.load_response("laptop", "resp_expired_parent_child")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn expired_active_rows_do_not_block_safe_deletes() {
+    let (db, _dir) = crate::db::testing::temp_db().await;
+    let mut parent = NewResponse::new(
+        "laptop",
+        "resp_expired_child_parent",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    parent.status = "completed".into();
+    parent.response = Some(json!({"id": "resp_expired_child_parent", "output": []}));
+    db.insert_response(&parent).await.unwrap();
+    let mut child = NewResponse::new(
+        "laptop",
+        "resp_expired_child",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    child.parent_response_id = Some(parent.id.clone());
+    child.status = "in_progress".into();
+    child.expires_at = Some(crate::db::now_ms() - 1);
+    db.insert_response(&child).await.unwrap();
+    assert!(
+        db.delete_response_if_safe("laptop", &parent.id)
+            .await
+            .unwrap()
+    );
+
+    let conversation_id = "conv_expired_active_delete";
+    db.insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let mut active = NewResponse::new(
+        "laptop",
+        "resp_expired_conversation_active",
+        "model-a",
+        json!({"input": []}),
+        json!([]),
+    );
+    active.conversation_id = Some(conversation_id.into());
+    active.status = "in_progress".into();
+    active.expires_at = Some(crate::db::now_ms() - 1);
+    db.insert_response(&active).await.unwrap();
+    assert_eq!(
+        db.delete_conversation_if_idle("laptop", conversation_id)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn non_stored_continuations_replay_without_persisting() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    for selector in [
+        json!({"previous_response_id": "resp_missing"}),
+        json!({"conversation": "conv_missing"}),
+    ] {
+        let mut request = response_request("model-a", false);
+        request["store"] = json!(false);
+        request["input"] = json!("next");
+        for (key, value) in selector.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let response = server.post("/v1/responses", &request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(mock.requests().is_empty());
+
+    let mut first = response_request("model-a", false);
+    first["store"] = json!(true);
+    first["input"] = json!("first");
+    let response = server.post("/v1/responses", &first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: Value = response.json().await.unwrap();
+    let first_id = first["id"].as_str().unwrap().to_owned();
+
+    let continuation = json!({
+        "model": "model-a",
+        "input": "next",
+        "previous_response_id": first_id,
+        "store": false
+    });
+    let response = server.post("/v1/responses", &continuation).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: Value = response.json().await.unwrap();
+    assert_eq!(second["id"], "resp_mock");
+    assert!(
+        server
+            .app
+            .db
+            .load_response("laptop", "resp_mock")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].body["input"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn stateful_streams_rewrite_ids_persist_and_continue() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut first = response_request("model-a", true);
+    first["store"] = json!(true);
+    first["input"] = json!("first");
+    let response = server.post("/v1/responses", &first).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let events = sse_events(&text);
+    let snapshots: Vec<_> = events
+        .iter()
+        .filter(|event| event.get("response").is_some())
+        .collect();
+    assert!(snapshots.len() >= 3, "{text}");
+    let first_id = snapshots[0]["response"]["id"].as_str().unwrap().to_owned();
+    assert!(first_id.starts_with("resp_"));
+    assert_ne!(first_id, "resp_mock");
+    assert!(
+        snapshots
+            .iter()
+            .all(|event| event["response"]["id"].as_str() == Some(first_id.as_str()))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "response.completed")
+    );
+
+    // Terminal persistence is acknowledged before the terminal chunk is relayed.
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &first_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+    assert_eq!(
+        stored.response.as_ref().unwrap()["id"].as_str(),
+        Some(first_id.as_str())
+    );
+    assert_eq!(stored.original_request["stream"], true);
+    assert_eq!(
+        server
+            .app
+            .db
+            .list_response_items("laptop", &first_id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.body["stream"], true);
+    assert_eq!(seen.body["store"], false);
+    assert_eq!(seen.body["background"], false);
+
+    let mut second = response_request("model-a", true);
+    second["store"] = json!(true);
+    second["input"] = json!("second");
+    second["previous_response_id"] = json!(first_id);
+    let response = server.post("/v1/responses", &second).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let events = sse_events(&text);
+    let second_id = events
+        .iter()
+        .find(|event| event["type"] == "response.completed")
+        .unwrap()["response"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(second_id, first_id);
+    assert_ne!(second_id, "resp_mock");
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let sent = &requests[1].body;
+    assert_eq!(sent["stream"], true);
+    assert_eq!(sent["input"].as_array().unwrap().len(), 3);
+    assert_eq!(sent["input"][0], user_message("first"));
+    assert_eq!(sent["input"][1]["content"][0]["type"], "input_text");
+    assert_eq!(sent["input"][2], user_message("second"));
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn a_failed_streamed_persistence_is_not_acknowledged_as_completed() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let conversation_id = "conv_stream_persistence_failure";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let request = json!({
+        "model": "model-a",
+        "input": "first",
+        "stream": true,
+        "store": true,
+        "conversation": conversation_id
+    });
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut chunks = response.bytes_stream();
+    let first = chunks.next().await.unwrap().unwrap();
+    let mut text = String::from_utf8_lossy(&first).into_owned();
+
+    // Removing the conversation makes the terminal batch fail after the
+    // upstream has produced its terminal event.
+    assert!(
+        server
+            .app
+            .db
+            .delete_conversation("laptop", conversation_id)
+            .await
+            .unwrap()
+    );
+    mock.hold(false);
+    while let Some(chunk) = chunks.next().await {
+        text.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+    }
+
+    let events = sse_events(&text);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.completed"),
+        "{text}"
+    );
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap_or_else(|| panic!("missing failed terminal event: {text}"));
+    let id = failed["response"]["id"].as_str().unwrap();
+    assert_eq!(failed["response"]["status"], "failed");
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "failed");
+}
+
+#[tokio::test]
+async fn streamed_cleanup_retries_after_transient_database_failure() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut chunks = response.bytes_stream();
+    let first = chunks.next().await.unwrap().unwrap();
+    let id = sse_events(&String::from_utf8_lossy(&first))
+        .iter()
+        .find_map(|event| event["response"]["id"].as_str())
+        .unwrap()
+        .to_owned();
+
+    inject_terminal_update_failure(&server).await;
+    mock.hold(false);
+    while let Some(chunk) = chunks.next().await {
+        chunk.unwrap();
+    }
+    // The trigger blocked both the completed save and the first failed update.
+    // Removing it lets the armed retry guard finish the cleanup.
+    remove_terminal_update_failure(&server).await;
+    assert!(wait_for_failure_cleanup(&server, &id).await);
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "failed");
+}
+
+#[tokio::test]
+async fn malformed_stateful_stream_fails_closed() {
+    let created = json!({
+        "type": "response.created",
+        "response_id": "resp_upstream",
+        "previous_response_id": "resp_upstream_parent",
+        "conversation_id": "conv_upstream",
+        "store": false,
+        "background": true,
+        "response": {
+            "id": "resp_upstream",
+            "status": "in_progress",
+            "output": [],
+            "store": false,
+            "background": true,
+            "previous_response_id": "resp_upstream_parent",
+            "conversation": {"id": "conv_upstream"}
+        }
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    let upstream = RawUpstream::start(
+        "text/event-stream",
+        vec![
+            sse_event(&created),
+            b"data: {not-json}\n\n".to_vec(),
+            sse_event(&completed),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let events = sse_events(&text);
+    let created = events
+        .iter()
+        .find(|event| event["type"] == "response.created")
+        .unwrap();
+    assert_ne!(created["response_id"], "resp_upstream");
+    assert!(created.get("previous_response_id").is_none());
+    assert!(created.get("conversation_id").is_none());
+    assert_eq!(created["store"], true);
+    assert_eq!(created["background"], false);
+    assert!(!text.contains("not-json"), "{text}");
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.completed"),
+        "{text}"
+    );
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap_or_else(|| panic!("missing failed event: {text}"));
+    let id = failed["response"]["id"].as_str().unwrap();
+    assert_eq!(failed["response"]["status"], "failed");
+    assert_eq!(failed["response"]["error"]["code"], "server_error");
+    assert!(failed["response"].get("last_error").is_none());
+    assert_eq!(failed["response"]["store"], true);
+    assert_eq!(failed["response"]["background"], false);
+    assert!(failed["response"].get("previous_response_id").is_none());
+    assert!(failed["response"].get("conversation").is_none());
+    assert!(wait_for_failure_cleanup(&server, id).await);
+    if let Some(stored) = server.app.db.load_response("laptop", id).await.unwrap() {
+        assert_eq!(stored.status, "failed");
+        assert_eq!(
+            stored.response.as_ref().unwrap()["error"]["code"],
+            "server_error"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stateful_stream_canonicalizes_a_mismatched_nonterminal_event_name() {
+    let created = json!({
+        "type": "response.created",
+        "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    let mut raw = b"event: response.completed\nid: keep\n".to_vec();
+    raw.extend_from_slice(format!("data: {created}\n\n").as_bytes());
+    raw.extend_from_slice(&sse_event(&completed));
+    let upstream = RawUpstream::start("text/event-stream", vec![raw]).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(text.contains("id: keep"), "{text}");
+    assert_eq!(
+        text.matches("event: response.completed").count(),
+        1,
+        "{text}"
+    );
+    let created = text.find("event: response.created").unwrap();
+    let completed = text.find("event: response.completed").unwrap();
+    assert!(created < completed, "{text}");
+    let events = sse_events(&text);
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "response.created")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "response.completed")
+    );
+}
+
+#[tokio::test]
+async fn stateful_stream_preserves_metadata_empty_data_and_mixed_boundaries() {
+    let created = json!({
+        "type": "response.created",
+        "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    let mut raw = sse_event(&created);
+    // Each frame ends with a different valid LF/CRLF mixture. The metadata
+    // frame has no data field and the second frame has an empty data field.
+    raw.extend_from_slice(b"id: keep\r\nretry: 100\n\r\n");
+    raw.extend_from_slice(b"data:\n\r\n");
+    raw.extend_from_slice(
+        format!("event: response.completed\r\ndata: {completed}\r\n\n").as_bytes(),
+    );
+    let upstream = RawUpstream::start(
+        "text/event-stream",
+        raw.chunks(1).map(<[u8]>::to_vec).collect(),
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(text.contains("id: keep\r\nretry: 100\n\r\n"), "{text:?}");
+    assert!(text.contains("data:\n\r\n"), "{text:?}");
+    let events = sse_events(&text);
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "response.completed"),
+        "{text:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.failed"),
+        "{text:?}"
+    );
+    let completed = events
+        .iter()
+        .find(|event| event["type"] == "response.completed")
+        .unwrap();
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", completed["response"]["id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+}
+
+#[tokio::test]
+async fn stateful_stream_rejects_bare_cr_field_injection() {
+    let delta = json!({"type": "response.output_text.delta", "delta": "x"});
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    let mut raw = b"event: response.created\revent: response.completed\n".to_vec();
+    raw.extend_from_slice(format!("data: {delta}\n\n").as_bytes());
+    let upstream = RawUpstream::start("text/event-stream", vec![raw, sse_event(&completed)]).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(!text.contains("event: response.completed"), "{text}");
+    assert!(!text.contains("response.output_text.delta"), "{text}");
+    let events = sse_events(&text);
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap_or_else(|| panic!("missing failed event: {text}"));
+    assert!(wait_for_failure_cleanup(&server, failed["response"]["id"].as_str().unwrap()).await);
+}
+
+#[tokio::test]
+async fn terminal_encoding_failure_cannot_commit_a_completed_response() {
+    let terminal = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    // The JSON and event boundary are valid, but the event field contains a
+    // bare carriage return. Re-encoding must reject it before terminal save.
+    let mut raw = b"event: bad\revent: response.completed\n".to_vec();
+    raw.extend_from_slice(format!("data: {terminal}\n\n").as_bytes());
+    let upstream = RawUpstream::start("text/event-stream", vec![raw]).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let events = sse_events(&text);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.completed"),
+        "{text}"
+    );
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap_or_else(|| panic!("missing failed event: {text}"));
+    let id = failed["response"]["id"].as_str().unwrap();
+    assert_eq!(failed["response"]["status"], "failed");
+    assert!(wait_for_failure_cleanup(&server, id).await);
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "failed");
+}
+
+#[tokio::test]
+async fn unsuccessful_streams_keep_non_replayable_terminal_output() {
+    for status in ["failed", "cancelled", "incomplete"] {
+        let output = json!([non_replayable_partial_item()]);
+        let created = json!({
+            "type": "response.created",
+            "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+        });
+        let partial = json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": non_replayable_partial_item()
+        });
+        let mut terminal_response = json!({
+            "id": "resp_upstream",
+            "status": status,
+            "output": output.clone()
+        });
+        if status == "failed" {
+            terminal_response["error"] = json!({"code": "backend_error", "message": "raw failure"});
+        }
+        let terminal = json!({
+            "type": format!("response.{status}"),
+            "response": terminal_response
+        });
+        let upstream = RawUpstream::start(
+            "text/event-stream",
+            vec![
+                sse_event(&created),
+                sse_event(&partial),
+                sse_event(&terminal),
+            ],
+        )
+        .await;
+        let server = with_raw_responses_backend(&upstream).await;
+        let conversation_id = format!("conv_unsuccessful_stream_{status}");
+        server
+            .app
+            .db
+            .insert_conversation(&NewConversation::new("laptop", &conversation_id))
+            .await
+            .unwrap();
+        let mut request = response_request("model-a", true);
+        request["store"] = json!(true);
+        request["conversation"] = json!(conversation_id);
+        let text = server
+            .post("/v1/responses", &request)
+            .await
+            .text()
+            .await
+            .unwrap();
+        let events = sse_events(&text);
+        let terminal = events
+            .iter()
+            .find(|event| event["type"] == format!("response.{status}"))
+            .unwrap_or_else(|| panic!("missing {status} terminal: {text}"));
+        assert_eq!(terminal["response"]["status"], status);
+        assert_eq!(terminal["response"]["output"], output);
+        if status != "failed" {
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| event["type"] == "response.failed"),
+                "{text}"
+            );
+        }
+        let stored = server
+            .app
+            .db
+            .load_response("laptop", terminal["response"]["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, status);
+        assert_eq!(stored.response.as_ref().unwrap()["output"], output);
+    }
+}
+
+#[tokio::test]
+async fn response_error_is_a_terminal_failure() {
+    let upstream = RawUpstream::start(
+        "text/event-stream",
+        vec![
+            sse_event(&json!({
+                "type": "response.error",
+                "response": {
+                    "id": "resp_upstream",
+                    "status": "failed",
+                    "error": {"code": "backend_error", "message": "failed"}
+                }
+            })),
+            sse_event(&json!({
+                "type": "response.completed",
+                "response": {"id": "resp_upstream", "status": "completed", "output": []}
+            })),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let events = sse_events(&text);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.completed")
+    );
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap();
+    assert_eq!(failed["response"]["error"]["code"], "backend_error");
+    assert!(wait_for_failure_cleanup(&server, failed["response"]["id"].as_str().unwrap()).await);
+}
+
+#[tokio::test]
+async fn terminal_eof_remainder_is_parsed_and_persisted() {
+    let terminal = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": "completed", "output": []}
+    });
+    // Deliberately omit the final blank line.
+    let raw = format!("event: response.completed\ndata: {terminal}").into_bytes();
+    let upstream = RawUpstream::start("text/event-stream", vec![raw]).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+    // A real event-framing pass must see one complete event and no remainder.
+    let mut splitter = crate::metrics::Splitter::default();
+    let framed = splitter.push(text.as_bytes());
+    assert_eq!(framed, vec![text.as_bytes().to_vec()], "{text:?}");
+    assert_eq!(splitter.finish(), Vec::<u8>::new());
+    let events = sse_events(&text);
+    let completed = events
+        .iter()
+        .find(|event| event["type"] == "response.completed")
+        .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.failed")
+    );
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", completed["response"]["id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+}
+
+#[tokio::test]
+async fn eof_without_a_terminal_event_fails_and_cleans_up() {
+    let upstream = RawUpstream::start(
+        "text/event-stream",
+        vec![
+            sse_event(&json!({
+                "type": "response.created",
+                "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+            })),
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}".to_vec(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let text = server
+        .post("/v1/responses", &request)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let events = sse_events(&text);
+    let failed = events
+        .iter()
+        .find(|event| event["type"] == "response.failed")
+        .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "response.completed")
+    );
+    assert!(wait_for_failure_cleanup(&server, failed["response"]["id"].as_str().unwrap()).await);
+}
+
+#[tokio::test]
+async fn oversized_chunked_stateful_whole_response_is_rejected() {
+    let chunk = vec![b'x'; 1 << 20];
+    let mut chunks = (0..32).map(|_| chunk.clone()).collect::<Vec<_>>();
+    chunks.push(vec![b'x']);
+    let upstream = RawUpstream::start("application/json", chunks).await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn foreground_active_whole_response_is_rejected() {
+    let upstream = RawUpstream::start(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_upstream",
+                "status": "in_progress",
+                "output": []
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn an_interrupted_stateful_stream_is_finalized() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut chunks = response.bytes_stream();
+    let first = chunks.next().await.unwrap().unwrap();
+    let events = sse_events(&String::from_utf8_lossy(&first));
+    let id = events
+        .iter()
+        .find_map(|event| event["response"]["id"].as_str())
+        .unwrap()
+        .to_owned();
+    drop(chunks);
+
+    assert!(wait_for_failure_cleanup(&server, &id).await);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn upstream_error_finalizes_stateful_stream() {
+    let mock = Mock::start().await;
+    mock.break_off(true);
+    let server = with_responses_backends([&mock; 3]).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut chunks = response.bytes_stream();
+    let mut text = String::new();
+    let mut saw_error = false;
+    while let Some(chunk) = chunks.next().await {
+        if let Ok(chunk) = chunk {
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        } else {
+            saw_error = true;
+            break;
+        }
+    }
+    assert!(saw_error);
+    let id = sse_events(&text)
+        .iter()
+        .find_map(|event| event["response"]["id"].as_str())
+        .unwrap()
+        .to_owned();
+    assert!(wait_for_failure_cleanup(&server, &id).await);
+    eventually(|| server.in_flight() == 0).await;
 }
 
 #[tokio::test]
@@ -702,26 +4435,18 @@ async fn responses_do_not_use_openrouter_fallback() {
 
 #[tokio::test]
 async fn an_api_key_can_have_its_own_account_and_model() {
-    type Edit = fn(&mut Config);
     let mock = Mock::start().await;
-    let edits: [(Edit, &str, &str); 3] = [
-        (
-            |c| c.api_keys[0].openrouter_account = Some("work".into()),
-            "Bearer sk-work",
-            "work/model",
-        ),
-        (
-            |c| c.api_keys[0].openrouter_model = Some("own/model".into()),
-            "Bearer sk-or-v1-0123456789abcdef",
-            "own/model",
-        ),
-        (
-            |c| c.openrouter.default_account = Some("work".into()),
-            "Bearer sk-work",
-            "work/model",
-        ),
+    let edits: [fn(&mut Config); 3] = [
+        |c| c.api_keys[0].openrouter_account = Some("work".into()),
+        |c| c.api_keys[0].openrouter_model = Some("own/model".into()),
+        |c| c.openrouter.default_account = Some("work".into()),
     ];
-    for (edit, key, model) in edits {
+    let expected = [
+        ("Bearer sk-work", "work/model"),
+        ("Bearer sk-or-v1-0123456789abcdef", "own/model"),
+        ("Bearer sk-work", "work/model"),
+    ];
+    for (edit, (key, model)) in edits.into_iter().zip(expected) {
         let server = only_openrouter(&mock, edit).await;
         let response = server
             .post("/v1/chat/completions", &chat("model-a", false))

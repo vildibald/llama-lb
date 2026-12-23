@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, header};
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     auth::{api_key, limit::Limiter, session::Sessions},
@@ -27,12 +27,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 const LAST_USED_INTERVAL: Duration = Duration::from_secs(60);
 
+#[derive(Default)]
+struct Backgrounds {
+    tasks: Mutex<HashMap<(String, String), JoinHandle<()>>>,
+}
+
 pub struct App {
     pub live: Arc<Live>,
     pub db: Db,
     pub http: reqwest::Client,
     pub metrics: Arc<Metrics>,
     pub sessions: Sessions,
+    backgrounds: Backgrounds,
     /// Failed logins to the admin UI.
     pub logins: Limiter,
     /// Wrong API keys on the usage page.
@@ -46,6 +52,7 @@ pub struct App {
 }
 
 /// An authenticated client, with the config that applies to its request from start to end.
+#[derive(Clone)]
 pub struct Caller {
     pub snapshot: Arc<Snapshot>,
     pub key: ApiKey,
@@ -71,8 +78,53 @@ impl App {
             http,
             metrics,
             shutdown: watch::Sender::new(false),
+            backgrounds: Backgrounds::default(),
             last_used: Mutex::default(),
         })
+    }
+
+    /// Registers a detached Responses task under its owner and response ID.
+    pub fn register_background(&self, api_key_id: &str, id: &str, task: JoinHandle<()>) {
+        self.backgrounds
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((api_key_id.to_owned(), id.to_owned()), task);
+    }
+
+    /// Whether an owner has a live background task for this response.
+    pub fn background_active(&self, api_key_id: &str, id: &str) -> bool {
+        self.backgrounds
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&(api_key_id.to_owned(), id.to_owned()))
+    }
+
+    /// Aborts and awaits an owner's background task, if it is still registered.
+    /// Awaiting the join handle drops upstream futures and slot guards before return.
+    pub async fn cancel_background(&self, api_key_id: &str, id: &str) -> bool {
+        let task = self
+            .backgrounds
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(api_key_id.to_owned(), id.to_owned()));
+        let Some(task) = task else {
+            return false;
+        };
+        task.abort();
+        let _ = task.await;
+        true
+    }
+
+    /// Forgets a background task when its future finishes or is dropped.
+    pub fn finish_background(&self, api_key_id: &str, id: &str) {
+        self.backgrounds
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(api_key_id.to_owned(), id.to_owned()));
     }
 
     /// Identifies the client by `Authorization: Bearer` or `x-api-key`.

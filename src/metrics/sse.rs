@@ -36,17 +36,30 @@ impl Splitter {
     }
 
     fn boundary(&mut self) -> Option<usize> {
-        // A boundary may have started in the previous chunk.
+        // A boundary may have started in the previous chunk. Accept either
+        // LF or CRLF for each of the two line endings, including mixed forms
+        // such as LF/CRLF and CRLF/LF. Bare CR is not a boundary here; the
+        // Responses relay rejects it separately as a possible injection.
         let from = self.scanned.saturating_sub(3);
         for i in from..self.buffer.len() {
-            for end in [&b"\n\n"[..], b"\r\n\r\n"] {
-                if self.buffer[i..].starts_with(end) {
-                    return Some(i + end.len());
-                }
+            let Some(first) = line_ending_len(&self.buffer, i) else {
+                continue;
+            };
+            let second = i + first;
+            if let Some(second_len) = line_ending_len(&self.buffer, second) {
+                return Some(second + second_len);
             }
         }
         self.scanned = self.buffer.len();
         None
+    }
+}
+
+fn line_ending_len(buffer: &[u8], index: usize) -> Option<usize> {
+    match buffer.get(index) {
+        Some(b'\n') => Some(1),
+        Some(b'\r') if buffer.get(index + 1) == Some(&b'\n') => Some(2),
+        _ => None,
     }
 }
 
@@ -55,8 +68,14 @@ pub fn data(event: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(event).ok()?;
     let lines: Vec<_> = text
         .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(|data| data.strip_prefix(' ').unwrap_or(data))
+        .filter_map(|line| {
+            // An SSE field without a colon has an empty value, so `data` is
+            // an empty-data frame just like `data:` and `data: `.
+            let (field, value) = line
+                .split_once(':')
+                .map_or((line, ""), |(field, value)| (field, value));
+            (field == "data").then(|| value.strip_prefix(' ').unwrap_or(value))
+        })
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -86,7 +105,35 @@ mod tests {
     #[test]
     fn joins_several_data_lines() {
         assert_eq!(data(b"data:a\ndata: b\n\n").unwrap(), "a\nb");
+        assert_eq!(data(b"data\n\n").unwrap(), "");
+        assert_eq!(data(b"data: \n\n").unwrap(), "");
+        assert_eq!(data(b"id: keep\n\n"), None);
         assert_eq!(data(&[0xff]), None);
+    }
+
+    #[test]
+    fn splits_mixed_line_endings_without_coalescing_frames() {
+        const STREAM: &[u8] = b"id: one\r\nretry: 100\n\r\ndata:\n\r\ndata: x\r\n\n";
+        let expected = vec![
+            b"id: one\r\nretry: 100\n\r\n".to_vec(),
+            b"data:\n\r\n".to_vec(),
+            b"data: x\r\n\n".to_vec(),
+        ];
+        for size in 1..=STREAM.len() {
+            let mut splitter = Splitter::default();
+            let events: Vec<_> = STREAM
+                .chunks(size)
+                .flat_map(|chunk| splitter.push(chunk))
+                .collect();
+            assert_eq!(events, expected, "chunks of {size}");
+            assert_eq!(splitter.finish(), Vec::<u8>::new());
+            let data: Vec<_> = events.iter().map(|event| data(event)).collect();
+            assert_eq!(
+                data,
+                [None, Some(String::new()), Some("x".to_owned())],
+                "chunks of {size}"
+            );
+        }
     }
 
     #[test]

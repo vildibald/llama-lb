@@ -71,6 +71,8 @@ impl Mock {
             .route("/v1/chat/completions", post(generate))
             .route("/v1/completions", post(generate))
             .route("/v1/responses", post(generate))
+            .route("/v1/responses/input_tokens", post(generate))
+            .route("/v1/responses/compact", post(generate))
             .route("/v1/messages", post(generate))
             .route(
                 "/v1/messages/count_tokens",
@@ -168,6 +170,18 @@ async fn generate(
     }
     if let Some(error) = rejection {
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    }
+    let input_tokens = path == "/v1/responses/input_tokens";
+    let compact = path == "/v1/responses/compact";
+    if input_tokens || compact {
+        released(&shared).await;
+        tokio::time::sleep(behaviour.delays.0).await;
+        return Json(if input_tokens {
+            json!({"object": "response.input_tokens", "input_tokens": 10})
+        } else {
+            whole_compaction()
+        })
+        .into_response();
     }
     let anthropic = path == "/v1/messages";
     let responses = path == "/v1/responses";
@@ -292,6 +306,17 @@ fn whole_response() -> Value {
             "input_tokens_details": {"cached_tokens": 0}
         }
     })
+}
+
+fn whole_compaction() -> Value {
+    let mut response = whole_response();
+    response["object"] = "response.compaction".into();
+    response["output"] = json!([{
+        "id": "cmp_mock",
+        "type": "compaction",
+        "encrypted_content": "mock-compaction"
+    }]);
+    response
 }
 
 fn response_events() -> Vec<String> {
