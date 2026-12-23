@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use crate::{
     config::{Api, Config, OpenRouterAccount, Secret},
     db::{
-        Change, Kind, NewConversation, NewConversationItem, NewResponse, NewResponseItem, Override,
+        ApiKeyRow, Change, Kind, NewConversation, NewConversationItem, NewResponse,
+        NewResponseItem, Override,
     },
     router::EndpointKind,
     testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
@@ -581,6 +582,31 @@ async fn passes_responses_requests_through() {
 }
 
 #[tokio::test]
+async fn omitted_store_preserves_legacy_stateless_input() {
+    let mock = Mock::start().await;
+    let server = with_responses_backends([&mock; 3]).await;
+    let input = json!([
+        {
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "legacy"}]
+        },
+        {"type": "local_shell_call", "call_id": "shell", "action": {}},
+        {"type": "future_item", "value": 1}
+    ]);
+    let response = server
+        .post(
+            "/v1/responses",
+            &json!({"model": "model-a", "input": input}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let seen = mock.requests().remove(0);
+    assert_eq!(seen.body["input"], input);
+    assert_eq!(seen.body["store"], false);
+    assert_eq!(response_count(&server).await, 0);
+}
+
+#[tokio::test]
 async fn responses_operations_use_their_own_routes_without_persistence() {
     let mock = Mock::start().await;
     let server = with_responses_backends([&mock; 3]).await;
@@ -735,7 +761,16 @@ async fn response_operations_normalize_successful_upstream_bodies() {
                 "id": "resp_raw",
                 "object": "response",
                 "created_at": 0,
-                "output": [{"id": "cmp_raw", "type": "compaction", "encrypted_content": "raw"}],
+                "output": [
+                    {"id": "cmp_raw", "type": "compaction", "encrypted_content": "raw"},
+                    {
+                        "id": "msg_retained",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "retained"}]
+                    }
+                ],
                 "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}
             }))
             .unwrap(),
@@ -755,6 +790,7 @@ async fn response_operations_normalize_successful_upstream_bodies() {
     let body = operation_json(response).await;
     assert_eq!(body["object"], "response.compaction");
     assert_eq!(body["output"][0]["id"], "cmp_raw");
+    assert_eq!(body["output"][1]["id"], "msg_retained");
     assert_eq!(body["usage"]["total_tokens"], 7);
     eventually(|| compact_server.in_flight() == 0).await;
 }
@@ -1227,6 +1263,93 @@ async fn background_admission_is_bounded_before_rows_are_inserted() {
 }
 
 #[tokio::test]
+async fn background_admission_does_not_block_unrelated_continuations() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let third = Mock::start().await;
+    let urls = [first.url(), second.url(), third.url()];
+    let server = TestServer::start(move |config| {
+        config.routing.model_fallback = false;
+        config.routing.session_affinity = false;
+        config.routing.queue_wait_ms = 2_000;
+        config.backends[0].slots = 1;
+        config.backends[1].enabled = false;
+        config.backends[2].slots = 1;
+        for (backend, url) in config.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await;
+
+    let parent_a = server
+        .post(
+            "/v1/responses",
+            &json!({"model": "model-a", "input": "parent-a", "store": true}),
+        )
+        .await;
+    assert_eq!(parent_a.status(), StatusCode::OK);
+    let parent_a: Value = parent_a.json().await.unwrap();
+    let parent_a = parent_a["id"].as_str().unwrap().to_owned();
+    let parent_b = server
+        .post(
+            "/v1/responses",
+            &json!({"model": "model-b", "input": "parent-b", "store": true}),
+        )
+        .await;
+    assert_eq!(parent_b.status(), StatusCode::OK);
+    let parent_b: Value = parent_b.json().await.unwrap();
+    let parent_b = parent_b["id"].as_str().unwrap().to_owned();
+    eventually(|| server.in_flight() == 0).await;
+
+    first.hold(true);
+    let occupy = spawn_response_request(
+        &server,
+        json!({"model": "model-a", "input": "occupy", "store": false}),
+    );
+    eventually(|| server.in_flight() == 1).await;
+    let waiting = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-a",
+            "input": "next-a",
+            "previous_response_id": parent_a,
+            "store": true,
+            "background": true
+        }),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished());
+
+    let unrelated = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-b",
+            "input": "next-b",
+            "previous_response_id": parent_b,
+            "store": true
+        }),
+    );
+    let unrelated = tokio::time::timeout(Duration::from_millis(250), unrelated)
+        .await
+        .expect("unrelated continuation was blocked by background admission")
+        .unwrap();
+    assert_eq!(unrelated.status(), StatusCode::OK);
+    unrelated.json::<Value>().await.unwrap();
+    assert_eq!(response_count(&server).await, 3);
+    assert_eq!(first.requests().len(), 2);
+
+    first.hold(false);
+    assert_eq!(occupy.await.unwrap().status(), StatusCode::OK);
+    let waiting = tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.status(), StatusCode::OK);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
 async fn background_cancellation_is_owner_scoped_and_releases_slots() {
     let mock = Mock::start().await;
     mock.hold(true);
@@ -1292,8 +1415,165 @@ async fn background_cancellation_is_owner_scoped_and_releases_slots() {
         .send()
         .await
         .unwrap();
-    assert_eq!(again.status(), StatusCode::CONFLICT);
+    assert_eq!(again.status(), StatusCode::OK);
+    let again: Value = again.json().await.unwrap();
+    assert_eq!(again["id"], id);
+    assert_eq!(again["status"], "cancelled");
     mock.hold(false);
+}
+
+#[tokio::test]
+async fn shutdown_drains_only_local_response_owners() {
+    let upstream = GatedUpstream::start().await;
+    let server = with_gated_responses_backend(&upstream).await;
+    let foreground = spawn_response_request(
+        &server,
+        json!({"model": "model-a", "input": "foreground", "store": true}),
+    );
+    eventually(|| upstream.requests().len() == 1).await;
+    let background = server
+        .post(
+            "/v1/responses",
+            &json!({
+                "model": "model-a",
+                "input": "background",
+                "store": true,
+                "background": true
+            }),
+        )
+        .await;
+    assert_eq!(background.status(), StatusCode::OK);
+    let background: Value = background.json().await.unwrap();
+    let background_id = background["id"].as_str().unwrap().to_owned();
+    eventually(|| upstream.requests().len() == 2).await;
+
+    // This row has no local owner and must survive the drain unchanged.
+    let mut peer = NewResponse::new(
+        "laptop",
+        "resp_peer_shutdown",
+        "model-a",
+        json!({"input": "peer"}),
+        json!([]),
+    );
+    peer.status = "in_progress".into();
+    server.app.db.insert_response(&peer).await.unwrap();
+
+    let app = server.app.clone();
+    let drain = tokio::spawn(async move { app.drain_responses().await });
+    tokio::time::timeout(Duration::from_secs(5), drain)
+        .await
+        .expect("response shutdown drain did not finish")
+        .unwrap()
+        .unwrap();
+
+    let background_row = server
+        .app
+        .db
+        .load_response("laptop", &background_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(background_row.status, "failed");
+    let peer_row = server
+        .app
+        .db
+        .load_response("laptop", "resp_peer_shutdown")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer_row.status, "in_progress");
+
+    let mut tx = server.app.db.begin_write().await.unwrap();
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, status FROM response_state WHERE api_key_id = 'laptop'",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    for (id, status) in rows {
+        if id != "resp_peer_shutdown" {
+            assert!(
+                matches!(
+                    status.as_str(),
+                    "completed" | "failed" | "incomplete" | "cancelled"
+                ),
+                "local row {id} remained {status}"
+            );
+        }
+    }
+
+    upstream.release();
+    // The client may observe a shutdown error or a disconnected connection;
+    // either way the server-side owner has already been drained.
+    let _ = foreground.await;
+}
+
+#[tokio::test]
+async fn registration_rejected_during_shutdown_does_not_leak_a_pending_owner() {
+    let server = TestServer::start(|_| {}).await;
+    let responses = &server.app.responses;
+    let register = |id: &str| {
+        let row = NewResponse::new(
+            "laptop",
+            id,
+            "model-a",
+            json!({"input": "hello"}),
+            json!([]),
+        );
+        responses
+            .register_response(row, json!({"id": id, "status": "queued"}), 30)
+            .expect("reservation registered before shutdown")
+    };
+
+    // Register both owners before shutdown, as a request racing it would.
+    let first_owner = register("resp_rejected_insertion");
+    let second_owner = register("resp_rejected_background");
+
+    // Drive the registry into closing with Pending owners that have no
+    // insertion tasks: the first drain fails closed, but `closing` stays
+    // set and the owners stay registered, as in the shutdown race.
+    assert!(server.app.drain_responses().await.is_err());
+
+    // A task spawned before shutdown now registers too late. It waits for a
+    // start signal that is never sent, so it never inserts; rejecting it
+    // must forget the owner instead of leaking it to the next drain.
+    let task_id = responses.allocate_task();
+    let (_start_sender, start_receiver) = tokio::sync::oneshot::channel::<()>();
+    let finish = responses.task_finish(task_id);
+    let task = tokio::spawn(async move {
+        let _finish = finish;
+        let _ = start_receiver.await;
+    });
+    assert!(!responses.register_insertion(task_id, first_owner, task));
+    assert!(
+        server
+            .app
+            .db
+            .load_response("laptop", "resp_rejected_insertion")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The same applies to a background registration racing shutdown.
+    let task_id = responses.allocate_task();
+    let (_start_sender, start_receiver) = tokio::sync::oneshot::channel::<()>();
+    let finish = responses.task_finish(task_id);
+    let task = tokio::spawn(async move {
+        let _finish = finish;
+        let _ = start_receiver.await;
+    });
+    assert!(!server.app.register_background(
+        "laptop",
+        "resp_rejected_background",
+        second_owner,
+        task_id,
+        task
+    ));
+
+    // With both rejected owners forgotten, the drain succeeds.
+    server.app.drain_responses().await.unwrap();
 }
 
 #[tokio::test]
@@ -1383,7 +1663,10 @@ async fn stores_rewrites_and_retrieves_a_whole_response() {
     assert_eq!(input.status(), StatusCode::OK);
     let input: Value = input.json().await.unwrap();
     assert_eq!(input["object"], "list");
-    assert_eq!(input["data"], json!([user_message("hello")]));
+    assert_eq!(
+        input["data"],
+        json!([{"role": "user", "content": "hello", "id": "item_0"}])
+    );
 
     let deleted = server
         .http
@@ -1431,6 +1714,50 @@ async fn stateful_whole_response_drops_stale_representation_headers() {
     let body: Value = response.json().await.unwrap();
     assert!(body["id"].as_str().unwrap().starts_with("resp_"));
     assert_ne!(body["id"], "resp_upstream");
+}
+
+#[tokio::test]
+async fn stateful_whole_response_accepts_null_status_fields() {
+    let upstream = RawUpstream::start(
+        "application/json",
+        vec![
+            serde_json::to_vec(&json!({
+                "id": "resp_upstream",
+                "object": "response",
+                "status": null,
+                "output": [{
+                    "id": "msg_null",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": null,
+                    "content": [{
+                        "type": "output_text",
+                        "text": "ok",
+                        "annotations": [],
+                        "logprobs": []
+                    }]
+                }]
+            }))
+            .unwrap(),
+        ],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["status"], "completed");
+    let id = body["id"].as_str().unwrap();
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
 }
 
 #[tokio::test]
@@ -1754,12 +2081,12 @@ async fn initial_stateful_response_falls_back_and_keeps_its_actual_pin() {
     })
     .await;
 
-    // Omitted store means the Responses default, true. There is no stored pin
+    // Explicit storage opts into gateway statefulness. There is no stored pin
     // yet, so the usual model fallback must remain available.
     let response = server
         .post(
             "/v1/responses",
-            &json!({"model": "model-a", "input": "first"}),
+            &json!({"model": "model-a", "input": "first", "store": true}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1956,6 +2283,52 @@ async fn continuation_rejects_a_changed_actual_upstream_model() {
 }
 
 #[tokio::test]
+async fn pinned_continuation_rechecks_current_model_permissions() {
+    let first = Mock::start().await;
+    let second = Mock::start().await;
+    let third = Mock::start().await;
+    let urls = [first.url(), second.url(), third.url()];
+    let server = TestServer::start(move |config| {
+        config.routing.model_fallback = true;
+        config.backends[0].enabled = false;
+        config.backends[1].enabled = false;
+        config.api_keys[0].models = vec!["model-a".into(), "model-b".into()];
+        for (backend, url) in config.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await;
+    let mut request = response_request("model-a", false);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "b1");
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    let patch = serde_json::from_value(json!({"models": ["model-a"]})).unwrap();
+    server
+        .app
+        .live
+        .change(&[Change::PutKey(ApiKeyRow {
+            id: "laptop".into(),
+            patch,
+            ..ApiKeyRow::default()
+        })])
+        .await
+        .unwrap();
+    let continuation = json!({
+        "input": "next",
+        "previous_response_id": id,
+        "store": true
+    });
+    let response = server.post("/v1/responses", &continuation).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(third.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn conversation_continuation_rejects_an_advanced_parent() {
     let mock = Mock::start().await;
     let server = with_responses_backends([&mock; 3]).await;
@@ -2114,6 +2487,121 @@ async fn non_persisting_continuation_does_not_block_an_unrelated_conversation() 
     assert_eq!(unrelated.status(), StatusCode::OK);
     unrelated.json::<Value>().await.unwrap();
     assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn active_conversation_rejects_management_edits() {
+    let upstream = GatedUpstream::start().await;
+    let server = with_gated_responses_backend(&upstream).await;
+    let conversation_id = "conv_active_edits";
+    let items = [NewConversationItem::new_append(
+        "laptop",
+        conversation_id,
+        "item-1",
+        user_message("initial"),
+    )];
+    server
+        .app
+        .db
+        .insert_conversation_with_items(&NewConversation::new("laptop", conversation_id), &items)
+        .await
+        .unwrap();
+    let pending = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-a",
+            "input": "wait",
+            "conversation": conversation_id,
+            "store": true,
+            "stream": false
+        }),
+    );
+    eventually(|| upstream.requests().len() == 1).await;
+
+    for body in [
+        json!({"items": [user_message("blocked")]}),
+        json!({"item": user_message("blocked")}),
+    ] {
+        let response = server
+            .post(&format!("/v1/conversations/{conversation_id}/items"), &body)
+            .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+    let deleted = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{conversation_id}/items/item-1")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::CONFLICT);
+    let metadata = server
+        .post(
+            &format!("/v1/conversations/{conversation_id}"),
+            &json!({"metadata": {"blocked": true}}),
+        )
+        .await;
+    assert_eq!(metadata.status(), StatusCode::CONFLICT);
+
+    upstream.release();
+    assert_eq!(pending.await.unwrap().status(), StatusCode::OK);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn terminal_responses_receive_expiry_but_active_rows_do_not() {
+    let upstream = GatedUpstream::start().await;
+    let url = upstream.url.clone();
+    let server = TestServer::start(move |config| {
+        config.retention.responses = 1;
+        for backend in &mut config.backends {
+            backend.base_url = url.clone();
+            backend.api.push(Api::Responses);
+        }
+    })
+    .await;
+    let conversation_id = "conv_retention";
+    server
+        .app
+        .db
+        .insert_conversation(&NewConversation::new("laptop", conversation_id))
+        .await
+        .unwrap();
+    let pending = spawn_response_request(
+        &server,
+        json!({
+            "model": "model-a",
+            "input": "wait",
+            "conversation": conversation_id,
+            "store": true,
+            "stream": false
+        }),
+    );
+    eventually(|| upstream.requests().len() == 1).await;
+    let active = server
+        .app
+        .db
+        .load_latest_response("laptop", conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.expires_at, None);
+
+    upstream.release();
+    let response = pending.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap();
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
+    assert!(stored.expires_at.is_some());
+    eventually(|| server.in_flight() == 0).await;
 }
 
 #[tokio::test]
@@ -2670,7 +3158,7 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
     let page = management_json(&server, "/v1/responses/resp_pages/input_items?limit=2").await;
     assert_eq!(
         page["data"],
-        json!([{"value": "four"}, {"id": "msg-three", "value": "three"}])
+        json!([{"id": "item_4", "value": "four"}, {"id": "msg-three", "value": "three"}])
     );
     assert_eq!(page["first_id"], "item_4");
     assert_eq!(page["last_id"], "msg-three");
@@ -2680,6 +3168,18 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
             .as_str()
             .is_some_and(|id| id.starts_with("output"))
     }));
+    assert!(
+        page["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"].is_string())
+    );
+    let cursor = page["data"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(cursor, "msg-three");
 
     let page = management_json(
         &server,
@@ -2689,7 +3189,7 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
     assert_eq!(
         page["data"],
         json!([
-            {"type": "message", "value": "zero"},
+            {"id": "item_0", "type": "message", "value": "zero"},
             {"id": "msg-one", "type": "message", "value": "one"}
         ])
     );
@@ -2704,7 +3204,10 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
     .await;
     assert_eq!(
         page["data"],
-        json!([{"id": "msg-one", "type": "message", "value": "one"}, "raw two"])
+        json!([
+            {"id": "msg-one", "type": "message", "value": "one"},
+            {"id": "item_2", "role": "user", "content": "raw two"}
+        ])
     );
     assert_eq!(page["first_id"], "msg-one");
     assert_eq!(page["last_id"], "item_2");
@@ -2712,12 +3215,15 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
 
     let page = management_json(
         &server,
-        "/v1/responses/resp_pages/input_items?limit=2&after=msg-three",
+        &format!("/v1/responses/resp_pages/input_items?limit=2&after={cursor}"),
     )
     .await;
     assert_eq!(
         page["data"],
-        json!(["raw two", {"id": "msg-one", "type": "message", "value": "one"}])
+        json!([
+            {"id": "item_2", "role": "user", "content": "raw two"},
+            {"id": "msg-one", "type": "message", "value": "one"}
+        ])
     );
     assert_eq!(page["first_id"], "item_2");
     assert_eq!(page["last_id"], "msg-one");
@@ -2728,7 +3234,7 @@ async fn response_input_pages_hide_output_and_keep_fallback_ids() {
         "/v1/responses/resp_pages/input_items?order=asc&after=msg-three",
     )
     .await;
-    assert_eq!(page["data"], json!([{"value": "four"}]));
+    assert_eq!(page["data"], json!([{"id": "item_4", "value": "four"}]));
     assert_eq!(page["first_id"], "item_4");
     assert_eq!(page["last_id"], "item_4");
     assert_eq!(page["has_more"], false);
@@ -3048,6 +3554,7 @@ async fn conversation_generation_fences_reservation_and_terminal_save() {
             Some(after.version),
             Some(before.generation.as_str()),
             false,
+            30,
         )
         .await
         .unwrap()
@@ -3223,6 +3730,63 @@ async fn non_stored_continuations_replay_without_persisting() {
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].body["input"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn stateful_sse_accepts_null_terminal_and_item_statuses() {
+    let created = json!({
+        "type": "response.created",
+        "response": {"id": "resp_upstream", "status": "in_progress", "output": []}
+    });
+    let item = json!({
+        "id": "msg_null",
+        "type": "message",
+        "role": "assistant",
+        "status": null,
+        "content": [{
+            "type": "output_text",
+            "text": "ok",
+            "annotations": [],
+            "logprobs": []
+        }]
+    });
+    let done = json!({
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": item
+    });
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"id": "resp_upstream", "status": null, "output": []}
+    });
+    let upstream = RawUpstream::start(
+        "text/event-stream",
+        vec![sse_event(&created), sse_event(&done), sse_event(&completed)],
+    )
+    .await;
+    let server = with_raw_responses_backend(&upstream).await;
+    let mut request = response_request("model-a", true);
+    request["store"] = json!(true);
+    let response = server.post("/v1/responses", &request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    assert!(text.contains("response.completed"), "{text}");
+    assert!(!text.contains("response.failed"), "{text}");
+    let events = sse_events(&text);
+    let terminal = events
+        .iter()
+        .find(|event| event["type"] == "response.completed")
+        .unwrap();
+    let id = terminal["response"]["id"].as_str().unwrap();
+    assert_eq!(terminal["response"]["status"], "completed");
+    let stored = server
+        .app
+        .db
+        .load_response("laptop", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, "completed");
 }
 
 #[tokio::test]

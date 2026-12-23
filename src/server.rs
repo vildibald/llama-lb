@@ -59,7 +59,14 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
         .with_context(|| format!("listening on {addr}"))?;
     tracing::info!(%addr, "listening");
     let shutdown = state.shutdown.clone();
-    axum::serve(
+    let drain_state = Arc::clone(&state);
+    let drain_task_state = Arc::clone(&drain_state);
+    let drain = tokio::spawn(async move {
+        let mut shutdown = drain_task_state.shutdown.subscribe();
+        let _ = shutdown.wait_for(|stop| *stop).await;
+        drain_task_state.drain_responses().await
+    });
+    let result = axum::serve(
         without_delay(listener),
         app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -71,8 +78,17 @@ pub async fn serve(addr: SocketAddr, state: Arc<App>) -> Result<()> {
         tracing::info!("shutting down");
         shutdown.send_replace(true);
     })
-    .await
-    .context("serving")
+    .await;
+    let drain_result = if *drain_state.shutdown.borrow() {
+        drain
+            .await
+            .context("joining the Responses shutdown drain")?
+    } else {
+        drain.abort();
+        Ok(())
+    };
+    result.context("serving")?;
+    drain_result
 }
 
 #[cfg(test)]
