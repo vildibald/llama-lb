@@ -99,7 +99,9 @@ impl Cli {
                     );
                 }
                 let db = Db::open(&config.database.path).await?;
-                let result = db.recover_interrupted_responses_offline().await;
+                let result = db
+                    .recover_interrupted_responses_offline(config.retention.responses)
+                    .await;
                 db.close().await;
                 result
             }
@@ -121,13 +123,22 @@ impl Cli {
         let health = tokio::spawn(health::run(Arc::clone(&app)));
         let result = server::serve(listen, Arc::clone(&app)).await;
         watcher.abort();
+        let _ = watcher.await;
         health.abort();
+        let _ = health.await;
         maintenance.abort();
+        let _ = maintenance.await;
         // The last requests are saved before the database closes.
         let _ = stop.send(());
         writer.await?;
         metrics::save_slot_usage(&app, true).await;
-        db.close().await;
+        // Do not close the pool while a process-local response or cleanup
+        // owner is still active. Offline recovery is deliberately not run here.
+        let drain_result = app.drain_responses().await;
+        if drain_result.is_ok() {
+            db.close().await;
+        }
+        drain_result?;
         result
     }
 

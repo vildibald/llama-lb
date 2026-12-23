@@ -9,7 +9,7 @@ use rand::{RngExt, distr::Alphanumeric};
 use serde_json::{Map, Value};
 use sqlx::FromRow;
 
-use super::{Db, now_ms};
+use super::{Db, ResponseHistoryConflict, now_ms, retention_cutoff, retention_expiry};
 
 /// A response and the state needed to continue or retrieve it.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
@@ -66,6 +66,115 @@ struct ResponseRow {
 struct ResponseAttachment<'a> {
     parent_response_id: Option<&'a str>,
     conversation_id: Option<&'a str>,
+}
+
+/// Whether a conversation has an active response directly attached to it or
+/// attached through one of its parent responses. The expiry predicate is kept
+/// identical to conversation deletion: a legacy expired row does not block a
+/// management mutation, while every live active row does.
+async fn active_response_for_conversation<'e, E>(
+    executor: E,
+    api_key_id: &str,
+    conversation_id: &str,
+    timestamp: i64,
+) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let active = sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM response_state AS response
+         WHERE response.api_key_id = ?1
+           AND response.status IN ('pending', 'queued', 'in_progress')
+           AND (response.expires_at IS NULL OR response.expires_at > ?3)
+           AND (
+               response.conversation_id = ?2
+               OR response.parent_response_id IN (
+                   SELECT parent.id FROM response_state AS parent
+                   WHERE parent.api_key_id = ?1 AND parent.conversation_id = ?2
+               )
+           )
+         LIMIT 1",
+    )
+    .bind(api_key_id)
+    .bind(conversation_id)
+    .bind(timestamp)
+    .fetch_optional(executor)
+    .await
+    .context("checking active responses for a conversation")?;
+    Ok(active.is_some())
+}
+
+/// Detects history that must not authorize a continuation. Expired rows need a
+/// newer completed, bodied, pinned, unexpired successor. A parentless non-root
+/// row is also unsafe when an earlier completed, bodied response should have
+/// been attached as its parent; without such an earlier response, a failed
+/// parentless attempt must not block a later retry. Completed rows with a body
+/// and backend pin are themselves usable and are therefore exempt.
+async fn continuation_history_conflict<'e, E>(
+    executor: E,
+    api_key_id: &str,
+    conversation_id: &str,
+    timestamp: i64,
+) -> Result<bool>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let conflict = sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM response_state AS response
+         WHERE response.api_key_id = ?1
+           AND response.conversation_id = ?2
+           AND (
+               (
+                   response.expires_at IS NOT NULL
+                   AND response.expires_at <= ?3
+                   AND NOT EXISTS (
+                       SELECT 1 FROM response_state AS successor
+                       WHERE successor.api_key_id = response.api_key_id
+                         AND successor.conversation_id = response.conversation_id
+                         AND successor.sequence > response.sequence
+                         AND successor.status = 'completed'
+                         AND successor.response_json IS NOT NULL
+                         AND successor.backend_id IS NOT NULL
+                         AND (successor.expires_at IS NULL OR successor.expires_at > ?3)
+                   )
+               )
+               OR (
+                   response.parent_response_id IS NULL
+                   AND response.sequence > 1
+                   AND (
+                       response.status <> 'completed'
+                       OR response.response_json IS NULL
+                       OR response.backend_id IS NULL
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM response_state AS earlier
+                       WHERE earlier.api_key_id = response.api_key_id
+                         AND earlier.conversation_id = response.conversation_id
+                         AND earlier.sequence < response.sequence
+                         AND earlier.status = 'completed'
+                         AND earlier.response_json IS NOT NULL
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM response_state AS successor
+                       WHERE successor.api_key_id = response.api_key_id
+                         AND successor.conversation_id = response.conversation_id
+                         AND successor.sequence > response.sequence
+                         AND successor.status = 'completed'
+                         AND successor.response_json IS NOT NULL
+                         AND successor.backend_id IS NOT NULL
+                         AND (successor.expires_at IS NULL OR successor.expires_at > ?3)
+                   )
+               )
+           )
+         LIMIT 1",
+    )
+    .bind(api_key_id)
+    .bind(conversation_id)
+    .bind(timestamp)
+    .fetch_optional(executor)
+    .await
+    .context("checking whether stored response history is safe to continue")?;
+    Ok(conflict.is_some())
 }
 
 impl TryFrom<ResponseRow> for ResponseState {
@@ -485,6 +594,11 @@ async fn load_continuation_snapshot_with(
             .as_ref()
             .and_then(|parent| parent.conversation_id.clone())
     });
+    if let Some(conversation_id) = conversation_id.as_deref()
+        && continuation_history_conflict(&mut **tx, api_key_id, conversation_id, timestamp).await?
+    {
+        return Err(anyhow::Error::new(ResponseHistoryConflict));
+    }
     let conversation = if let Some(conversation_id) = conversation_id {
         load_conversation_snapshot_with(tx, api_key_id, &conversation_id, timestamp).await?
     } else {
@@ -549,6 +663,7 @@ impl Db {
     /// conversation revision in the same SQLite write statement. Competing gateway
     /// processes therefore cannot both pass the check and start generation. A
     /// false result means the reservation was rejected, not that an insert failed.
+    #[allow(clippy::too_many_lines)]
     pub async fn insert_response_reserved(
         &self,
         row: &NewResponse,
@@ -575,6 +690,16 @@ impl Db {
         let upstream_input = encode_json(&row.upstream_input)?;
         let response = row.response.as_ref().map(encode_response).transpose()?;
         let timestamp = now_ms();
+        let mut tx = self.begin_write().await?;
+        if let Some(conversation_id) = row.conversation_id.as_deref()
+            && continuation_history_conflict(&mut *tx, &row.api_key_id, conversation_id, timestamp)
+                .await?
+        {
+            tx.rollback()
+                .await
+                .context("rolling back a reservation with unsafe response history")?;
+            return Ok(false);
+        }
         let inserted = sqlx::query(
             "INSERT INTO response_state
                  (api_key_id, id, parent_response_id, conversation_id, backend_id,
@@ -636,10 +761,20 @@ impl Db {
         .bind(row.expires_at)
         .bind(expected_conversation_version)
         .bind(expected_conversation_generation)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("reserving a response")?;
-        Ok(inserted.rows_affected() == 1)
+        if inserted.rows_affected() == 1 {
+            tx.commit()
+                .await
+                .context("committing a response reservation")?;
+            Ok(true)
+        } else {
+            tx.rollback()
+                .await
+                .context("rolling back a rejected response reservation")?;
+            Ok(false)
+        }
     }
 
     /// Loads an unexpired response only when both its API key and ID match.
@@ -705,12 +840,19 @@ impl Db {
         id: &str,
         status: &str,
         response: Option<Value>,
+        responses_days: u32,
     ) -> Result<bool> {
         let response = response.as_ref().map(encode_response).transpose()?;
         let timestamp = now_ms();
+        let expires_at = retention_expiry(timestamp, responses_days);
         let updated = sqlx::query(
             "UPDATE response_state
-             SET status = ?3, response_json = ?4, updated_at = ?5
+             SET status = ?3, response_json = ?4, updated_at = ?5,
+                 expires_at = CASE
+                     WHEN ?3 IN ('completed', 'failed', 'incomplete', 'cancelled') THEN ?6
+                     WHEN ?3 IN ('pending', 'queued', 'in_progress') THEN NULL
+                     ELSE expires_at
+                 END
              WHERE api_key_id = ?1 AND id = ?2
                AND (expires_at IS NULL OR expires_at > ?5)",
         )
@@ -719,6 +861,7 @@ impl Db {
         .bind(status)
         .bind(response)
         .bind(timestamp)
+        .bind(expires_at)
         .execute(&self.pool)
         .await
         .context("updating a response")?;
@@ -739,7 +882,11 @@ impl Db {
              SET parent_response_id = ?3, conversation_id = ?4, backend_id = ?5,
                  backend_base_url = ?6, requested_model = ?7, upstream_model = ?8,
                  original_request_json = ?9, upstream_input_json = ?10, status = ?11,
-                 updated_at = ?12
+                 updated_at = ?12,
+                 expires_at = CASE
+                     WHEN ?11 IN ('pending', 'queued', 'in_progress') THEN NULL
+                     ELSE expires_at
+                 END
              WHERE api_key_id = ?1 AND id = ?2
                AND status IN ('pending', 'queued', 'in_progress')
                AND (expires_at IS NULL OR expires_at > ?12)
@@ -769,6 +916,7 @@ impl Db {
     /// Saves a terminal state only while the response is active and still attached
     /// to the expected parent and conversation. `false` means the row was deleted,
     /// unlinked, expired, or no longer active; no stale snapshot is written.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_active_response_for(
         &self,
         api_key_id: &str,
@@ -777,13 +925,21 @@ impl Db {
         expected_conversation_id: Option<&str>,
         status: &str,
         response: Option<Value>,
+        responses_days: u32,
     ) -> Result<bool> {
         let attachment = ResponseAttachment {
             parent_response_id: expected_parent_response_id,
             conversation_id: expected_conversation_id,
         };
-        self.update_active_response_inner(api_key_id, id, status, response, Some(attachment))
-            .await
+        self.update_active_response_inner(
+            api_key_id,
+            id,
+            status,
+            response,
+            Some(attachment),
+            responses_days,
+        )
+        .await
     }
 
     async fn update_active_response_inner(
@@ -793,9 +949,11 @@ impl Db {
         status: &str,
         response: Option<Value>,
         attachment: Option<ResponseAttachment<'_>>,
+        responses_days: u32,
     ) -> Result<bool> {
         let response = response.as_ref().map(encode_response).transpose()?;
         let timestamp = now_ms();
+        let expires_at = retention_expiry(timestamp, responses_days);
         let check_attachment = attachment.is_some();
         let (expected_parent, expected_conversation) = attachment
             .map_or((None, None), |attachment| {
@@ -803,7 +961,12 @@ impl Db {
             });
         let updated = sqlx::query(
             "UPDATE response_state
-             SET status = ?3, response_json = ?4, updated_at = ?5
+             SET status = ?3, response_json = ?4, updated_at = ?5,
+                 expires_at = CASE
+                     WHEN ?3 IN ('completed', 'failed', 'incomplete', 'cancelled') THEN ?9
+                     WHEN ?3 IN ('pending', 'queued', 'in_progress') THEN NULL
+                     ELSE expires_at
+                 END
              WHERE api_key_id = ?1 AND id = ?2
                AND status IN ('pending', 'queued', 'in_progress')
                AND (expires_at IS NULL OR expires_at > ?5)
@@ -817,6 +980,7 @@ impl Db {
         .bind(check_attachment)
         .bind(expected_parent)
         .bind(expected_conversation)
+        .bind(expires_at)
         .execute(&self.pool)
         .await
         .context("updating an active response")?;
@@ -831,6 +995,7 @@ impl Db {
     /// active-only update loses a cancellation race, `false` is returned and every
     /// write rolls back.
     #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_response_batch(
         &self,
         row: &NewResponse,
@@ -839,6 +1004,7 @@ impl Db {
         expected_conversation_version: Option<i64>,
         expected_conversation_generation: Option<&str>,
         active_only: bool,
+        responses_days: u32,
     ) -> Result<bool> {
         if row.conversation_id.is_none() && !conversation_items.is_empty() {
             bail!("conversation items require a response conversation");
@@ -874,6 +1040,7 @@ impl Db {
             .map(|item| encode_json(&item.item))
             .collect::<Result<Vec<_>>>()?;
         let timestamp = now_ms();
+        let expires_at = retention_expiry(timestamp, responses_days);
         let mut tx = self.begin_write().await?;
 
         // Delete triggers may unlink a response while its upstream request is
@@ -881,7 +1048,12 @@ impl Db {
         // than a terminal write to a row with a different relationship.
         let updated = sqlx::query(
             "UPDATE response_state
-             SET status = ?3, response_json = ?4, updated_at = ?5
+             SET status = ?3, response_json = ?4, updated_at = ?5,
+                 expires_at = CASE
+                     WHEN ?3 IN ('completed', 'failed', 'incomplete', 'cancelled') THEN ?9
+                     WHEN ?3 IN ('pending', 'queued', 'in_progress') THEN NULL
+                     ELSE expires_at
+                 END
              WHERE api_key_id = ?1 AND id = ?2
                AND (expires_at IS NULL OR expires_at > ?5)
                AND parent_response_id IS ?6
@@ -896,6 +1068,7 @@ impl Db {
         .bind(&row.parent_response_id)
         .bind(&row.conversation_id)
         .bind(active_only)
+        .bind(expires_at)
         .execute(&mut *tx)
         .await
         .context("updating a response in a batch")?;
@@ -999,9 +1172,12 @@ impl Db {
         Ok(true)
     }
 
-    /// Deletes a terminal response only when no active child still references it.
-    /// The target and child checks are one SQLite statement, so reservation or a
-    /// terminal child update cannot race between the check and the delete.
+    /// Deletes a terminal response only when no active child still references it
+    /// and a newer, unexpired, completed, bodied, backend-pinned response is
+    /// directly attached to it, preserving the conversation history and backend
+    /// pin. Standalone responses have no such history requirement. The target
+    /// and child checks are one SQLite statement, so reservation or a terminal
+    /// child update cannot race between the check and the delete.
     pub async fn delete_response_if_safe(&self, api_key_id: &str, id: &str) -> Result<bool> {
         let deleted = sqlx::query(
             "DELETE FROM response_state
@@ -1013,6 +1189,20 @@ impl Db {
                      AND child.parent_response_id = ?2
                      AND child.status IN ('pending', 'queued', 'in_progress')
                      AND (child.expires_at IS NULL OR child.expires_at > ?3)
+               )
+               AND (
+                   response_state.conversation_id IS NULL
+                   OR EXISTS (
+                       SELECT 1 FROM response_state AS newer
+                       WHERE newer.api_key_id = ?1
+                         AND newer.conversation_id = response_state.conversation_id
+                         AND newer.sequence > response_state.sequence
+                         AND newer.parent_response_id = ?2
+                         AND (newer.expires_at IS NULL OR newer.expires_at > ?3)
+                         AND newer.status = 'completed'
+                         AND newer.response_json IS NOT NULL
+                         AND newer.backend_id IS NOT NULL
+                   )
                )",
         )
         .bind(api_key_id)
@@ -1053,6 +1243,80 @@ impl Db {
             responses,
             conversations,
         })
+    }
+
+    /// Removes expired terminal responses without touching conversations or any
+    /// active work. This is the online-safe counterpart to [`Db::prune_expired`].
+    /// Legacy terminal rows with no explicit deadline use `updated_at` plus the
+    /// configured retention. Conversation-attached rows also need a newer
+    /// completed, bodied, backend-pinned response directly attached to them to
+    /// preserve history and backend pin; an active successor cannot authorize
+    /// destructive pruning.
+    /// The target, child, and successor checks share one write transaction, so a
+    /// peer cannot change them between the checks and delete.
+    pub async fn prune_expired_responses(
+        &self,
+        timestamp: i64,
+        responses_days: u32,
+    ) -> Result<u64> {
+        let cutoff = retention_cutoff(timestamp, responses_days);
+        let mut tx = self.begin_write().await?;
+        // Materialize expired legacy deadlines before evaluating the sweep.
+        // Until this transaction commits, those rows are still visible through
+        // the NULL-expiry read predicates and have not been pruned. Afterwards,
+        // reads and the sweep both treat them as expired. Protected final tips
+        // remain stored, but continuation snapshots fail closed instead of
+        // replaying their hidden history without a parent and backend pin.
+        sqlx::query(
+            "UPDATE response_state
+             SET expires_at = ?1
+             WHERE status IN ('completed', 'failed', 'incomplete', 'cancelled')
+               AND expires_at IS NULL
+               AND updated_at <= ?2",
+        )
+        .bind(timestamp)
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await
+        .context("materializing expired legacy response deadlines")?;
+        let deleted = sqlx::query(
+            "DELETE FROM response_state
+             WHERE status IN ('completed', 'failed', 'incomplete', 'cancelled')
+               AND (
+                   (expires_at IS NOT NULL AND expires_at <= ?1)
+                   OR (expires_at IS NULL AND updated_at <= ?2)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM response_state AS child
+                   WHERE child.api_key_id = response_state.api_key_id
+                     AND child.parent_response_id = response_state.id
+                     AND child.status IN ('pending', 'queued', 'in_progress')
+               )
+               AND (
+                   response_state.conversation_id IS NULL
+                   OR EXISTS (
+                       SELECT 1 FROM response_state AS newer
+                       WHERE newer.api_key_id = response_state.api_key_id
+                         AND newer.conversation_id = response_state.conversation_id
+                         AND newer.sequence > response_state.sequence
+                         AND newer.parent_response_id = response_state.id
+                         AND (newer.expires_at IS NULL OR newer.expires_at > ?1)
+                         AND newer.status = 'completed'
+                         AND newer.response_json IS NOT NULL
+                         AND newer.backend_id IS NOT NULL
+                   )
+               )",
+        )
+        .bind(timestamp)
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await
+        .context("pruning expired terminal responses")?
+        .rows_affected();
+        tx.commit()
+            .await
+            .context("committing the online response expiry sweep")?;
+        Ok(deleted)
     }
 
     /// Deletes a response and its response items. Conversation items are retained and
@@ -1282,8 +1546,9 @@ impl Db {
     }
 
     /// Replaces metadata only while the captured conversation generation and
-    /// version still match. The predicates are part of the same SQL statement,
-    /// so a delete/recreate between the load and update cannot be overwritten.
+    /// version still match and no attached response is active. The revision,
+    /// active-response check, and update share one write transaction, so a
+    /// delete/recreate or a newly active response cannot slip between them.
     pub async fn update_conversation_for(
         &self,
         api_key_id: &str,
@@ -1294,6 +1559,36 @@ impl Db {
     ) -> Result<bool> {
         let metadata = encode_json(&metadata)?;
         let timestamp = now_ms();
+        let mut tx = self.begin_write().await?;
+        let revision = sqlx::query_as::<_, (i64, String)>(
+            "SELECT version, generation FROM conversation_state
+             WHERE api_key_id = ?1 AND id = ?2
+               AND (expires_at IS NULL OR expires_at > ?3)",
+        )
+        .bind(api_key_id)
+        .bind(id)
+        .bind(timestamp)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("reading the conversation revision before updating metadata")?;
+        let Some((version, generation)) = revision else {
+            tx.rollback()
+                .await
+                .context("rolling back a missing conversation metadata update")?;
+            return Ok(false);
+        };
+        if version != expected_version || generation.as_str() != expected_generation {
+            tx.rollback()
+                .await
+                .context("rolling back a stale conversation metadata update")?;
+            return Ok(false);
+        }
+        if active_response_for_conversation(&mut *tx, api_key_id, id, timestamp).await? {
+            tx.rollback()
+                .await
+                .context("rolling back a metadata update blocked by an active response")?;
+            return Ok(false);
+        }
         let updated = sqlx::query(
             "UPDATE conversation_state
              SET metadata_json = ?3, updated_at = ?4
@@ -1307,10 +1602,19 @@ impl Db {
         .bind(timestamp)
         .bind(expected_version)
         .bind(expected_generation)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("updating a conversation with its captured revision")?;
-        Ok(updated.rows_affected() == 1)
+        if updated.rows_affected() != 1 {
+            tx.rollback()
+                .await
+                .context("rolling back a stale conversation metadata update")?;
+            return Ok(false);
+        }
+        tx.commit()
+            .await
+            .context("committing a conversation metadata update")?;
+        Ok(true)
     }
 
     /// Deletes a conversation, detaching and retaining its items. Returns whether
@@ -1404,27 +1708,8 @@ impl Db {
                 .context("rolling back a stale conversation delete")?;
             return Ok(Some(false));
         }
-        let active = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM response_state AS response
-             WHERE response.api_key_id = ?1
-               AND response.status IN ('pending', 'queued', 'in_progress')
-               AND (response.expires_at IS NULL OR response.expires_at > ?3)
-               AND (
-                   response.conversation_id = ?2
-                   OR response.parent_response_id IN (
-                       SELECT parent.id FROM response_state AS parent
-                       WHERE parent.api_key_id = ?1 AND parent.conversation_id = ?2
-                   )
-               )
-             LIMIT 1",
-        )
-        .bind(api_key_id)
-        .bind(id)
-        .bind(timestamp)
-        .fetch_optional(&mut *tx)
-        .await
-        .context("checking active responses before conversation deletion")?;
-        if active.is_some() {
+        let active = active_response_for_conversation(&mut *tx, api_key_id, id, timestamp).await?;
+        if active {
             tx.rollback()
                 .await
                 .context("rolling back a blocked conversation delete")?;
@@ -1627,6 +1912,19 @@ impl Db {
                 .context("committing an empty conversation append")?;
             return Ok(true);
         }
+        // Only the checked management API takes this guard. The legacy append
+        // helpers and, importantly, save_response_batch remain available to
+        // internal response completion. BEGIN IMMEDIATE makes the check and the
+        // subsequent item/version writes one atomic management mutation.
+        if expected_generation.is_some()
+            && active_response_for_conversation(&mut *tx, api_key_id, conversation_id, timestamp)
+                .await?
+        {
+            tx.rollback()
+                .await
+                .context("rolling back an append blocked by an active response")?;
+            return Ok(false);
+        }
         let mut position = sqlx::query_scalar::<_, i64>(
             "SELECT COALESCE(MAX(position), -1) FROM conversation_item
              WHERE api_key_id = ?1 AND conversation_id = ?2",
@@ -1800,6 +2098,14 @@ impl Db {
                 .context("rolling back a stale conversation item delete")?;
             return Ok(false);
         }
+        if active_response_for_conversation(&mut *tx, api_key_id, conversation_id, timestamp)
+            .await?
+        {
+            tx.rollback()
+                .await
+                .context("rolling back an item delete blocked by an active response")?;
+            return Ok(false);
+        }
         let deleted = sqlx::query(
             "DELETE FROM conversation_item
              WHERE api_key_id = ?1 AND conversation_id = ?2 AND item_id = ?3",
@@ -1847,7 +2153,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::db::testing::temp_db;
+    use crate::db::{DAY_MS, is_constraint_error, testing::temp_db};
+
+    const TEST_RESPONSES_DAYS: u32 = 30;
 
     fn response(key: &str, id: &str) -> NewResponse {
         NewResponse::new(
@@ -2071,7 +2379,8 @@ mod tests {
                 "key",
                 "response",
                 "completed",
-                Some(json!({"id": "response"}))
+                Some(json!({"id": "response"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -2081,7 +2390,7 @@ mod tests {
         assert_eq!(saved.response, Some(json!({"id": "response"})));
         assert!(saved.updated_at >= saved.created_at);
         assert!(
-            !db.update_response("other", "response", "failed", None)
+            !db.update_response("other", "response", "failed", None, TEST_RESPONSES_DAYS)
                 .await
                 .unwrap()
         );
@@ -2367,6 +2676,7 @@ mod tests {
                 Some(initial_version),
                 Some(initial_generation.as_str()),
                 false,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -2421,6 +2731,7 @@ mod tests {
                 Some(current_version),
                 Some(initial_generation.as_str()),
                 false,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .is_err()
@@ -2460,6 +2771,7 @@ mod tests {
                 Some(current_version - 1),
                 Some(initial_generation.as_str()),
                 false,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -2498,7 +2810,8 @@ mod tests {
                 &[],
                 Some(before.version),
                 Some(before.generation.as_str()),
-                false
+                false,
+                TEST_RESPONSES_DAYS
             )
             .await
             .unwrap()
@@ -2520,7 +2833,8 @@ mod tests {
                 &[],
                 Some(before.version),
                 Some(before.generation.as_str()),
-                false
+                false,
+                TEST_RESPONSES_DAYS
             )
             .await
             .unwrap()
@@ -2772,7 +3086,8 @@ mod tests {
                 "key",
                 "response",
                 "cancelled",
-                Some(json!({"status": "cancelled"}))
+                Some(json!({"status": "cancelled"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -2788,6 +3103,7 @@ mod tests {
                 None,
                 None,
                 true,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3005,6 +3321,473 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_updates_set_deadlines_while_active_updates_stay_unexpired() {
+        let (db, _dir) = temp_db().await;
+        for status in ["pending", "queued", "in_progress"] {
+            let id = format!("active-{status}");
+            let mut row = response("key", &id);
+            row.status = status.into();
+            db.insert_response(&row).await.unwrap();
+            assert!(
+                db.update_response("key", &id, status, None, 1)
+                    .await
+                    .unwrap()
+            );
+            let saved = db.load_response("key", &id).await.unwrap().unwrap();
+            assert_eq!(saved.expires_at, None);
+        }
+
+        let generic = response("key", "generic-terminal");
+        db.insert_response(&generic).await.unwrap();
+        assert!(
+            db.update_response(
+                "key",
+                "generic-terminal",
+                "completed",
+                Some(json!({"id": "generic-terminal"})),
+                1,
+            )
+            .await
+            .unwrap()
+        );
+        let saved = db
+            .load_response("key", "generic-terminal")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.expires_at,
+            Some(retention_expiry(saved.updated_at, 1))
+        );
+
+        for status in ["failed", "incomplete", "cancelled"] {
+            let id = format!("active-terminal-{status}");
+            let row = response("key", &id);
+            db.insert_response(&row).await.unwrap();
+            assert!(
+                db.update_active_response_for(
+                    "key",
+                    &id,
+                    None,
+                    None,
+                    status,
+                    Some(json!({"id": id.clone(), "status": status})),
+                    1,
+                )
+                .await
+                .unwrap()
+            );
+            let saved = db.load_response("key", &id).await.unwrap().unwrap();
+            assert_eq!(
+                saved.expires_at,
+                Some(retention_expiry(saved.updated_at, 1))
+            );
+        }
+
+        let batch = response("key", "batch-terminal");
+        db.insert_response(&batch).await.unwrap();
+        let mut completed = batch;
+        completed.status = "completed".into();
+        completed.response = Some(json!({"id": "batch-terminal", "output": []}));
+        assert!(
+            db.save_response_batch(&completed, &[], &[], None, None, true, 1)
+                .await
+                .unwrap()
+        );
+        let saved = db
+            .load_response("key", "batch-terminal")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.expires_at,
+            Some(retention_expiry(saved.updated_at, 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn online_sweep_preserves_the_final_tip_until_a_usable_successor_exists() {
+        let (db, _dir) = temp_db().await;
+        let timestamp = now_ms();
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut final_tip = response("key", "final-tip");
+        final_tip.conversation_id = Some("conversation".into());
+        final_tip.status = "completed".into();
+        final_tip.response = Some(json!({"id": "final-tip", "output": []}));
+        final_tip.backend_id = Some("backend-old".into());
+        final_tip.expires_at = Some(timestamp - 1);
+        db.insert_response(&final_tip).await.unwrap();
+        let mut item = NewConversationItem::new_append(
+            "key",
+            "conversation",
+            "item-final-tip",
+            json!({"type": "message"}),
+        );
+        item.response_id = Some(final_tip.id.clone());
+        db.insert_conversation_item(&item).await.unwrap();
+
+        // The only conversation response is expired, but deleting it would
+        // orphan the conversation's history and backend pin.
+        assert_eq!(db.prune_expired_responses(timestamp, 30).await.unwrap(), 0);
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM response_state WHERE api_key_id = 'key' AND id = 'final-tip'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 1);
+
+        // A newer terminal row without a body is not a usable continuation tip.
+        let mut bodyless = response("key", "bodyless-newer");
+        bodyless.conversation_id = Some("conversation".into());
+        bodyless.status = "completed".into();
+        db.insert_response(&bodyless).await.unwrap();
+        assert_eq!(db.prune_expired_responses(timestamp, 30).await.unwrap(), 0);
+
+        // A newer directly attached completed row without a backend pin is
+        // not a usable continuation tip either.
+        let mut unpinned = response("key", "unpinned-newer");
+        unpinned.parent_response_id = Some(final_tip.id.clone());
+        unpinned.conversation_id = Some("conversation".into());
+        unpinned.status = "completed".into();
+        unpinned.response = Some(json!({"id": "unpinned-newer", "output": []}));
+        db.insert_response(&unpinned).await.unwrap();
+        assert_eq!(db.prune_expired_responses(timestamp, 30).await.unwrap(), 0);
+
+        let mut usable = response("key", "usable-newer");
+        usable.parent_response_id = Some(final_tip.id.clone());
+        usable.conversation_id = Some("conversation".into());
+        usable.status = "completed".into();
+        usable.response = Some(json!({"id": "usable-newer", "output": []}));
+        usable.backend_id = Some("backend-new".into());
+        db.insert_response(&usable).await.unwrap();
+        assert_eq!(db.prune_expired_responses(timestamp, 30).await.unwrap(), 1);
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM response_state WHERE api_key_id = 'key' AND id = 'final-tip'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+
+        // Deleting the old response row retains its conversation item but
+        // unlinks it; the usable successor retains the history and backend pin.
+        let items = db
+            .list_conversation_items("key", "conversation")
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].response_id, None);
+        let latest = db
+            .load_latest_response("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.id, "usable-newer");
+        assert_eq!(latest.backend_id.as_deref(), Some("backend-new"));
+    }
+
+    #[tokio::test]
+    async fn online_sweep_uses_legacy_cutoff_and_protects_active_work() {
+        let (db, _dir) = temp_db().await;
+        let timestamp = now_ms();
+        let mut legacy_old = response("key", "legacy-old");
+        legacy_old.status = "completed".into();
+        db.insert_response(&legacy_old).await.unwrap();
+        set_response_timestamps(&db, "key", "legacy-old", timestamp - 2 * DAY_MS).await;
+        let mut legacy_recent = response("key", "legacy-recent");
+        legacy_recent.status = "completed".into();
+        db.insert_response(&legacy_recent).await.unwrap();
+        set_response_timestamps(&db, "key", "legacy-recent", timestamp).await;
+
+        let mut expired = response("key", "expired");
+        expired.status = "failed".into();
+        expired.expires_at = Some(timestamp - 1);
+        db.insert_response(&expired).await.unwrap();
+        let mut active = response("key", "active");
+        active.status = "in_progress".into();
+        active.expires_at = Some(timestamp - 1);
+        db.insert_response(&active).await.unwrap();
+
+        let mut parent = response("key", "parent");
+        parent.status = "completed".into();
+        parent.expires_at = Some(timestamp - 1);
+        db.insert_response(&parent).await.unwrap();
+        let mut child = response("key", "child");
+        child.parent_response_id = Some(parent.id.clone());
+        child.status = "queued".into();
+        // Even a legacy expired active child protects its parent from the
+        // online sweep; active rows themselves are never sweep targets.
+        child.expires_at = Some(timestamp - 1);
+        db.insert_response(&child).await.unwrap();
+
+        assert_eq!(db.prune_expired_responses(timestamp, 1).await.unwrap(), 2);
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM response_state")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 4);
+        assert!(
+            db.load_response("key", "legacy-recent")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        for id in ["active", "parent", "child"] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM response_state WHERE api_key_id = 'key' AND id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "{id} was pruned");
+        }
+    }
+
+    #[tokio::test]
+    async fn hidden_expired_tip_fails_continuation_and_reservation() {
+        let (db, _dir) = temp_db().await;
+        let timestamp = now_ms();
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let conversation = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tip = response("key", "expired-tip");
+        tip.conversation_id = Some("conversation".into());
+        tip.status = "completed".into();
+        tip.response = Some(json!({"id": "expired-tip", "output": []}));
+        tip.backend_id = Some("backend-old".into());
+        tip.expires_at = Some(timestamp - 1);
+        db.insert_response(&tip).await.unwrap();
+
+        let error = db
+            .load_continuation_snapshot("key", None, Some("conversation"))
+            .await
+            .unwrap_err();
+        assert!(is_constraint_error(&error), "{error:#}");
+
+        let mut parentless = response("key", "parentless-root");
+        parentless.conversation_id = Some("conversation".into());
+        parentless.status = "in_progress".into();
+        assert!(
+            !db.insert_response_reserved(
+                &parentless,
+                Some(conversation.version),
+                Some(conversation.generation.as_str()),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            db.load_response("key", "parentless-root")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_second_parentless_attempt_does_not_block_retry_without_completed_tip() {
+        let (db, _dir) = temp_db().await;
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let conversation = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Two parentless attempts failed before any completed, bodied
+        // response existed in the conversation. No usable tip should have
+        // been attached, so the history must not be treated as a conflict.
+        for id in ["first-failed", "second-failed"] {
+            let mut failed = response("key", id);
+            failed.conversation_id = Some("conversation".into());
+            failed.status = "failed".into();
+            failed.response = Some(json!({"id": id, "status": "failed"}));
+            db.insert_response(&failed).await.unwrap();
+        }
+        assert!(
+            db.load_continuation_snapshot("key", None, Some("conversation"))
+                .await
+                .is_ok()
+        );
+
+        let mut retry = response("key", "retry");
+        retry.conversation_id = Some("conversation".into());
+        retry.status = "in_progress".into();
+        assert!(
+            db.insert_response_reserved(
+                &retry,
+                Some(conversation.version),
+                Some(conversation.generation.as_str()),
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn parentless_attempt_after_completed_tip_still_blocks_continuation() {
+        let (db, _dir) = temp_db().await;
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let conversation = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut tip = response("key", "completed-tip");
+        tip.conversation_id = Some("conversation".into());
+        tip.status = "completed".into();
+        tip.response = Some(json!({"id": "completed-tip", "output": []}));
+        tip.backend_id = Some("backend-old".into());
+        db.insert_response(&tip).await.unwrap();
+
+        // A parentless attempt that fails after a usable tip existed should
+        // have been attached to it; the history is unsafe to continue from.
+        let mut orphaned = response("key", "parentless-failed");
+        orphaned.conversation_id = Some("conversation".into());
+        orphaned.status = "failed".into();
+        orphaned.response = Some(json!({"id": "parentless-failed", "status": "failed"}));
+        db.insert_response(&orphaned).await.unwrap();
+
+        let error = db
+            .load_continuation_snapshot("key", None, Some("conversation"))
+            .await
+            .unwrap_err();
+        assert!(is_constraint_error(&error), "{error:#}");
+
+        let mut retry = response("key", "retry");
+        retry.conversation_id = Some("conversation".into());
+        retry.status = "in_progress".into();
+        assert!(
+            !db.insert_response_reserved(
+                &retry,
+                Some(conversation.version),
+                Some(conversation.generation.as_str()),
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn parentless_active_successor_cannot_prune_or_replay_hidden_tip() {
+        let (db, _dir) = temp_db().await;
+        let timestamp = now_ms();
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut tip = response("key", "expired-tip");
+        tip.conversation_id = Some("conversation".into());
+        tip.status = "completed".into();
+        tip.response = Some(json!({"id": "expired-tip", "output": []}));
+        tip.backend_id = Some("backend-old".into());
+        tip.expires_at = Some(timestamp - 1);
+        db.insert_response(&tip).await.unwrap();
+
+        // Simulate a row created by the old parentless-reservation bug. A
+        // direct insert bypasses the new reservation guard on purpose.
+        let mut successor = response("key", "parentless-active");
+        successor.conversation_id = Some("conversation".into());
+        successor.status = "in_progress".into();
+        successor.backend_id = Some("backend-root".into());
+        db.insert_response(&successor).await.unwrap();
+        assert_eq!(db.prune_expired_responses(timestamp, 30).await.unwrap(), 0);
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM response_state WHERE api_key_id = 'key' AND id = 'expired-tip'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 1);
+
+        assert!(
+            db.update_active_response_for(
+                "key",
+                "parentless-active",
+                None,
+                Some("conversation"),
+                "failed",
+                Some(json!({"id": "parentless-active", "status": "failed"})),
+                30,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            db.load_latest_response("key", "conversation")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let error = db
+            .load_continuation_snapshot("key", None, Some("conversation"))
+            .await
+            .unwrap_err();
+        assert!(is_constraint_error(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn legacy_deadline_is_materialized_before_reads_and_pruning() {
+        let (db, _dir) = temp_db().await;
+        let timestamp = now_ms();
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut legacy = response("key", "legacy-tip");
+        legacy.conversation_id = Some("conversation".into());
+        legacy.status = "completed".into();
+        legacy.response = Some(json!({"id": "legacy-tip", "output": []}));
+        legacy.backend_id = Some("backend-old".into());
+        db.insert_response(&legacy).await.unwrap();
+        set_response_timestamps(&db, "key", "legacy-tip", timestamp - 2 * DAY_MS).await;
+        assert!(
+            db.load_response("key", "legacy-tip")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        assert_eq!(db.prune_expired_responses(timestamp, 1).await.unwrap(), 0);
+        let expires_at: Option<i64> = sqlx::query_scalar(
+            "SELECT expires_at FROM response_state WHERE api_key_id = 'key' AND id = 'legacy-tip'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(expires_at, Some(timestamp));
+        assert!(
+            db.load_response("key", "legacy-tip")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.load_latest_response("key", "conversation")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let error = db
+            .load_continuation_snapshot("key", None, Some("conversation"))
+            .await
+            .unwrap_err();
+        assert!(is_constraint_error(&error), "{error:#}");
+    }
+
+    #[tokio::test]
     async fn item_ids_are_nonempty_unique_and_delete_refreshes_conversation() {
         let (db, _dir) = temp_db().await;
         db.insert_conversation(&NewConversation::new("key", "conversation"))
@@ -3114,6 +3897,153 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn checked_management_mutations_wait_for_idle_conversations() {
+        let (db, _dir) = temp_db().await;
+        let initial = NewConversationItem::new_append(
+            "key",
+            "conversation",
+            "initial",
+            json!({"type": "message"}),
+        );
+        db.insert_conversation_with_items(
+            &NewConversation::new("key", "conversation"),
+            std::slice::from_ref(&initial),
+        )
+        .await
+        .unwrap();
+        let mut active = response("key", "active");
+        active.conversation_id = Some("conversation".into());
+        db.insert_response(&active).await.unwrap();
+        let before = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        let appended = NewConversationItem::new_append(
+            "key",
+            "conversation",
+            "appended",
+            json!({"type": "message"}),
+        );
+
+        assert!(
+            !db.append_conversation_items_checked(
+                "key",
+                "conversation",
+                std::slice::from_ref(&appended),
+                before.version,
+                before.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !db.insert_conversation_item_for(
+                &appended,
+                before.version,
+                before.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !db.delete_conversation_item_for(
+                "key",
+                "conversation",
+                "initial",
+                before.version,
+                before.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !db.update_conversation_for(
+                "key",
+                "conversation",
+                json!({"owner": "blocked"}),
+                before.version,
+                before.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        let blocked = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked.version, before.version);
+        assert_eq!(blocked.metadata, before.metadata);
+        assert_eq!(
+            db.list_conversation_items("key", "conversation")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Terminalizing the response does not itself advance the conversation
+        // revision, so the same captured revision can now be used by management.
+        assert!(
+            db.update_response(
+                "key",
+                "active",
+                "completed",
+                Some(json!({"id": "active", "output": []})),
+                TEST_RESPONSES_DAYS,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            db.append_conversation_items_checked(
+                "key",
+                "conversation",
+                std::slice::from_ref(&appended),
+                before.version,
+                before.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        let appended_state = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(appended_state.version > before.version);
+        assert!(
+            db.delete_conversation_item_for(
+                "key",
+                "conversation",
+                "initial",
+                appended_state.version,
+                appended_state.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+        let deleted_state = db
+            .load_conversation("key", "conversation")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            db.update_conversation_for(
+                "key",
+                "conversation",
+                json!({"owner": "idle"}),
+                deleted_state.version,
+                deleted_state.generation.as_str(),
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn idle_conversation_delete_rejects_active_responses() {
         let (db, _dir) = temp_db().await;
         db.insert_conversation(&NewConversation::new("key", "conversation"))
@@ -3141,6 +4071,7 @@ mod tests {
                 "active",
                 "completed",
                 Some(json!({"id": "active", "output": []})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3157,6 +4088,84 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn conversation_history_delete_requires_a_newer_usable_response() {
+        let (db, _dir) = temp_db().await;
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut first = response("key", "first");
+        first.conversation_id = Some("conversation".into());
+        first.status = "completed".into();
+        first.response = Some(json!({"id": "first", "output": []}));
+        db.insert_response(&first).await.unwrap();
+        assert!(!db.delete_response_if_safe("key", "first").await.unwrap());
+
+        let mut second = response("key", "second");
+        second.conversation_id = Some("conversation".into());
+        second.parent_response_id = Some("first".into());
+        second.status = "completed".into();
+        second.response = Some(json!({"id": "second", "output": []}));
+        second.backend_id = Some("backend-new".into());
+        db.insert_response(&second).await.unwrap();
+        assert!(db.delete_response_if_safe("key", "first").await.unwrap());
+        assert!(!db.delete_response_if_safe("key", "second").await.unwrap());
+        assert!(db.load_response("key", "second").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn conversation_history_delete_rejects_parentless_active_or_unpinned_successors() {
+        let (db, _dir) = temp_db().await;
+        db.insert_conversation(&NewConversation::new("key", "conversation"))
+            .await
+            .unwrap();
+        let mut first = response("key", "first");
+        first.conversation_id = Some("conversation".into());
+        first.status = "completed".into();
+        first.response = Some(json!({"id": "first", "output": []}));
+        first.backend_id = Some("backend-old".into());
+        db.insert_response(&first).await.unwrap();
+
+        // A newer completed, bodied, pinned response that is not directly
+        // attached to the target does not preserve its history.
+        let mut parentless = response("key", "parentless-newer");
+        parentless.conversation_id = Some("conversation".into());
+        parentless.status = "completed".into();
+        parentless.response = Some(json!({"id": "parentless-newer", "output": []}));
+        parentless.backend_id = Some("backend-new".into());
+        db.insert_response(&parentless).await.unwrap();
+        assert!(!db.delete_response_if_safe("key", "first").await.unwrap());
+
+        // Neither does a newer active row, attached or not.
+        let mut active = response("key", "active-newer");
+        active.conversation_id = Some("conversation".into());
+        active.status = "in_progress".into();
+        db.insert_response(&active).await.unwrap();
+        assert!(!db.delete_response_if_safe("key", "first").await.unwrap());
+
+        // A directly attached completed, bodied successor without a backend
+        // pin is not usable either.
+        let mut unpinned = response("key", "unpinned-newer");
+        unpinned.conversation_id = Some("conversation".into());
+        unpinned.parent_response_id = Some("first".into());
+        unpinned.status = "completed".into();
+        unpinned.response = Some(json!({"id": "unpinned-newer", "output": []}));
+        db.insert_response(&unpinned).await.unwrap();
+        assert!(!db.delete_response_if_safe("key", "first").await.unwrap());
+
+        // Only a directly attached completed, bodied, backend-pinned
+        // successor authorizes the deletion.
+        let mut usable = response("key", "usable-newer");
+        usable.conversation_id = Some("conversation".into());
+        usable.parent_response_id = Some("first".into());
+        usable.status = "completed".into();
+        usable.response = Some(json!({"id": "usable-newer", "output": []}));
+        usable.backend_id = Some("backend-new".into());
+        db.insert_response(&usable).await.unwrap();
+        assert!(db.delete_response_if_safe("key", "first").await.unwrap());
+        assert!(db.load_response("key", "first").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -3179,6 +4188,7 @@ mod tests {
                 "child",
                 "completed",
                 Some(json!({"id": "child", "output": []})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3234,6 +4244,7 @@ mod tests {
                 Some(0),
                 Some(generation.as_str()),
                 true,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3654,6 +4665,7 @@ mod tests {
                 Some("conversation"),
                 "failed",
                 Some(json!({"id": "child", "status": "failed"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3683,6 +4695,7 @@ mod tests {
                 Some("conversation"),
                 "failed",
                 Some(json!({"id": "fresh", "status": "failed"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3734,6 +4747,7 @@ mod tests {
                 Some("conversation"),
                 "cancelled",
                 Some(json!({"id": "child", "status": "cancelled"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3778,7 +4792,8 @@ mod tests {
                 &[],
                 Some(before.version),
                 Some(before.generation.as_str()),
-                false
+                false,
+                TEST_RESPONSES_DAYS
             )
             .await
             .unwrap()
@@ -3833,6 +4848,7 @@ mod tests {
                 Some(0),
                 Some(generation.as_str()),
                 false,
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()
@@ -3876,9 +4892,15 @@ mod tests {
             None
         );
         assert!(
-            db.update_response("key", "response", "completed", Some(Value::Null))
-                .await
-                .is_err()
+            db.update_response(
+                "key",
+                "response",
+                "completed",
+                Some(Value::Null),
+                TEST_RESPONSES_DAYS
+            )
+            .await
+            .is_err()
         );
         assert!(
             db.update_response(
@@ -3886,6 +4908,7 @@ mod tests {
                 "response",
                 "completed",
                 Some(json!({"id": "response"})),
+                TEST_RESPONSES_DAYS,
             )
             .await
             .unwrap()

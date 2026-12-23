@@ -30,13 +30,18 @@ pub enum Error {
     MissingTerminalResponse,
     #[error("Responses output item `{item_type}` cannot be replayed: {reason}")]
     InvalidOutputItem { item_type: String, reason: String },
+    #[error(
+        "`item_reference` input items are not supported because the gateway cannot resolve them"
+    )]
+    UnsupportedItemReference,
 }
 
 /// The state-related fields of a Responses request.
 ///
 /// `store` follows the Responses API default of `true`; `background` follows
-/// its default of `false`. The caller can use `store` to decide whether the
-/// newly produced response should be retained by the gateway.
+/// its default of `false`. The forwarding layer preserves the legacy stateless
+/// pass-through for initial requests that omit or null `store`; explicit storage,
+/// background work, and continuations opt into gateway persistence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatefulRequest {
     pub previous_response_id: Option<String>,
@@ -242,22 +247,32 @@ fn replay_item_type(object: &Map<String, Value>) -> Result<&str, Error> {
 }
 
 fn output_item_to_input_with_context(item: &Value, context: ReplayContext) -> Result<Value, Error> {
-    let object = item
+    let mut object = item
         .as_object()
-        .ok_or_else(|| output_error("<non-object>", "item must be a JSON object"))?;
-    let item_type = replay_item_type(object)?;
-    let converted = match item_type {
-        "message" => convert_message(object, context),
-        "reasoning" => convert_reasoning(object),
+        .ok_or_else(|| output_error("<non-object>", "item must be a JSON object"))?
+        .clone();
+    let item_type = replay_item_type(&object)?.to_owned();
+    // Some engines serialize an optional output status as JSON null. It has
+    // the same meaning as an omitted status for these replayable item types.
+    if matches!(
+        item_type.as_str(),
+        "message" | "reasoning" | "function_call"
+    ) && object.get("status").is_some_and(Value::is_null)
+    {
+        object.remove("status");
+    }
+    let converted = match item_type.as_str() {
+        "message" => convert_message(&object, context),
+        "reasoning" => convert_reasoning(&object),
         _ => {
-            let schema = structured_schema(item_type)
-                .ok_or_else(|| output_error(item_type, "unsupported output item type"))?;
-            convert_structured_item(object, item_type, &schema, context)
+            let schema = structured_schema(&item_type)
+                .ok_or_else(|| output_error(&item_type, "unsupported output item type"))?;
+            convert_structured_item(&object, &item_type, &schema, context)
         }
     }?;
-    if !is_replay_item(item_type, context) {
+    if !is_replay_item(&item_type, context) {
         return Err(output_error(
-            item_type,
+            &item_type,
             "variant is not present in the selected replay input union",
         ));
     }
@@ -3090,6 +3105,7 @@ fn continuation_input_with_context(
     effective.extend(replayed);
     effective.extend(new_input);
     ensure_compaction_trigger_final(&effective)?;
+    validate_replay_input(&effective)?;
     Ok(effective)
 }
 
@@ -3150,6 +3166,26 @@ pub fn validate_stateful_fields(body: &Map<String, Value>) -> Result<StatefulReq
     })
 }
 
+/// Validates that a stored effective input can be replayed by a stateless
+/// engine. This is deliberately separate from initial request compatibility:
+/// a response may be retained even when a later continuation cannot use it.
+pub fn validate_replay_input(items: &[Value]) -> Result<(), Error> {
+    ensure_no_item_references(items)?;
+    normalize_response_input(&Value::Array(items.to_vec())).map(|_| ())
+}
+
+fn ensure_no_item_references(items: &[Value]) -> Result<(), Error> {
+    for item in items {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        if replay_item_type(object).ok() == Some("item_reference") {
+            return Err(Error::UnsupportedItemReference);
+        }
+    }
+    Ok(())
+}
+
 /// Makes a stateless upstream request body from a client request body.
 ///
 /// The client-only `previous_response_id` and `conversation` fields are removed.
@@ -3166,6 +3202,16 @@ pub fn upstream_body(
     effective_input: Option<&[Value]>,
 ) -> Result<Map<String, Value>, Error> {
     validate_stateful_fields(body)?;
+    match body.get("input") {
+        Some(Value::Array(items)) => ensure_no_item_references(items)?,
+        Some(item @ Value::Object(_)) => {
+            ensure_no_item_references(std::slice::from_ref(item))?;
+        }
+        _ => {}
+    }
+    if let Some(effective_input) = effective_input {
+        ensure_no_item_references(effective_input)?;
+    }
     let mut upstream = body.clone();
     upstream.remove("previous_response_id");
     upstream.remove("conversation");
@@ -3500,6 +3546,36 @@ mod tests {
                 "content": [{"type": "input_text", "text": "hello"}]
             })
         );
+    }
+
+    #[test]
+    fn treats_null_output_status_as_omitted() {
+        for item in [
+            json!({
+                "id": "msg_null",
+                "type": "message",
+                "role": "assistant",
+                "status": null,
+                "content": [{
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": [],
+                    "logprobs": []
+                }]
+            }),
+            json!({"id": "reasoning_null", "type": "reasoning", "status": null, "summary": []}),
+            json!({
+                "id": "call_null",
+                "type": "function_call",
+                "call_id": "call_null",
+                "name": "lookup",
+                "arguments": "{}",
+                "status": null
+            }),
+        ] {
+            let converted = output_item_to_response_input(&item).unwrap();
+            assert!(converted.get("status").is_none(), "{converted}");
+        }
     }
 
     #[test]
@@ -4346,9 +4422,9 @@ mod tests {
         let invalid = json!({
             "type": "function_call",
             "call_id": "call_1",
-            "name": "lookup",
+            "name": null,
             "arguments": "{}",
-            "status": null
+            "status": "completed"
         });
         assert!(output_item_to_input(&invalid).is_err());
 
@@ -5038,6 +5114,28 @@ mod tests {
         assert_eq!(upstream["background"], false);
         let background = upstream_body(&object(json!({"background": true})), None).unwrap();
         assert_eq!(background["background"], false);
+
+        for input in [
+            json!([{"type": "item_reference", "id": "item_1"}]),
+            json!([{"id": "item_1"}]),
+        ] {
+            let body = object(json!({"input": input}));
+            assert!(matches!(
+                upstream_body(&body, None),
+                Err(Error::UnsupportedItemReference)
+            ));
+        }
+        let body = object(json!({"input": {"type": "item_reference", "id": "item_1"}}));
+        assert!(matches!(
+            upstream_body(&body, None),
+            Err(Error::UnsupportedItemReference)
+        ));
+        let body = object(json!({"input": "new"}));
+        let effective = [json!({"type": "item_reference", "id": "item_1"})];
+        assert!(matches!(
+            upstream_body(&body, Some(&effective)),
+            Err(Error::UnsupportedItemReference)
+        ));
     }
 
     #[test]

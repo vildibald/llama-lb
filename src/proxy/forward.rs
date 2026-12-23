@@ -16,7 +16,7 @@ use futures::{Stream, StreamExt, stream};
 use http_body_util::LengthLimitError;
 use rand::{RngExt, distr::Alphanumeric};
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     effort::{self, Effort, Step},
@@ -30,7 +30,7 @@ use crate::{
     health,
     metrics::{Recording, Splitter, data},
     router::{self, EndpointKind, Plan, RouteKind, SlotGuard},
-    state::{App, Caller},
+    state::{App, Caller, InsertionStatus, ResponseOwner, ResponseRegistry},
 };
 
 const TARGET_HEADER: HeaderName = HeaderName::from_static("x-llama-lb-target");
@@ -43,8 +43,8 @@ const MAX_RESPONSE_OPERATION: usize = 32 << 20;
 const EFFORT_HEADER: HeaderName = HeaderName::from_static("x-llama-lb-effort");
 
 /// Serializes continuation preparation and reservation. A reserved active row
-/// fences later conversation readers; paths without such a row transfer this
-/// guard to their response body or background task for the full operation.
+/// fences later conversation readers; foreground paths transfer this guard to
+/// their response body. Background admission and detached tasks do not hold it.
 static STATEFUL_PREPARATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type PreparationGuard = tokio::sync::MutexGuard<'static, ()>;
 
@@ -92,10 +92,25 @@ pub async fn handle(
     headers: &HeaderMap,
     body: Body,
 ) -> Response {
-    match forward(app, endpoint, headers, body).await {
-        Ok(response) => response,
-        Err(error) => error.response(endpoint.api),
+    if *app.shutdown.borrow() {
+        return shutdown_error().response(endpoint.api);
     }
+    let mut shutdown = app.shutdown.subscribe();
+    tokio::select! {
+        () = async { let _ = shutdown.wait_for(|stop| *stop).await; } => {
+            shutdown_error().response(endpoint.api)
+        }
+        result = forward(app, endpoint, headers, body) => {
+            match result {
+                Ok(response) => response,
+                Err(error) => error.response(endpoint.api),
+            }
+        }
+    }
+}
+
+fn shutdown_error() -> ApiError {
+    ApiError::Unavailable("the server is shutting down".to_owned())
 }
 
 // The preparation guard covers only the critical section that reconstructs and
@@ -196,7 +211,7 @@ async fn forward(
             } else {
                 match stateful {
                     Some(state) if state.store && state.streaming => state
-                        .stream(app, &caller, upstream, &recording)
+                        .stream(app, &caller, upstream, &recording, &mut pending_cleanup)
                         .await
                         .map(|(upstream, capture)| (upstream, slot, hide_usage, capture)),
                     Some(state) if state.store => state
@@ -216,7 +231,14 @@ async fn forward(
             if let Some(cleanup) = pending_cleanup.as_mut() {
                 cleanup.disarm();
             }
-            Ok(respond(upstream, slot, hide_usage, capture, recording))
+            Ok(respond(
+                upstream,
+                slot,
+                hide_usage,
+                capture,
+                recording,
+                app.shutdown.subscribe(),
+            ))
         }
         Err(error) => {
             if let Some(cleanup) = pending_cleanup.take() {
@@ -346,9 +368,13 @@ fn routing_model<'a>(
         .ok_or_else(|| {
             ApiError::ResponseConflict("the stored response backend is not configured".to_owned())
         })?;
-    caller.snapshot.model(&backend.model).ok_or_else(|| {
+    let model = caller.snapshot.model(&backend.model).ok_or_else(|| {
         ApiError::ResponseConflict("the stored response backend has no configured model".to_owned())
-    })
+    })?;
+    if !caller.key.allows(&model.name) {
+        return Err(ApiError::ModelNotFound(model.name.clone()));
+    }
+    Ok(model)
 }
 
 /// Makes a stream end with its token counts. Returns whether that was our wish and not the client's.
@@ -410,18 +436,21 @@ async fn count(
 }
 
 /// A compaction operation must contain the compaction item itself, not an
-/// ordinary Responses output which happens to have a usage object.
+/// ordinary Responses output which happens to have a usage object. The result
+/// may also retain valid messages and tool-call items around that item.
 fn validate_compaction_items(answer: &Value) -> Result<(), ApiError> {
     let items = responses::output_items(answer).map_err(|_| invalid_upstream())?;
-    let [item] = items else {
-        return Err(invalid_upstream());
-    };
-    if item.get("type").and_then(Value::as_str) != Some("compaction") {
+    if !items
+        .iter()
+        .any(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))
+    {
         return Err(invalid_upstream());
     }
-    // Reuse the existing item validation rather than accepting a merely
-    // correctly named object with missing or malformed required fields.
-    responses::output_item_to_response_input(item).map_err(|_| invalid_upstream())?;
+    // Reuse the existing item validation rather than accepting merely correctly
+    // named objects with missing or malformed required fields.
+    for item in items {
+        responses::output_item_to_response_input(item).map_err(|_| invalid_upstream())?;
+    }
     Ok(())
 }
 
@@ -508,6 +537,7 @@ struct Stateful {
     streaming: bool,
     background: bool,
     store: bool,
+    responses_days: u32,
     created_at: i64,
     parent_response_id: Option<String>,
     conversation_id: Option<String>,
@@ -532,42 +562,68 @@ enum CleanupAttempt {
 
 /// Owns cleanup for a response row from before insertion through terminal
 /// persistence. The guard is deliberately armed before the first database await.
+/// Its registry entry survives drop/retry handoffs until the row is terminal or
+/// the insertion is known not to have created an owned row.
 struct PendingCleanup {
     db: Db,
+    responses: Arc<ResponseRegistry>,
+    owner: ResponseOwner,
     state: Stateful,
     row: NewResponse,
     armed: bool,
-    /// Whether an owned background task is already awaiting retries in place.
-    background_retry: bool,
 }
 
 impl PendingCleanup {
-    const fn new(db: Db, state: Stateful, row: NewResponse) -> Self {
-        Self {
-            db,
+    /// Registers a reservation before insertion. `None` means shutdown has
+    /// closed admissions, so no insert should be started.
+    fn new(app: &App, state: Stateful, row: NewResponse) -> Option<Self> {
+        let snapshot = state.snapshot("failed", row.response.as_ref());
+        let owner = app
+            .responses
+            .register_response(row.clone(), snapshot, state.responses_days)?;
+        Some(Self {
+            db: app.db.clone(),
+            responses: app.responses.clone(),
+            owner,
             state,
             row,
             armed: true,
-            background_retry: false,
+        })
+    }
+
+    fn mark_insertion(&self, status: InsertionStatus) {
+        self.responses.mark_insertion(self.owner, status);
+    }
+
+    fn disarm(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.responses.clear_cleanup_schedule(self.owner);
+            self.responses.unregister_response(self.owner);
         }
     }
 
-    const fn disarm(&mut self) {
+    /// Stops this guard without forgetting the row. Shutdown can still claim it
+    /// if an attachment change made normal cleanup unsafe.
+    fn retain_owner(&mut self) {
         self.armed = false;
+        self.responses.clear_cleanup_schedule(self.owner);
     }
 
     async fn cleanup_once(&mut self, snapshot: Value) -> CleanupAttempt {
         if !self.armed {
             return CleanupAttempt::Cleaned;
         }
-        let attempt = finalize_failed(&self.db, &self.row, snapshot).await;
+        self.responses.update_snapshot(self.owner, snapshot.clone());
+        let attempt =
+            finalize_failed(&self.db, &self.row, snapshot, self.state.responses_days).await;
         match attempt {
             CleanupAttempt::Cleaned => self.disarm(),
             CleanupAttempt::Retry => {}
             CleanupAttempt::Unsafe => {
                 // Changing attachments is not a transient database failure. Do
                 // not overwrite a row which may now belong to another turn.
-                self.disarm();
+                self.retain_owner();
                 tracing::warn!(
                     response_id = self.row.id,
                     "refusing to clean up a Responses row with changed attachments"
@@ -577,43 +633,76 @@ impl PendingCleanup {
         attempt
     }
 
-    /// Hands a transient failure to a task which owns an armed guard. If no
-    /// runtime is available, leave this guard armed for Drop to report it.
+    /// Hands a transient failure to a registered task which owns the same
+    /// registry entry. If shutdown has started, leave the guard armed for the
+    /// drain instead of detaching untracked work.
     fn retry(&mut self) -> bool {
         if !self.armed {
             return true;
         }
-        if self.state.background && self.background_retry {
-            // Once an owned background task is awaiting retries in place, a
-            // detached retry would outlive BackgroundFinish and leave an active
-            // row without a local owner. Cancellation and deletion claim the
-            // row before aborting the task, so Drop must not detach more work.
-            // Before this point (notably setup cancellation), retain the old
-            // drop-time cleanup so an inserted queued row is not leaked.
-            self.disarm();
+        if self.responses.is_closing() {
             return true;
         }
-        let db = self.db.clone();
-        let state = self.state.clone();
-        let row = self.row.clone();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return false;
         };
-        self.disarm();
-        runtime.spawn(async move {
-            let mut cleanup = Self::new(db, state, row);
+        // Spawning from `Drop` while tokio is shutting a task down can drop
+        // the new task synchronously, whose guard would retry and spawn
+        // again, recursing until the stack overflows. Claim the handoff
+        // once per owner; the spawned task releases the claim when it
+        // actually starts, so an abort during real work can hand off again.
+        if !self.responses.try_schedule_cleanup(self.owner) {
+            self.armed = false;
+            return true;
+        }
+        let task_id = self.responses.allocate_task();
+        let responses = self.responses.clone();
+        let finish = responses.task_finish(task_id);
+        let mut cleanup = Self {
+            db: self.db.clone(),
+            responses: self.responses.clone(),
+            owner: self.owner,
+            state: self.state.clone(),
+            row: self.row.clone(),
+            armed: true,
+        };
+        // Transfer ownership without unregistering the row. The new task owns
+        // the only armed guard from this point onward.
+        self.armed = false;
+        let (start_sender, start_receiver) = oneshot::channel();
+        let task = runtime.spawn(async move {
+            let _finish = finish;
+            // Registration happens before this signal. If the sender was
+            // dropped, still run cleanup rather than abandoning the row.
+            let _ = start_receiver.await;
+            responses.clear_cleanup_schedule(cleanup.owner);
             cleanup.retry_loop().await;
         });
+        if task.is_finished() {
+            // The future was dropped synchronously during spawn (tokio
+            // shutting a task down while its runtime task list is closed),
+            // so it will never clear the claim itself. Do not register a
+            // dead handle; the owner stays registered for the drain.
+            self.responses.clear_cleanup_schedule(self.owner);
+        } else if !self.responses.register_cleanup(task_id, self.owner, task) {
+            // A rejected registration means the task was aborted before its
+            // start signal. The guard's Drop leaves the owner registered
+            // for the drain; release the claim so that path stays visible.
+            self.responses.clear_cleanup_schedule(self.owner);
+        }
+        let _ = start_sender.send(());
         true
     }
 
     async fn retry_loop(&mut self) {
+        let mut delay = Duration::from_millis(50);
         loop {
             let snapshot = self.state.snapshot("failed", self.row.response.as_ref());
             match self.cleanup_once(snapshot).await {
                 CleanupAttempt::Cleaned | CleanupAttempt::Unsafe => return,
                 CleanupAttempt::Retry => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(5));
                 }
             }
         }
@@ -625,10 +714,9 @@ impl PendingCleanup {
         self.row.response = Some(snapshot.clone());
         if self.cleanup_once(snapshot).await == CleanupAttempt::Retry {
             if self.state.background {
-                // Keep the registered JoinHandle alive until the row reaches a
-                // terminal state. This also makes cancellation and deletion
-                // wait for, or abort, the actual cleanup owner.
-                self.background_retry = true;
+                // Keep the registered background JoinHandle alive until the row
+                // reaches a terminal state. If that task is aborted, Drop hands
+                // the same owner to a registered cleanup task (unless draining).
                 self.retry_loop().await;
             } else if !self.retry() {
                 tracing::warn!(
@@ -660,6 +748,7 @@ struct StatefulCapture {
     cleanup: PendingCleanup,
     snapshot: Option<Value>,
     output: BTreeMap<usize, Value>,
+    done_output: HashSet<usize>,
     pending_terminal: Option<PendingTerminal>,
     invalid: bool,
     finished: bool,
@@ -747,16 +836,26 @@ impl StatefulCapture {
     }
 
     fn terminal_output(&self, response: &mut Value) -> Result<(), responses::Error> {
-        let captured = (!self.output.is_empty())
-            .then(|| Value::Array(self.output.values().cloned().collect::<Vec<_>>()));
+        let completed = response.get("status").and_then(Value::as_str) == Some("completed");
+        let captured = self
+            .output
+            .iter()
+            .filter(|(index, _)| !completed || self.done_output.contains(index))
+            .map(|(_, item)| item.clone())
+            .collect::<Vec<_>>();
+        let captured = (!captured.is_empty()).then(|| Value::Array(captured));
         match response.get("output") {
             None => {
                 response["output"] = captured.ok_or(responses::Error::MissingOutput)?;
             }
             Some(Value::Array(items)) => {
                 let empty = items.is_empty();
-                if empty && let Some(output) = captured {
-                    response["output"] = output;
+                if empty && !self.output.is_empty() {
+                    if let Some(output) = captured {
+                        response["output"] = output;
+                    } else if completed {
+                        return Err(responses::Error::MissingOutput);
+                    }
                 }
             }
             Some(_) => return Err(responses::Error::MissingOutput),
@@ -791,6 +890,9 @@ impl StatefulCapture {
                 return None;
             };
             self.output.insert(index, item.clone());
+            if kind == Some("response.output_item.done") {
+                self.done_output.insert(index);
+            }
         }
 
         if let Some(terminal) = terminal_event(&event) {
@@ -812,7 +914,7 @@ impl StatefulCapture {
             };
             let expected = terminal_status(terminal);
             match reported_status {
-                None => response["status"] = expected.into(),
+                None | Some(Value::Null) => response["status"] = expected.into(),
                 Some(Value::String(status)) if status == expected => {}
                 Some(_) => {
                     self.invalid = true;
@@ -1094,6 +1196,7 @@ async fn finalize_failed_for(
     id: &str,
     expected_parent_response_id: Option<&str>,
     expected_conversation_id: Option<&str>,
+    responses_days: u32,
     snapshot: Value,
 ) -> CleanupAttempt {
     let updated = match db
@@ -1104,6 +1207,7 @@ async fn finalize_failed_for(
             expected_conversation_id,
             "failed",
             Some(snapshot.clone()),
+            responses_days,
         )
         .await
     {
@@ -1151,6 +1255,7 @@ async fn finalize_failed_for(
             current.conversation_id.as_deref(),
             "failed",
             Some(snapshot),
+            responses_days,
         )
         .await
     {
@@ -1163,13 +1268,19 @@ async fn finalize_failed_for(
     }
 }
 
-async fn finalize_failed(db: &Db, pending: &NewResponse, snapshot: Value) -> CleanupAttempt {
+async fn finalize_failed(
+    db: &Db,
+    pending: &NewResponse,
+    snapshot: Value,
+    responses_days: u32,
+) -> CleanupAttempt {
     finalize_failed_for(
         db,
         &pending.api_key_id,
         &pending.id,
         pending.parent_response_id.as_deref(),
         pending.conversation_id.as_deref(),
+        responses_days,
         snapshot,
     )
     .await
@@ -1327,6 +1438,7 @@ struct StatefulEventState<S> {
     capture: StatefulCapture,
     pending: VecDeque<Vec<u8>>,
     ended: bool,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl<S, E> StatefulEventState<S>
@@ -1353,7 +1465,19 @@ where
             if self.ended {
                 return None;
             }
-            match self.upstream.next().await {
+            let next = tokio::select! {
+                _ = self.shutdown.wait_for(|stop| *stop) => {
+                    // Shutdown claims the row before aborting local owners. End
+                    // this body so graceful HTTP shutdown can finish; dropping
+                    // the capture leaves its registered owner for the drain.
+                    self.capture.finished = true;
+                    self.ended = true;
+                    self.pending.clear();
+                    return None;
+                }
+                next = self.upstream.next() => next,
+            };
+            match next {
                 Some(Ok(chunk)) => self.pending.extend(self.splitter.push(&chunk)),
                 Some(Err(error)) => {
                     self.ended = true;
@@ -1375,6 +1499,7 @@ where
 fn stateful_events<S, E>(
     upstream: S,
     capture: StatefulCapture,
+    shutdown: watch::Receiver<bool>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>>
 where
     S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
@@ -1387,6 +1512,7 @@ where
             capture,
             pending: VecDeque::new(),
             ended: false,
+            shutdown,
         },
         |mut state| async move { state.next_output().await.map(|output| (output, state)) },
     )
@@ -1421,8 +1547,15 @@ async fn prepare_responses(
     }
     // A null prompt has no upstream meaning and some stateless engines reject it.
     body.remove("prompt");
+    let store_explicit = body.get("store").is_some_and(|value| !value.is_null());
     let mut state =
         responses::validate_stateful_fields(body).map_err(|error| request_error(&error))?;
+    // Before gateway stateful emulation was opt-in, an omitted store was a
+    // stateless pass-through. Keep that compatibility for initial requests;
+    // explicit storage, background work, and continuations still opt in.
+    if !store_explicit && !state.is_continuation() && !state.background {
+        state.store = false;
+    }
     if operation {
         // These operations are stateless even though Responses creation defaults
         // to store=true. Continuations still reconstruct their stored history.
@@ -1615,6 +1748,7 @@ async fn prepare_responses(
         streaming,
         background: state.background,
         store: state.store,
+        responses_days: app.live.snapshot().config().retention.responses,
         created_at: now_ms() / 1000,
         parent_response_id,
         conversation_id,
@@ -1697,6 +1831,15 @@ fn append_replayable_input(history: &[Value], new_input: &[Value]) -> Result<Vec
             "compaction_trigger must be the final input item".to_owned(),
         ));
     }
+    responses::validate_replay_input(&effective).map_err(|error| {
+        if matches!(&error, responses::Error::UnsupportedItemReference) {
+            request_error(&error)
+        } else {
+            ApiError::ResponseConflict(
+                "the stored conversation contains items that cannot be replayed".to_owned(),
+            )
+        }
+    })?;
     Ok(effective)
 }
 
@@ -1860,6 +2003,7 @@ impl Stateful {
         caller: &Caller,
         upstream: reqwest::Response,
         recording: &Recording,
+        cleanup: &mut Option<PendingCleanup>,
     ) -> Result<(reqwest::Response, Option<StatefulCapture>), ApiError> {
         if !upstream.status().is_success() {
             let mut row = self.row(caller, recording);
@@ -1877,15 +2021,17 @@ impl Stateful {
         let mut pending = self.row(caller, recording);
         "in_progress".clone_into(&mut pending.status);
         // The reservation guard remains the sole cleanup owner across this
-        // await. Only after a successful update do we transfer ownership to the
-        // capture; there is no await between construction and the caller's
-        // disarm, so cancellation cannot leave both guards armed.
+        // await. Only after a successful update do we transfer that same guard
+        // to the capture; on error it remains in `cleanup` for the caller.
         self.update_pending(app, &pending).await?;
         let capture = StatefulCapture {
             state: self.clone(),
-            cleanup: PendingCleanup::new(app.db.clone(), self.clone(), pending),
+            cleanup: cleanup
+                .take()
+                .expect("stored streaming response has a reservation"),
             snapshot: None,
             output: BTreeMap::new(),
+            done_output: HashSet::new(),
             pending_terminal: None,
             invalid: false,
             finished: false,
@@ -1941,6 +2087,7 @@ impl Stateful {
             &self.id,
             self.parent_response_id.as_deref(),
             self.conversation_id.as_deref(),
+            self.responses_days,
             snapshot,
         )
         .await;
@@ -1983,33 +2130,68 @@ impl Stateful {
         if self.streaming {
             "in_progress".clone_into(&mut row.status);
         }
-        let mut cleanup = PendingCleanup::new(app.db.clone(), self.clone(), row.clone());
-        match app
-            .db
-            .insert_response_reserved(
-                &row,
-                self.conversation_version,
-                self.conversation_generation.as_deref(),
-            )
-            .await
-        {
-            Ok(true) => Ok(cleanup),
-            Ok(false) => {
-                // No row was inserted. Disarm the drop guard so it cannot clean
-                // up a row owned by another request with a colliding ID.
-                cleanup.disarm();
-                Err(ApiError::ResponseConflict(
-                    "the conversation changed or another response is active".to_owned(),
-                ))
+        let Some(mut cleanup) = PendingCleanup::new(app, self.clone(), row.clone()) else {
+            return Err(shutdown_error());
+        };
+        let owner = cleanup.owner;
+        let db = app.db.clone();
+        let state = self.clone();
+        let task_id = app.responses.allocate_task();
+        let responses = app.responses.clone();
+        let finish = responses.task_finish(task_id);
+        let (start_sender, start_receiver) = oneshot::channel();
+        let (result_sender, result_receiver) = oneshot::channel();
+        // The insertion task owns the guard until it is explicitly transferred
+        // to the handler. Dropping the handler only drops the result receiver;
+        // the task still waits for the database outcome and cleans up a row it
+        // inserted if no receiver remains.
+        let task = tokio::spawn(async move {
+            let _finish = finish;
+            let _ = start_receiver.await;
+            match db
+                .insert_response_reserved(
+                    &row,
+                    state.conversation_version,
+                    state.conversation_generation.as_deref(),
+                )
+                .await
+            {
+                Ok(true) => {
+                    cleanup.mark_insertion(InsertionStatus::Inserted);
+                    let result = Ok(cleanup);
+                    if let Err(result) = result_sender.send(result)
+                        && let Ok(cleanup) = result
+                    {
+                        cleanup.cleanup().await;
+                    }
+                }
+                Ok(false) => {
+                    // No row was inserted by this request. Never finalize a
+                    // pre-existing row which happens to have the same ID.
+                    cleanup.mark_insertion(InsertionStatus::Rejected);
+                    cleanup.disarm();
+                    let _ = result_sender.send(Err(ApiError::ResponseConflict(
+                        "the conversation changed or another response is active".to_owned(),
+                    )));
+                }
+                Err(error) => {
+                    // An insert error does not prove ownership. In particular,
+                    // a unique collision may belong to another request.
+                    cleanup.mark_insertion(InsertionStatus::Failed);
+                    cleanup.disarm();
+                    let _ = result_sender.send(Err(state_db(&error)));
+                }
             }
-            Err(error) => {
-                // An insert error does not prove that this request owns a row;
-                // a unique collision may belong to another request. Never run
-                // cleanup without confirmed insertion ownership.
-                cleanup.disarm();
-                Err(state_db(&error))
-            }
+        });
+        if !app.responses.register_insertion(task_id, owner, task) {
+            return Err(shutdown_error());
         }
+        let _ = start_sender.send(());
+        result_receiver.await.unwrap_or_else(|_| {
+            Err(ApiError::Unavailable(
+                "the response reservation task ended without a result".to_owned(),
+            ))
+        })
     }
 
     /// Updates the row reserved before generation with its selected backend.
@@ -2049,10 +2231,11 @@ impl Stateful {
         // partial or otherwise non-replayable item is raw terminal data, not
         // history which may be replayed into a later completed response.
         let converted_output = if response_status == "completed" {
-            Some(
-                responses::output_to_response_input_items(output)
-                    .map_err(|_| invalid_upstream())?,
-            )
+            match responses::output_to_response_input_items(output) {
+                Ok(converted) => Some(converted),
+                Err(error) if non_replayable_output_error(&error) => None,
+                Err(_) => return Err(invalid_upstream()),
+            }
         } else {
             None
         };
@@ -2073,9 +2256,9 @@ impl Stateful {
                 // input/output must not become history for an older completed
                 // continuation tip.
                 if response_status == "completed" {
-                    let converted = converted_output
-                        .as_ref()
-                        .expect("completed output was converted above");
+                    // Unknown output is retained verbatim for retrieval, but a
+                    // later continuation will reject it during replay validation.
+                    let converted = converted_output.as_deref().unwrap_or(output);
                     if has_nonfinal_compaction_trigger(self.new_input.iter().chain(converted)) {
                         return Err(invalid_upstream());
                     }
@@ -2119,6 +2302,7 @@ impl Stateful {
                 self.conversation_version,
                 self.conversation_generation.as_deref(),
                 true,
+                self.responses_days,
             )
             .await
             .map_err(|error| state_db(&error))
@@ -2132,20 +2316,6 @@ impl Stateful {
             )),
             Err(error) => Err(error),
         }
-    }
-}
-
-/// Unregisters a detached task even when its future is aborted or panics.
-struct BackgroundFinish {
-    app: Arc<App>,
-    api_key_id: String,
-    response_id: String,
-}
-
-impl Drop for BackgroundFinish {
-    fn drop(&mut self) {
-        self.app
-            .finish_background(&self.api_key_id, &self.response_id);
     }
 }
 
@@ -2203,6 +2373,10 @@ async fn start_background(
     state: Stateful,
     preparation: Option<PreparationGuard>,
 ) -> Result<Response, ApiError> {
+    // Admission can wait for a backend slot. Do not hold the process-wide
+    // preparation lock while waiting; the database reservation below remains
+    // the conversation fence.
+    drop(preparation);
     // Admission precedes both durable state and task creation. If no slot is
     // available, the caller gets Busy and there is nothing to clean up.
     let admission = match admit_background(caller, endpoint, headers, &body, &state).await {
@@ -2227,75 +2401,85 @@ async fn start_background(
     );
     row.status = "queued".into();
     row.response = Some(snapshot.clone());
-    // The row can become visible before the task is registered. Keep an
-    // active-only cleanup guard armed across that entire interval.
-    let mut cleanup = PendingCleanup::new(app.db.clone(), state.clone(), row.clone());
-    match app
-        .db
-        .insert_response_reserved(
-            &row,
-            state.conversation_version,
-            state.conversation_generation.as_deref(),
-        )
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            cleanup.disarm();
-            let error = ApiError::ResponseConflict(
-                "the conversation changed or another response is active".to_owned(),
-            );
-            finish_background_start_error(recording, &error);
-            return Err(error);
-        }
-        Err(error) => {
-            // Do not finalize a pre-existing row after an unconfirmed insert.
-            cleanup.disarm();
-            let error = state_db(&error);
-            finish_background_start_error(recording, &error);
-            return Err(error);
-        }
-    }
-
-    // Do not let the task run before its join handle is visible to cancellation.
-    let (start_sender, start_receiver) = oneshot::channel();
-    let task_app = Arc::clone(app);
-    let finish = BackgroundFinish {
-        app: Arc::clone(app),
-        api_key_id: caller.key.id.clone(),
-        response_id: state.id.clone(),
+    let Some(mut cleanup) = PendingCleanup::new(app, state.clone(), row.clone()) else {
+        let error = shutdown_error();
+        finish_background_start_error(recording, &error);
+        return Err(error);
     };
+    let owner = cleanup.owner;
+    let response_id = state.id.clone();
+    let task_id = app.responses.allocate_task();
+    let responses = app.responses.clone();
+    let finish = responses.task_finish(task_id);
+    let (start_sender, start_receiver) = oneshot::channel();
+    let (result_sender, result_receiver) = oneshot::channel();
+    let task_app = Arc::clone(app);
     let task_caller = caller.clone();
     let task_headers = headers.clone();
-    let response_id = state.id.clone();
+    let db = app.db.clone();
+    // Register the background handle before starting insertion. The task keeps
+    // running if the creation handler is dropped: a successful insertion then
+    // becomes ordinary owned background work rather than an orphaned row.
     let task = tokio::spawn(async move {
         let _finish = finish;
-        // Keep the reservation guard with the task. It is disarmed only after
-        // a confirmed terminal save. Registered retries stay in this task;
-        // setup cancellation retains Drop's safe cleanup retry.
-        if start_receiver.await.is_err() {
-            return;
+        let _ = start_receiver.await;
+        match db
+            .insert_response_reserved(
+                &row,
+                state.conversation_version,
+                state.conversation_generation.as_deref(),
+            )
+            .await
+        {
+            Ok(true) => {
+                cleanup.mark_insertion(InsertionStatus::Inserted);
+                // A dropped creation receiver does not cancel admitted work.
+                let _ = result_sender.send(Ok(()));
+                BackgroundRun {
+                    app: task_app,
+                    caller: task_caller,
+                    endpoint,
+                    headers: task_headers,
+                    body,
+                    recording,
+                    state,
+                    admission: Some(admission),
+                    cleanup,
+                }
+                .run()
+                .await;
+            }
+            Ok(false) => {
+                cleanup.mark_insertion(InsertionStatus::Rejected);
+                cleanup.disarm();
+                let error = ApiError::ResponseConflict(
+                    "the conversation changed or another response is active".to_owned(),
+                );
+                let _ = result_sender.send(Err(error.clone()));
+                finish_background_start_error(recording, &error);
+            }
+            Err(error) => {
+                // Do not finalize a pre-existing row after an unconfirmed
+                // insert; it may be another request's collision.
+                cleanup.mark_insertion(InsertionStatus::Failed);
+                cleanup.disarm();
+                let error = state_db(&error);
+                let _ = result_sender.send(Err(error.clone()));
+                finish_background_start_error(recording, &error);
+            }
         }
-        BackgroundRun {
-            app: task_app,
-            caller: task_caller,
-            endpoint,
-            headers: task_headers,
-            body,
-            recording,
-            state,
-            admission: Some(admission),
-            cleanup,
-        }
-        .run()
-        .await;
     });
-    app.register_background(&caller.key.id, &response_id, task);
-    // The registered active row now provides the continuation fence. The
-    // preparation lock is not needed by the detached upstream task.
-    drop(preparation);
+    if !app.register_background(&caller.key.id, &response_id, owner, task_id, task) {
+        return Err(shutdown_error());
+    }
     let _ = start_sender.send(());
-    Ok(Json(snapshot).into_response())
+    match result_receiver.await {
+        Ok(Ok(())) => Ok(Json(snapshot).into_response()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(ApiError::Unavailable(
+            "the background reservation task ended without a result".to_owned(),
+        )),
+    }
 }
 
 struct BackgroundRun {
@@ -2376,16 +2560,31 @@ impl BackgroundRun {
     }
 }
 
+fn non_replayable_output_error(error: &responses::Error) -> bool {
+    matches!(
+        error,
+        responses::Error::InvalidOutputItem { reason, .. }
+            if reason.contains("unsupported output item type")
+                || reason.contains("variant is not present in the selected replay input union")
+    )
+}
+
 fn response_parts(response: &Value) -> Result<(Vec<Value>, String), ApiError> {
     if !response.is_object() {
         return Err(invalid_upstream());
     }
-    let status = response
-        .get("status")
-        .and_then(Value::as_str)
-        .filter(|status| matches!(*status, "completed" | "failed" | "incomplete" | "cancelled"))
-        .ok_or_else(invalid_upstream)?
-        .to_owned();
+    let status = match response.get("status") {
+        None | Some(Value::Null) => "completed".to_owned(),
+        Some(Value::String(status))
+            if matches!(
+                status.as_str(),
+                "completed" | "failed" | "incomplete" | "cancelled"
+            ) =>
+        {
+            status.clone()
+        }
+        Some(_) => return Err(invalid_upstream()),
+    };
     // SSE terminal normalization already supplies this default. Apply the same
     // rule to whole responses, while completed responses still require output.
     let output = if response.get("output").is_none() && status != "completed" {
@@ -2616,6 +2815,7 @@ fn respond(
     hide_usage: bool,
     capture: Option<StatefulCapture>,
     mut recording: Recording,
+    shutdown: watch::Receiver<bool>,
 ) -> Response {
     let record = &mut recording.record;
     record.status = upstream.status().as_u16();
@@ -2626,7 +2826,7 @@ fn respond(
         route,
     );
     *response.body_mut() = if let Some(capture) = capture {
-        let events = stateful_events(upstream.bytes_stream(), capture);
+        let events = stateful_events(upstream.bytes_stream(), capture, shutdown);
         relay::body(
             events,
             Format::Events {
@@ -2699,6 +2899,7 @@ mod tests {
             streaming: false,
             background: false,
             store: true,
+            responses_days: 30,
             created_at: 0,
             parent_response_id: None,
             conversation_id: conversation_id.map(str::to_owned),
@@ -2771,16 +2972,19 @@ mod tests {
     }
 
     #[test]
-    fn response_parts_requires_an_explicit_valid_terminal_shape() {
+    fn response_parts_defaults_missing_status_and_rejects_invalid_shapes() {
         for response in [
-            json!({"output": []}),
-            json!({"output": [], "status": null}),
             json!({"output": [], "status": 7}),
             json!({"output": [], "status": "in_progress"}),
             json!([]),
             json!({"status": "completed"}),
         ] {
             assert!(response_parts(&response).is_err(), "{response}");
+        }
+        for response in [json!({"output": []}), json!({"output": [], "status": null})] {
+            let (output, status) = response_parts(&response).unwrap();
+            assert_eq!(output, Vec::<Value>::new());
+            assert_eq!(status, "completed");
         }
         let (output, status) = response_parts(&json!({
             "output": [{"type": "message"}],
@@ -2827,6 +3031,45 @@ mod tests {
                 "in_progress"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn completed_standalone_keeps_unknown_output_for_retrieval() {
+        let (db, _dir) = crate::db::testing::temp_db().await;
+        let state = storage_state("resp_unknown_output", None, None, None);
+        let row = active_row(&state);
+        db.insert_response(&row).await.unwrap();
+        let output = json!([{"type": "future_item", "value": 1}]);
+        let response = json!({
+            "id": state.id,
+            "status": "completed",
+            "output": output
+        });
+        state
+            .save_response_with_cleanup(
+                &db,
+                &row,
+                &response,
+                output.as_array().unwrap(),
+                "completed",
+            )
+            .await
+            .unwrap();
+        let stored = db
+            .load_response("laptop", &state.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, "completed");
+        assert_eq!(stored.response.as_ref().unwrap()["output"], output);
+        assert!(
+            crate::proxy::responses::validate_replay_input(
+                stored.response.as_ref().unwrap()["output"]
+                    .as_array()
+                    .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2972,5 +3215,35 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(current.status, "in_progress");
+    }
+
+    #[tokio::test]
+    async fn cancelling_reservation_waits_for_insert_and_cleans_committed_row() {
+        let server = crate::testing::TestServer::start(|_| {}).await;
+        let state = storage_state("resp_cancel_reservation", None, None, None);
+        let id = state.id.clone();
+        // Hold the SQLite writer so the insertion cannot finish before the
+        // outer reservation future is cancelled.
+        let tx = server.app.db.begin_write().await.unwrap();
+        let app = server.app.clone();
+        let task = tokio::spawn(async move {
+            let caller = app.caller(crate::testing::KEY).unwrap();
+            let recording = Recording::new(&app.metrics, &caller.key.id, Api::Responses);
+            let _ = state.reserve(&app, &caller, &recording).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        task.abort();
+        let _ = task.await;
+        tx.commit().await.unwrap();
+
+        for _ in 0..500 {
+            if let Some(row) = server.app.db.load_response("laptop", &id).await.unwrap()
+                && row.status == "failed"
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("cancelled reservation left an active or missing row");
     }
 }

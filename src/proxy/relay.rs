@@ -1,6 +1,6 @@
 //! Passes an answer on to the client while measuring it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::{Body, Bytes};
 use futures::{Stream, StreamExt, stream};
@@ -59,6 +59,7 @@ pub struct ResponsesCapture {
     conversation_id: Option<String>,
     snapshot: Option<Value>,
     output: BTreeMap<usize, Value>,
+    done_output: BTreeSet<usize>,
     terminal: mpsc::UnboundedSender<TerminalUpdate>,
     acknowledged: Option<oneshot::Receiver<()>>,
     finished: bool,
@@ -76,6 +77,7 @@ impl ResponsesCapture {
             conversation_id,
             snapshot: None,
             output: BTreeMap::new(),
+            done_output: BTreeSet::new(),
             terminal,
             acknowledged: None,
             finished: false,
@@ -204,6 +206,9 @@ impl ResponsesCapture {
                 return Ok(None);
             };
             self.output.insert(index, item.clone());
+            if kind == Some("response.output_item.done") {
+                self.done_output.insert(index);
+            }
         }
 
         if let Some(terminal) = terminal_event(&event) {
@@ -226,7 +231,7 @@ impl ResponsesCapture {
             )?;
             let expected = terminal_status(terminal);
             match reported_status {
-                None => {
+                None | Some(Value::Null) => {
                     response["status"] = expected.into();
                 }
                 Some(Value::String(status)) if status == expected => {}
@@ -309,16 +314,26 @@ impl ResponsesCapture {
     }
 
     fn terminal_output(&self, response: &mut Value) -> Result<(), responses::Error> {
-        let captured = (!self.output.is_empty())
-            .then(|| Value::Array(self.output.values().cloned().collect::<Vec<_>>()));
+        let completed = response.get("status").and_then(Value::as_str) == Some("completed");
+        let captured = self
+            .output
+            .iter()
+            .filter(|(index, _)| !completed || self.done_output.contains(index))
+            .map(|(_, item)| item.clone())
+            .collect::<Vec<_>>();
+        let captured = (!captured.is_empty()).then(|| Value::Array(captured));
         match response.get("output") {
             None => {
                 response["output"] = captured.ok_or(responses::Error::MissingOutput)?;
             }
             Some(Value::Array(items)) => {
                 let empty = items.is_empty();
-                if empty && let Some(output) = captured {
-                    response["output"] = output;
+                if empty && !self.output.is_empty() {
+                    if let Some(output) = captured {
+                        response["output"] = output;
+                    } else if completed {
+                        return Err(responses::Error::MissingOutput);
+                    }
                 }
             }
             Some(_) => return Err(responses::Error::MissingOutput),
@@ -823,6 +838,35 @@ mod tests {
         assert_eq!(terminal["response"]["output"][0]["id"], "msg_1");
         capture.wait_terminal().await;
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn added_only_output_cannot_complete() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut capture = ResponsesCapture::new("resp_gateway".to_owned(), None, sender);
+        capture
+            .inspect(json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "id": "msg_partial",
+                    "type": "message",
+                    "status": "in_progress",
+                    "role": "assistant",
+                    "content": []
+                }
+            }))
+            .unwrap();
+        assert!(
+            capture
+                .inspect(json!({
+                    "type": "response.completed",
+                    "response": {"output": []}
+                }))
+                .is_err()
+        );
+        assert!(capture.invalid);
+        assert!(receiver.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -33,6 +33,7 @@ routing:
 
 retention:
   request_log_days: 14
+  responses_days: 30               # terminal Responses; active Responses never expire
   stats_days: 90                   # per-minute performance and slot usage
 
 models:

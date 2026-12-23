@@ -622,6 +622,20 @@ fn response_item_ids(items: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Builds the public representation of a response input item with the same
+/// stable ID used for pagination. Legacy scalar strings are normalized to the
+/// same easy user-message shape used by the Responses input parser.
+fn response_input_item_json(item: &Value, item_id: &str) -> Value {
+    if let Value::String(text) = item {
+        return json!({"id": item_id, "role": "user", "content": text});
+    }
+    let mut item = item.clone();
+    if let Some(object) = item.as_object_mut() {
+        object.insert("id".to_owned(), item_id.into());
+    }
+    item
+}
+
 /// The subset of a conversation row needed by the route. Keeping this local
 /// avoids exposing storage-row types just to implement bounded pagination.
 struct ConversationRow {
@@ -861,7 +875,10 @@ fn fallback_page(items: &[Value], page: &PageQuery) -> Result<Value, ApiError> {
     let all_ids = response_item_ids(items);
     let cursor = cursor_index(&all_ids, page.after.as_deref(), |id, after| id == after)?;
     let (indices, has_more) = page_indices(items.len(), cursor, page);
-    let data: Vec<Value> = indices.iter().map(|&index| items[index].clone()).collect();
+    let data: Vec<Value> = indices
+        .iter()
+        .map(|&index| response_input_item_json(&items[index], &all_ids[index]))
+        .collect();
     let ids: Vec<String> = indices
         .iter()
         .map(|&index| all_ids[index].clone())
@@ -989,6 +1006,11 @@ async fn input_items(
             data.reverse();
             ids.reverse();
         }
+        let data: Vec<Value> = data
+            .iter()
+            .zip(&ids)
+            .map(|(item, item_id)| response_input_item_json(item, item_id))
+            .collect();
         Ok(list_json(&data, &ids, window.has_more))
     })
     .await
@@ -1007,6 +1029,9 @@ async fn cancel_response(
             .await
             .map_err(|error| internal(&error))?
             .ok_or(ApiError::ResponseNotFound)?;
+        if background_response(&state) && state.status == "cancelled" {
+            return response_body(&state);
+        }
         if !background_response(&state) || !active_response(&state.status) {
             return Err(ApiError::ResponseConflict(
                 "only an active background response can be cancelled".to_owned(),
@@ -1021,6 +1046,7 @@ async fn cancel_response(
         // Claim the active row first. The task's terminal update uses the same
         // active-only condition, so it cannot overwrite this cancelled state.
         let cancelled = stored_snapshot(&state, "cancelled");
+        let responses_days = registry.live.snapshot().config().retention.responses;
         let updated = db
             .update_active_response_for(
                 &caller.key.id,
@@ -1029,6 +1055,7 @@ async fn cancel_response(
                 state.conversation_id.as_deref(),
                 "cancelled",
                 Some(cancelled.clone()),
+                responses_days,
             )
             .await
             .map_err(|error| internal(&error))?;
@@ -1090,6 +1117,7 @@ async fn delete_response(
             // The local task is aborted, but its row may not have run cleanup.
             // Claim it as cancelled before applying the terminal/child guard.
             let cancelled = stored_snapshot(&current, "cancelled");
+            let responses_days = registry.live.snapshot().config().retention.responses;
             db.update_active_response_for(
                 &caller.key.id,
                 &id,
@@ -1097,6 +1125,7 @@ async fn delete_response(
                 current.conversation_id.as_deref(),
                 "cancelled",
                 Some(cancelled),
+                responses_days,
             )
             .await
             .map_err(|error| internal(&error))?;
@@ -1114,7 +1143,7 @@ async fn delete_response(
                 Err(ApiError::ResponseNotFound)
             } else {
                 Err(ApiError::ResponseConflict(
-                    "the response is active or has active children".to_owned(),
+                    "the response is active, has active children, or is required as conversation history".to_owned(),
                 ))
             };
         }
@@ -1368,7 +1397,20 @@ async fn delete_conversation_item(
                     if same_conversation_instance(&current, &state)
                         && current.version == state.version =>
                 {
-                    Err(ApiError::ResponseNotFound)
+                    let latest = db
+                        .load_latest_response(&caller.key.id, &id)
+                        .await
+                        .map_err(|error| internal(&error))?;
+                    if latest
+                        .as_ref()
+                        .is_some_and(|latest| active_response(&latest.status))
+                    {
+                        Err(ApiError::ResponseConflict(
+                            "the conversation has active responses".to_owned(),
+                        ))
+                    } else {
+                        Err(ApiError::ResponseNotFound)
+                    }
                 }
                 Some(_) => Err(ApiError::ResponseConflict(
                     "the conversation changed while deleting the item".to_owned(),
@@ -1399,7 +1441,8 @@ mod management_tests {
 
     use super::{
         ListItemsQuery, conversation_item_json, conversation_write_items, response_body,
-        response_item_ids, same_conversation_instance, same_conversation_revision, stored_snapshot,
+        response_input_item_json, response_item_ids, same_conversation_instance,
+        same_conversation_revision, stored_snapshot,
     };
     use crate::db::{ConversationState, ResponseState};
 
@@ -1553,5 +1596,11 @@ mod management_tests {
         let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
         assert_eq!(unique.len(), ids.len());
         assert_eq!(ids[1], "item_0");
+        let decorated = response_input_item_json(&json!({"id": "duplicate"}), "item_2");
+        assert_eq!(decorated["id"], "item_2");
+        let scalar = response_input_item_json(&json!("raw"), "item_3");
+        assert_eq!(scalar["id"], "item_3");
+        assert_eq!(scalar["role"], "user");
+        assert_eq!(scalar["content"], "raw");
     }
 }

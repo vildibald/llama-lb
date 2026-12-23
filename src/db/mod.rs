@@ -36,8 +36,30 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+pub const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+
+pub fn retention_expiry(updated_at: i64, days: u32) -> i64 {
+    updated_at.saturating_add(i64::from(days) * DAY_MS)
+}
+
+pub fn retention_cutoff(timestamp: i64, days: u32) -> i64 {
+    timestamp.saturating_sub(i64::from(days) * DAY_MS)
+}
+
+/// The stored history cannot safely authorize a continuation. The proxy maps
+/// this database error to a conflict through `is_constraint_error`.
+#[derive(Debug, thiserror::Error)]
+#[error("stored response history is expired or inconsistent")]
+pub struct ResponseHistoryConflict;
+
 /// Whether an error represents a SQLite relationship or uniqueness constraint.
 pub fn is_constraint_error(error: &anyhow::Error) -> bool {
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<ResponseHistoryConflict>().is_some())
+    {
+        return true;
+    }
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
@@ -154,8 +176,8 @@ impl Db {
             .with_context(|| format!("migrating the database {}", path.display()))?;
         // Do not prune or infer that another process died merely because this
         // database was opened. Multiple gateways and CLI commands can share this
-        // file, including with live peer tasks. Expiry sweeps and recovery are
-        // explicit offline operations instead.
+        // file, including with live peer tasks. The raw expiry sweep and recovery
+        // remain offline operations; online maintenance only prunes safe terminal rows.
         Ok(Self { pool })
     }
 
@@ -164,9 +186,10 @@ impl Db {
     /// This is deliberately not called by [`Db::open`]. Run it only while every
     /// gateway instance using the database is stopped; otherwise it can fail a
     /// live peer's response. Owner leases can make automatic recovery safe later.
-    pub async fn recover_interrupted_responses_offline(&self) -> Result<()> {
+    pub async fn recover_interrupted_responses_offline(&self, responses_days: u32) -> Result<()> {
         let mut tx = self.begin_write().await?;
         let timestamp = now_ms();
+        let expires_at = retention_expiry(timestamp, responses_days);
         let rows = sqlx::query_as::<_, ActiveResponseRow>(
             "SELECT api_key_id, id, parent_response_id, conversation_id, requested_model,
                     original_request_json, response_json, created_at
@@ -191,7 +214,7 @@ impl Db {
                 .context("encoding an interrupted response snapshot")?;
             let updated = sqlx::query(
                 "UPDATE response_state
-                 SET status = 'failed', response_json = ?3, updated_at = ?4
+                 SET status = 'failed', response_json = ?3, updated_at = ?4, expires_at = ?7
                  WHERE api_key_id = ?1 AND id = ?2
                    AND status IN ('pending', 'queued', 'in_progress')
                    AND (expires_at IS NULL OR expires_at > ?4)
@@ -204,6 +227,7 @@ impl Db {
             .bind(timestamp)
             .bind(&row.parent_response_id)
             .bind(&row.conversation_id)
+            .bind(expires_at)
             .execute(&mut *tx)
             .await
             .context("marking an interrupted response failed")?;
@@ -372,7 +396,7 @@ mod tests {
         db.close().await;
 
         let db = Db::open(&path).await.unwrap();
-        db.recover_interrupted_responses_offline().await.unwrap();
+        db.recover_interrupted_responses_offline(30).await.unwrap();
         for (key, id, _) in [
             ("key-a", "resp_pending", "pending"),
             ("key-a", "resp_queued", "queued"),
@@ -383,6 +407,10 @@ mod tests {
             assert_eq!(saved.api_key_id, key);
             assert_eq!(saved.id, id);
             assert_eq!(saved.status, "failed");
+            assert_eq!(
+                saved.expires_at,
+                Some(retention_expiry(saved.updated_at, 30))
+            );
             let response = saved.response.unwrap();
             assert_eq!(response["id"], id);
             assert_eq!(response["status"], "failed");
@@ -541,7 +569,7 @@ mod tests {
         expired.expires_at = Some(now_ms() - 1);
         db.insert_response(&expired).await.unwrap();
 
-        db.recover_interrupted_responses_offline().await.unwrap();
+        db.recover_interrupted_responses_offline(30).await.unwrap();
         let attached = db.load_response("key", "attached").await.unwrap().unwrap();
         let body = attached.response.unwrap();
         assert_eq!(body["previous_response_id"], "parent");
@@ -586,7 +614,7 @@ mod tests {
 
         let db = Db::open(&path).await.unwrap();
         let error = db
-            .recover_interrupted_responses_offline()
+            .recover_interrupted_responses_offline(30)
             .await
             .unwrap_err();
         let message = format!("{error:#}");

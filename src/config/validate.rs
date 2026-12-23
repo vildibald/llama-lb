@@ -49,6 +49,10 @@ impl Config {
                 "retention.request_log_days",
                 u64::from(self.retention.request_log_days),
             ),
+            (
+                "retention.responses_days",
+                u64::from(self.retention.responses),
+            ),
             ("retention.stats_days", u64::from(self.retention.stats_days)),
         ];
         for (field, value) in positive {
@@ -199,6 +203,8 @@ mod tests {
             => "server.public_base_path: must start with /";
         zero_interval: |c| c.health.interval_secs = 0
             => "health.interval_secs: must be at least 1";
+        zero_response_retention: |c| c.retention.responses = 0
+            => "retention.responses_days: must be at least 1";
         duplicate_model: |c| c.models.push(crate::config::Model { aliases: vec![], ..c.models[0].clone() })
             => "models: \"model-a\" is used more than once";
         alias_equal_to_a_name: |c| c.models[0].aliases.push("model-b".into())

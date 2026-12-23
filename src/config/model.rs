@@ -157,6 +157,10 @@ impl Routing {
 #[serde(default, deny_unknown_fields)]
 pub struct Retention {
     pub request_log_days: u32,
+    /// Terminal Responses and their items. The Serde name is part of the
+    /// public configuration and admin UI schema.
+    #[serde(rename = "responses_days")]
+    pub responses: u32,
     /// Per-minute performance and slot usage.
     pub stats_days: u32,
 }
@@ -165,6 +169,7 @@ impl Default for Retention {
     fn default() -> Self {
         Self {
             request_log_days: 14,
+            responses: 30,
             stats_days: 90,
         }
     }
