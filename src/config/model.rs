@@ -239,6 +239,7 @@ const fn yes() -> bool {
 pub enum Engine {
     Radiance,
     Basalt,
+    Strata,
     #[default]
     Generic,
 }

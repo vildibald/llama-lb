@@ -19,33 +19,54 @@ use axum::{
 use serde_json::json;
 
 use self::forward::Endpoint;
-use crate::{config::Api, state::App};
+use crate::{config::Api, router::EndpointKind, state::App};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/v1/models", get(models))
         .route(
             "/v1/chat/completions",
-            endpoint("/v1/chat/completions", Api::OpenAi, true),
+            endpoint(
+                "/v1/chat/completions",
+                Api::OpenAi,
+                true,
+                EndpointKind::ChatCompletions,
+            ),
         )
         .route(
             "/v1/completions",
-            endpoint("/v1/completions", Api::OpenAi, true),
+            endpoint(
+                "/v1/completions",
+                Api::OpenAi,
+                true,
+                EndpointKind::Completions,
+            ),
         )
         .route(
             "/v1/messages",
-            endpoint("/v1/messages", Api::Anthropic, true),
+            endpoint("/v1/messages", Api::Anthropic, true, EndpointKind::Messages),
         )
         .route(
             "/v1/messages/count_tokens",
-            endpoint("/v1/messages/count_tokens", Api::Anthropic, false),
+            endpoint(
+                "/v1/messages/count_tokens",
+                Api::Anthropic,
+                false,
+                EndpointKind::CountTokens,
+            ),
         )
 }
 
-fn endpoint(path: &'static str, api: Api, takes_slot: bool) -> MethodRouter<Arc<App>> {
+fn endpoint(
+    path: &'static str,
+    api: Api,
+    takes_slot: bool,
+    kind: EndpointKind,
+) -> MethodRouter<Arc<App>> {
     let endpoint = Endpoint {
         path,
         api,
+        kind,
         takes_slot,
     };
     post(

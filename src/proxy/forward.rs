@@ -19,7 +19,7 @@ use crate::{
     error::ApiError,
     health,
     metrics::{Recording, Splitter},
-    router::{self, Plan, RouteKind, SlotGuard},
+    router::{self, EndpointKind, Plan, RouteKind, SlotGuard},
     state::{App, Caller},
 };
 
@@ -61,6 +61,7 @@ const HOP_HEADERS: [HeaderName; 4] = [
 pub struct Endpoint {
     pub path: &'static str,
     pub api: Api,
+    pub kind: EndpointKind,
     /// Whether the engine generates, which needs a slot.
     pub takes_slot: bool,
 }
@@ -130,7 +131,14 @@ async fn generate(
         endpoint.api == Api::OpenAi && recording.record.stream && ask_for_usage(&mut body);
     let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
     let session = session_id(headers, &body);
-    let mut plan = Plan::new(&caller.snapshot, &caller.key, model, endpoint.api, session);
+    let mut plan = Plan::new(
+        &caller.snapshot,
+        &caller.key,
+        model,
+        endpoint.api,
+        endpoint.kind,
+        session,
+    );
     let mut failure = None;
     while plan.tried.len() < max_attempts {
         let Some(choice) = plan.next().await else {
@@ -206,7 +214,13 @@ async fn count(
 ) -> Result<Response, ApiError> {
     let model = requested_model(caller, &body)?;
     let mut result = Err(unavailable(model));
-    for (backend, _) in router::candidates(&caller.snapshot, &model.name, endpoint.api, &[]) {
+    for (backend, _) in router::candidates(
+        &caller.snapshot,
+        &model.name,
+        endpoint.api,
+        endpoint.kind,
+        &[],
+    ) {
         let target = Target::local(backend, endpoint);
         match send(app, &target, headers, &mut body).await {
             Ok(upstream) => {

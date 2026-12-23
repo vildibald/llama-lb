@@ -4,7 +4,7 @@ import { entries } from "../entries.js";
 import { onOverview } from "../live.js";
 import { state } from "./dashboard.js";
 
-const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"]];
+const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"]];
 
 export function backends(main, context) {
   let overview = null;

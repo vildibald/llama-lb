@@ -126,6 +126,36 @@ async fn streams_both_formats() {
 }
 
 #[tokio::test]
+async fn strata_serves_chat_and_messages_but_not_raw_completions() {
+    let mock = Mock::start().await;
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.routing.model_fallback = false;
+        c.routing.openrouter_fallback = false;
+        for backend in &mut c.backends {
+            backend.base_url = url.clone();
+            backend.engine = crate::config::Engine::Strata;
+        }
+    })
+    .await;
+
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let response = server.post(path, &chat("model-a", false)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.text().await.unwrap();
+    }
+    let response = server
+        .post("/v1/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+        mock.requests()
+            .iter()
+            .all(|request| request.path != "/v1/completions")
+    );
+}
+
+#[tokio::test]
 async fn forwards_only_the_headers_an_engine_needs() {
     let mock = Mock::start().await;
     let urls = mock.url();

@@ -42,7 +42,7 @@ This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` an
 
 ## Health checks
 
-Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. If the path does not exist, `/v1/models` is checked instead.
+Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. With `engine: strata`, an unloaded model is still eligible because Strata can load it on the next request. If the path does not exist, `/v1/models` is checked instead.
 
 A failed connection during a request takes a backend down at once, unless `health.mark_dead_on_connect_error` is off. A backend that is down gets no new requests until a check succeeds; running ones are left alone. After a start, backends get requests before their first check.
 

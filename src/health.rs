@@ -165,7 +165,9 @@ mod tests {
             ),
             (Engine::Basalt, 200, json!({"loaded": true}), State::Up),
             (Engine::Basalt, 200, json!({"loaded": false}), State::Down),
-            // Only basalt reports this field.
+            // Strata can load an unloaded model on the next request.
+            (Engine::Strata, 200, json!({"loaded": false}), State::Up),
+            (Engine::Strata, 503, json!({"loaded": false}), State::Down),
             (Engine::Generic, 200, json!({"loaded": false}), State::Up),
             // Falls back to /v1/models, which the mock has.
             (Engine::Generic, 404, json!(null), State::Up),
