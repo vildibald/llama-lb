@@ -90,6 +90,13 @@ impl<'a> Plan<'a> {
             // Registered before looking, so that a release in between is not missed.
             let mut wake = pin!(released.notified());
             wake.as_mut().enable();
+            // The home backend still wins over the least loaded one while
+            // waiting, even after the affinity wait has run out.
+            if let Some(session) = &self.session
+                && let Some(choice) = self.at_home_once(session)
+            {
+                return Some(choice);
+            }
             if let Some(choice) = self.choose() {
                 return Some(choice);
             }
@@ -108,7 +115,8 @@ impl<'a> Plan<'a> {
             let (backend, pool) = self
                 .usable()
                 .find(|(backend, _)| backend.id == backend_id)?;
-            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name) {
+            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)
+            {
                 return Some(Choice {
                     backend,
                     slot,
@@ -128,6 +136,19 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Takes a slot on the session's backend without waiting, if one is free.
+    fn at_home_once(&self, session: &Session) -> Option<Choice<'a>> {
+        let pools = self.snapshot.pools();
+        let home = pools.affinity.home(session, Instant::now())?;
+        let (backend, pool) = self.usable().find(|(backend, _)| backend.id == home)?;
+        let slot = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)?;
+        Some(Choice {
+            backend,
+            slot,
+            route: RouteKind::Primary,
+        })
+    }
+
     /// Takes a slot on the backend the session belongs to, waiting for one while it is usable.
     async fn at_home(&self, session: &Session) -> Option<Choice<'a>> {
         let pools = self.snapshot.pools();
@@ -136,7 +157,8 @@ impl<'a> Plan<'a> {
             let mut wake = pin!(pools.released.notified());
             wake.as_mut().enable();
             let (backend, pool) = self.usable().find(|(backend, _)| backend.id == home)?;
-            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name) {
+            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)
+            {
                 return Some(Choice {
                     backend,
                     slot,
@@ -180,6 +202,7 @@ impl<'a> Plan<'a> {
                 self.endpoint,
                 &self.tried,
                 &self.key.id,
+                self.key.max_slots,
                 &sessions,
             )?;
             // Another model is only a stand-in, so the session does not move there.
@@ -283,6 +306,10 @@ mod tests {
         )
     }
 
+    fn pinned<'a>(snapshot: &'a Snapshot, model: &str, backend: &str) -> Plan<'a> {
+        plan(snapshot, model, None).with_pinned_backend(backend)
+    }
+
     fn take(snapshot: &Snapshot, model: &str, slots: usize) -> Vec<SlotGuard> {
         (0..slots)
             .map(|_| {
@@ -293,6 +320,7 @@ mod tests {
                     EndpointKind::ChatCompletions,
                     &[],
                     "laptop",
+                    None,
                     &HashMap::new(),
                 )
                 .unwrap()
@@ -348,7 +376,7 @@ mod tests {
         let model = snapshot.model("model-a").unwrap();
         let pools = snapshot.pools().sync(snapshot.config());
         let guards: Vec<_> = (0..pools[0].capacity())
-            .map(|_| pools[0].try_acquire(&key.id, &model.name).unwrap())
+            .map(|_| pools[0].try_acquire(&key.id, &model.name, None).unwrap())
             .collect();
         let plan = Plan::new(
             &snapshot,
@@ -379,6 +407,55 @@ mod tests {
         .with_pinned_backend("a1");
         assert!(plan.usable().all(|(backend, _)| backend.id == "a1"));
         assert_eq!(plan.models(), [("model-a", RouteKind::Primary)]);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_plan_respects_max_slots_even_when_its_backend_has_free_slots() {
+        let snapshot = snapshot(|c| {
+            c.routing.queue_wait_ms = 0;
+            c.api_keys[0].max_slots = Some(1);
+        });
+        let first = pinned(&snapshot, "model-a", "a1").next().await.unwrap();
+        assert_eq!(first.backend.id, "a1");
+        // a1 still has free slots; only the key's limit can refuse the next one.
+        let pools = snapshot.pools().sync(snapshot.config());
+        assert_eq!((pools[0].in_flight(), pools[0].capacity()), (1, 4));
+        assert!(pinned(&snapshot, "model-a", "a1").next().await.is_none());
+        drop(first.slot);
+        let again = pinned(&snapshot, "model-a", "a1").next().await.unwrap();
+        assert_eq!(again.backend.id, "a1");
+    }
+
+    #[tokio::test]
+    async fn a_pinned_plan_respects_max_slots_hit_on_another_backend() {
+        let snapshot = snapshot(|c| {
+            c.routing.queue_wait_ms = 0;
+            c.api_keys[0].max_slots = Some(1);
+        });
+        // A slot held on b1 counts against the key, not just against a1.
+        let first = plan(&snapshot, "model-b", None).next().await.unwrap();
+        assert_eq!(first.backend.id, "b1");
+        let pools = snapshot.pools().sync(snapshot.config());
+        assert_eq!(pools[0].in_flight(), 0);
+        assert!(pinned(&snapshot, "model-a", "a1").next().await.is_none());
+        drop(first.slot);
+        let again = pinned(&snapshot, "model-a", "a1").next().await.unwrap();
+        assert_eq!(again.backend.id, "a1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pinned_plan_waits_for_max_slots_until_the_deadline() {
+        let snapshot = snapshot(|c| {
+            c.routing.queue_wait_ms = 5000;
+            c.api_keys[0].max_slots = Some(1);
+        });
+        let first = pinned(&snapshot, "model-a", "a1").next().await.unwrap();
+        assert_eq!(first.backend.id, "a1");
+        let start = Instant::now();
+        assert!(pinned(&snapshot, "model-a", "a1").next().await.is_none());
+        assert_eq!(start.elapsed().as_millis(), 5000);
+        drop(first.slot);
+        assert!(pinned(&snapshot, "model-a", "a1").next().await.is_some());
     }
 
     #[tokio::test]
@@ -438,6 +515,34 @@ mod tests {
             let _a = take(&snapshot, "model-a", 6);
             assert_eq!(route(&snapshot, "model-a").await, None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_key_max_slots_blocks_the_next_request_until_a_slot_frees() {
+        let snapshot = snapshot(|c| {
+            c.routing.model_fallback = false;
+            c.api_keys[0].max_slots = Some(1);
+        });
+        let first = plan(&snapshot, "model-a", None).next().await.unwrap();
+        assert!(plan(&snapshot, "model-a", None).next().await.is_none());
+        drop(first.slot);
+        assert!(plan(&snapshot, "model-a", None).next().await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_at_its_limit_waits_for_the_home_backend_like_a_full_one() {
+        let snapshot = snapshot(|c| {
+            c.routing.affinity_wait_ms = 5000;
+            c.routing.queue_wait_ms = 0;
+            c.api_keys[0].max_slots = Some(1);
+        });
+        let first = plan(&snapshot, "model-a", Some("s")).next().await.unwrap();
+        assert_eq!(first.backend.id, "a1");
+        let start = Instant::now();
+        assert!(plan(&snapshot, "model-a", Some("s")).next().await.is_none());
+        assert_eq!(start.elapsed().as_millis(), 5000);
+        drop(first.slot);
+        assert!(plan(&snapshot, "model-a", Some("s")).next().await.is_some());
     }
 
     #[tokio::test]
@@ -553,6 +658,31 @@ mod tests {
         let (next, ()) = tokio::join!(target(&snapshot, "s"), release);
         assert_eq!(next, "a1");
         assert_eq!(start.elapsed().as_millis(), 300);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_prefers_its_home_during_the_general_wait() {
+        let snapshot = snapshot(|c| {
+            c.routing.model_fallback = false;
+            c.routing.affinity_wait_ms = 500;
+            c.routing.queue_wait_ms = 10_000;
+        });
+        let mut home = fill_home(&snapshot).await;
+        // Fill a2 as well, so the request has to wait in the general wait
+        // once the affinity wait has run out.
+        let mut other = take(&snapshot, "model-a", 2);
+        let start = Instant::now();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            // Free a slot on each backend at once. Least-loaded picking
+            // would take a2 (1/2 used against 3/4), so only the home
+            // check in the general wait lands this on a1.
+            drop(home.pop());
+            drop(other.pop());
+        };
+        let (next, ()) = tokio::join!(target(&snapshot, "s"), release);
+        assert_eq!(next, "a1");
+        assert_eq!(start.elapsed().as_millis(), 1000);
     }
 
     #[tokio::test]

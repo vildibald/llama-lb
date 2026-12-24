@@ -300,6 +300,9 @@ pub struct ApiKey {
     /// Whether another local model may serve the key's requests.
     #[serde(default = "yes")]
     pub allow_model_fallback: bool,
+    /// How many local slots the key may hold at once; unset means no limit.
+    #[serde(default)]
+    pub max_slots: Option<u32>,
     #[serde(default = "yes")]
     pub enabled: bool,
 }

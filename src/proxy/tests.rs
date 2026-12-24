@@ -275,6 +275,109 @@ async fn with_gated_responses_backend(upstream: &GatedUpstream) -> TestServer {
     .await
 }
 
+/// A chat-completions upstream that sends a `prompt_progress` chunk, then
+/// (when held) waits before the first answer chunk. With `break_off`, the
+/// stream errors right after the progress chunk, during prefill.
+struct ProgressUpstream {
+    url: String,
+    requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    release: tokio::sync::watch::Sender<bool>,
+    break_off: Arc<std::sync::Mutex<bool>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ProgressUpstream {
+    async fn start() -> Self {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler_requests = Arc::clone(&requests);
+        let (release, released) = tokio::sync::watch::channel(true);
+        let break_off = Arc::new(std::sync::Mutex::new(false));
+        let handler_break_off = Arc::clone(&break_off);
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let requests = Arc::clone(&handler_requests);
+                let break_off = Arc::clone(&handler_break_off);
+                let released = released.clone();
+                async move {
+                    requests.lock().unwrap().push(body);
+                    let chunks = vec![
+                        "data: {\"choices\":[{\"delta\":{\"content\":null}}],\"prompt_progress\":{\"total\":1234,\"cache\":0,\"processed\":10,\"time_ms\":1}}\n\n"
+                            .to_owned(),
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
+                            .to_owned(),
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                            .to_owned(),
+                        "data: [DONE]\n\n".to_owned(),
+                    ];
+                    let body = Body::from_stream(
+                        stream::iter(chunks.into_iter().enumerate()).then(move |(i, chunk)| {
+                            let mut released = released.clone();
+                            let break_off = Arc::clone(&break_off);
+                            async move {
+                                if i == 1 {
+                                    if *break_off.lock().unwrap() {
+                                        return Err(std::io::Error::other(
+                                            "upstream died in prefill",
+                                        ));
+                                    }
+                                    released.wait_for(|value| *value).await.unwrap();
+                                }
+                                Ok::<Bytes, std::io::Error>(Bytes::from(chunk))
+                            }
+                        }),
+                    );
+                    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(crate::server::without_delay(listener), app)
+                .await
+                .unwrap();
+        });
+        Self {
+            url,
+            requests,
+            release,
+            break_off,
+            task,
+        }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn hold(&self, hold: bool) {
+        self.release.send_replace(!hold);
+    }
+
+    fn break_off(&self, break_off: bool) {
+        *self.break_off.lock().unwrap() = break_off;
+    }
+}
+
+impl Drop for ProgressUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn with_progress_backend(upstream: &ProgressUpstream) -> TestServer {
+    use crate::config::Engine;
+    let url = upstream.url.clone();
+    TestServer::start(move |config| {
+        config.backends[0].base_url = url;
+        config.backends[0].engine = Engine::Radiance;
+        config.backends[1].enabled = false;
+        config.backends[2].enabled = false;
+    })
+    .await
+}
+
 fn spawn_response_request(
     server: &TestServer,
     body: Value,
@@ -4680,6 +4783,92 @@ async fn answers_429_when_all_slots_are_taken() {
 }
 
 #[tokio::test]
+async fn max_slots_refuses_a_second_request_without_openrouter_fallback() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(move |c| {
+        c.routing.model_fallback = false;
+        c.api_keys[0].max_slots = Some(1);
+        c.api_keys[0].openrouter_fallback = false;
+        for backend in &mut c.backends {
+            backend.base_url = url.clone();
+        }
+    })
+    .await;
+    let first = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["x-llama-lb-target"], "a1");
+    assert_eq!(first.headers()["x-llama-lb-route"], "primary");
+    eventually(|| server.in_flight() == 1).await;
+    assert_eq!(mock.requests().len(), 1);
+
+    let second = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await;
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(second.headers()["retry-after"], "1");
+    let body: Value = second.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "rate_limit_error");
+    // The refused request took no local slot.
+    assert_eq!(server.in_flight(), 1);
+    assert_eq!(mock.requests().len(), 1);
+
+    mock.hold(false);
+    first.text().await.unwrap();
+    eventually(|| server.in_flight() == 0).await;
+    let third = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(third.status(), StatusCode::OK);
+    assert_eq!(third.headers()["x-llama-lb-target"], "a1");
+}
+
+#[tokio::test]
+async fn max_slots_falls_back_to_openrouter_at_the_limit() {
+    let engine = Mock::start().await;
+    engine.hold(true);
+    let cloud = Mock::start().await;
+    let (engine_url, cloud_url) = (engine.url(), cloud.url());
+    let server = TestServer::start(move |c| {
+        c.routing.model_fallback = false;
+        c.api_keys[0].max_slots = Some(1);
+        for backend in &mut c.backends {
+            backend.base_url = engine_url.clone();
+        }
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await;
+    let first = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["x-llama-lb-target"], "a1");
+    eventually(|| server.in_flight() == 1).await;
+    assert_eq!(engine.requests().len(), 1);
+
+    let second = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(second.headers()["x-llama-lb-target"], "openrouter:personal");
+    assert_eq!(second.headers()["x-llama-lb-route"], "openrouter");
+    second.json::<Value>().await.unwrap();
+    // It took no local slot.
+    assert_eq!(server.in_flight(), 1);
+    assert_eq!(engine.requests().len(), 1);
+    let seen = cloud.requests().remove(0);
+    assert_eq!(seen.path, "/v1/chat/completions");
+    assert_eq!(seen.body["model"], "some/model");
+
+    engine.hold(false);
+    first.text().await.unwrap();
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
 async fn tries_the_next_backend_when_one_is_down_or_not_ready() {
     let good = Mock::start().await;
     let starting = Mock::start().await;
@@ -5188,6 +5377,286 @@ async fn hides_the_usage_event_unless_the_client_asked_for_it() {
             .get("stream_options")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn asks_supported_engines_for_prompt_progress_on_streams_only() {
+    use crate::config::Engine;
+    async fn start(url: String, engine: Engine) -> TestServer {
+        TestServer::start(|c| {
+            c.routing.model_fallback = false;
+            c.routing.openrouter_fallback = false;
+            for backend in &mut c.backends {
+                backend.base_url = url.clone();
+                backend.engine = engine;
+            }
+        })
+        .await
+    }
+    let mock = Mock::start().await;
+    let url = mock.url();
+    // The engines whose chat/completions streams answer `return_progress`.
+    for engine in [Engine::Radiance, Engine::Basalt, Engine::Strata] {
+        let server = start(url.clone(), engine).await;
+        let mut body = chat("model-a", true);
+        body["return_progress"] = json!(false);
+        server
+            .post("/v1/chat/completions", &body)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            mock.requests().pop().unwrap().body["return_progress"],
+            true,
+            "{engine:?}"
+        );
+        // Whole answers have no progress to report.
+        server
+            .post("/v1/chat/completions", &chat("model-a", false))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            mock.requests()
+                .pop()
+                .unwrap()
+                .body
+                .get("return_progress")
+                .is_none(),
+            "{engine:?}"
+        );
+        // Anthropic reports its prompt in `message_start` instead.
+        server
+            .post("/v1/messages", &chat("model-a", true))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            mock.requests()
+                .pop()
+                .unwrap()
+                .body
+                .get("return_progress")
+                .is_none(),
+            "{engine:?}"
+        );
+    }
+    // A generic backend may reject an unknown field, so it is never asked.
+    let server = start(url, Engine::Generic).await;
+    server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        mock.requests()
+            .pop()
+            .unwrap()
+            .body
+            .get("return_progress")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn prompt_progress_is_hidden_unless_the_client_asked_for_it() {
+    let upstream = ProgressUpstream::start().await;
+    let server = with_progress_backend(&upstream).await;
+    for (client_value, visible) in [
+        (Some(json!(false)), false),
+        (None, false),
+        (Some(json!(true)), true),
+    ] {
+        let mut body = chat("model-a", true);
+        if let Some(value) = client_value {
+            body["return_progress"] = value;
+        }
+        let text = server
+            .post("/v1/chat/completions", &body)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text.contains("prompt_progress"), visible, "{text}");
+        assert!(text.contains("hi") && text.contains("[DONE]"), "{text}");
+        // The gateway always asks the supported engine, whatever the client said.
+        assert_eq!(upstream.requests().pop().unwrap()["return_progress"], true);
+    }
+}
+
+#[tokio::test]
+async fn return_progress_is_restored_before_a_retry_on_a_generic_backend() {
+    use crate::config::Engine;
+    let generic = Mock::start().await;
+    let (dead, generic_url) = (dead_url().await, generic.url());
+    let server = TestServer::start(move |c| {
+        c.backends[0].base_url = dead;
+        c.backends[0].engine = Engine::Radiance;
+        c.backends[1].base_url = generic_url;
+        c.backends[1].engine = Engine::Generic;
+        c.backends[2].enabled = false;
+        c.routing.openrouter_fallback = false;
+    })
+    .await;
+    // Client said no: the retry must see `false`, not the gateway's `true`.
+    let mut body = chat("model-a", true);
+    body["return_progress"] = json!(false);
+    let text = server
+        .post("/v1/chat/completions", &body)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("t0 "), "{text}");
+    assert_eq!(
+        generic.requests().pop().unwrap().body["return_progress"],
+        false
+    );
+    // Client said nothing: the retry must see no field at all.
+    let text = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("t0 "), "{text}");
+    assert!(
+        generic
+            .requests()
+            .pop()
+            .unwrap()
+            .body
+            .get("return_progress")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn return_progress_is_restored_before_an_openrouter_fallback() {
+    use crate::config::Engine;
+    let cloud = Mock::start().await;
+    let (dead, cloud_url) = (dead_url().await, cloud.url());
+    let server = TestServer::start(move |c| {
+        c.backends[0].base_url = dead;
+        c.backends[0].engine = Engine::Radiance;
+        c.backends[1].enabled = false;
+        c.backends[2].enabled = false;
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await;
+    let mut body = chat("model-a", true);
+    body["return_progress"] = json!(false);
+    let text = server
+        .post("/v1/chat/completions", &body)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("t0 "), "{text}");
+    assert_eq!(
+        cloud.requests().pop().unwrap().body["return_progress"],
+        false
+    );
+    let text = server
+        .post("/v1/chat/completions", &chat("model-a", true))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("t0 "), "{text}");
+    assert!(
+        cloud
+            .requests()
+            .pop()
+            .unwrap()
+            .body
+            .get("return_progress")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn prompt_progress_reports_the_slot_prompt_while_the_stream_is_held() {
+    let upstream = ProgressUpstream::start().await;
+    upstream.hold(true);
+    let server = with_progress_backend(&upstream).await;
+    // Log in as admin so the overview can be read over HTTP.
+    server.app.db.add_admin("viliam", "").await.unwrap();
+    let admin = server.app.db.admin_by_name("viliam").await.unwrap();
+    let token = server.app.sessions.issue(&admin.unwrap(), 60).unwrap();
+    let mut body = chat("model-a", true);
+    body["return_progress"] = json!(false);
+    let client = server.http.clone();
+    let url = server.url("/v1/chat/completions");
+    let request = tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(KEY)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    });
+    // Wait until the held progress chunk has been measured, then read the
+    // overview while the answer chunk is still held back.
+    let mut overview = Value::Null;
+    for _ in 0..500 {
+        let response = server
+            .http
+            .get(server.url("/admin/api/overview"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        overview = response.json().await.unwrap();
+        if overview["slot_prompts"]
+            .as_array()
+            .is_some_and(|prompts| prompts.iter().any(|p| p["prompt_tokens"] == json!(1234)))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.in_flight(), 1);
+    assert_eq!(overview["slot_prompts"][0]["backend_id"], "a1");
+    assert_eq!(overview["slot_prompts"][0]["prompt_tokens"], 1234);
+    upstream.hold(false);
+    let response = request.await.unwrap();
+    let text = response.text().await.unwrap();
+    assert!(!text.contains("prompt_progress"), "{text}");
+    assert!(text.contains("hi"), "{text}");
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn prompt_progress_prefill_failure_fails_over_to_the_next_backend() {
+    use crate::config::Engine;
+    let dying = ProgressUpstream::start().await;
+    dying.break_off(true);
+    let good = ProgressUpstream::start().await;
+    let (dying_url, good_url) = (dying.url.clone(), good.url.clone());
+    let server = TestServer::start(move |c| {
+        c.backends[0].base_url = dying_url;
+        c.backends[0].engine = Engine::Radiance;
+        c.backends[1].base_url = good_url;
+        c.backends[1].engine = Engine::Radiance;
+        c.backends[2].enabled = false;
+        c.routing.openrouter_fallback = false;
+    })
+    .await;
+    let mut body = chat("model-a", true);
+    body["return_progress"] = json!(false);
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    assert!(text.contains("hi"), "{text}");
+    assert!(!text.contains("prompt_progress"), "{text}");
+    assert_eq!(dying.requests().len(), 1);
+    assert_eq!(good.requests().len(), 1);
 }
 
 #[tokio::test]

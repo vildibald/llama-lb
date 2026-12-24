@@ -50,6 +50,8 @@ pub struct Meter {
     last: Option<Instant>,
     usage: Usage,
     timings: Option<Timings>,
+    /// The prompt size from a `prompt_progress` event, known before generation starts.
+    progress_prompt: Option<u32>,
 }
 
 /// Token counts as reported. A later report replaces an earlier one field by field: radiance, for
@@ -82,6 +84,7 @@ impl Meter {
             last: None,
             usage: Usage::default(),
             timings: None,
+            progress_prompt: None,
         }
     }
 
@@ -120,6 +123,15 @@ impl Meter {
     }
 
     fn reports(&mut self, value: &Value) {
+        // llama.cpp's `return_progress` (and the Strata/Radiance/Basalt spellings of it)
+        // reports the prompt size on every progress chunk, before the first token.
+        // Only the OpenAI formats carry it; usage and timings, when they arrive, win.
+        if self.api == Api::OpenAi && value["prompt_progress"].is_object() {
+            let total = number(&value["prompt_progress"]["total"]).filter(|total| *total > 0);
+            if let Some(total) = total {
+                self.progress_prompt = Some(total);
+            }
+        }
         if value["timings"].is_object() {
             self.timings = Some(Timings::parse(&value["timings"]));
         }
@@ -153,7 +165,9 @@ impl Meter {
             sample.source = Source::Engine;
             sample.prefill_tps = timings.prompt_per_second;
             sample.tg_tps = timings.predicted_per_second;
-            sample.prompt_tokens = prompt.or_else(|| Some(timings.prompt? + timings.cached));
+            sample.prompt_tokens = prompt
+                .or_else(|| Some(timings.prompt? + timings.cached))
+                .or(self.progress_prompt);
             sample.completion_tokens = usage.output.or(timings.predicted);
             return sample;
         }
@@ -161,6 +175,9 @@ impl Meter {
             let seconds = time?.as_secs_f64();
             (tokens > 0 && seconds > 0.0).then(|| f64::from(tokens) / seconds)
         };
+        // Progress gives the prompt size before usage arrives; it is a fallback
+        // only, so a later usage or timings report still wins.
+        sample.prompt_tokens = prompt.or(self.progress_prompt);
         // A cached prompt is not read again; counting it would show a speed no hardware has.
         sample.prefill_tps = per_second(prompt.unwrap_or(0).saturating_sub(cached), ttft);
         // The first token belongs to the prefill.
@@ -449,6 +466,43 @@ mod tests {
         meter.whole(&json!({"timings": {"prompt_per_second": null, "predicted_per_second": 12}}));
         let sample = meter.sample();
         assert_eq!((sample.prefill_tps, sample.tg_tps), (None, Some(12.0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prompt_progress_reports_the_prompt_before_the_first_token() {
+        let mut meter = Meter::new(Api::OpenAi);
+        advance(100 * MS).await;
+        meter.event(&json!({
+            "choices": [{"delta": {"role": "assistant", "content": null}}],
+            "prompt_progress": {"total": 1000, "cache": 30, "processed": 100, "time_ms": 10}
+        }));
+        let sample = meter.sample();
+        assert_eq!(sample.prompt_tokens, Some(1000));
+        // Progress is not content: no first token has arrived yet.
+        assert_eq!((sample.ttft_ms, sample.prefill_tps), (None, None));
+        meter.event(&text("x"));
+        // Usage, when it arrives, still wins over the progress total.
+        meter.event(
+            &json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 1}}),
+        );
+        assert_eq!(meter.sample().prompt_tokens, Some(1000));
+    }
+
+    #[test]
+    fn prompt_progress_is_ignored_for_other_apis_and_bad_totals() {
+        for api in [Api::Anthropic, Api::Responses] {
+            let mut meter = Meter::new(api);
+            meter.event(&json!({"prompt_progress": {"total": 1000}}));
+            assert_eq!(meter.sample().prompt_tokens, None, "{api:?}");
+        }
+        let mut meter = Meter::new(Api::OpenAi);
+        meter.event(&json!({"prompt_progress": {"total": 0}}));
+        meter.event(&json!({"prompt_progress": {"total": "1000"}}));
+        assert_eq!(meter.sample().prompt_tokens, None);
+        // A later timings report wins over progress, as usage does.
+        meter.event(&json!({"prompt_progress": {"total": 999}}));
+        meter.event(&json!({"timings": {"cache_n": 30, "prompt_n": 70}}));
+        assert_eq!(meter.sample().prompt_tokens, Some(100));
     }
 
     #[test]

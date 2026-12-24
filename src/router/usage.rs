@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::db::{MINUTE_MS, SlotMinute, minute_of};
@@ -17,7 +20,12 @@ pub struct Holder {
 }
 
 #[derive(Debug, Default)]
-pub struct Usage(Mutex<HashMap<Holder, Held>>);
+pub struct Usage {
+    held: Mutex<HashMap<Holder, Held>>,
+    /// One entry per slot in use, with the prompt tokens known so far.
+    slots: Mutex<HashMap<u64, (Holder, Option<u32>)>>,
+    next_slot: AtomicU64,
+}
 
 /// The slots of one holder.
 #[derive(Debug, Default)]
@@ -36,8 +44,13 @@ struct Minute {
 }
 
 impl Usage {
-    /// Times are Unix milliseconds.
-    pub fn acquire(&self, holder: &Holder, now: i64) {
+    /// Times are Unix milliseconds. Returns the id of the new slot.
+    pub fn acquire(&self, holder: &Holder, now: i64) -> u64 {
+        let id = self.next_slot.fetch_add(1, Ordering::Relaxed);
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (holder.clone(), None));
         let mut all = self.lock();
         let held = all.entry(holder.clone()).or_default();
         held.count_to(now);
@@ -47,13 +60,43 @@ impl Usage {
         minute.requests += 1;
         minute.peak = minute.peak.max(in_flight);
         drop(all);
+        id
     }
 
-    pub fn release(&self, holder: &Holder, now: i64) {
+    pub fn release(&self, holder: &Holder, id: u64, now: i64) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         if let Some(held) = self.lock().get_mut(holder) {
             held.count_to(now);
             held.in_flight = held.in_flight.saturating_sub(1);
         }
+    }
+
+    /// Notes the prompt tokens of a slot as soon as they are known.
+    pub fn note_prompt_tokens(&self, id: u64, prompt_tokens: u32) {
+        if let Some(slot) = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&id)
+        {
+            slot.1 = Some(prompt_tokens);
+        }
+    }
+
+    /// The slots in use right now, with the prompt tokens known for each.
+    pub fn live_slots(&self) -> Vec<(Holder, Option<u32>)> {
+        let mut live: Vec<_> = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        live.sort_unstable();
+        live
     }
 
     /// Slots in use right now, by holder.
@@ -114,7 +157,7 @@ impl Usage {
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<Holder, Held>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -163,8 +206,8 @@ mod tests {
     fn a_long_request_is_split_over_its_minutes() {
         let usage = Usage::default();
         // From half past minute 1 to the end of minute 3: 150 seconds.
-        usage.acquire(&holder("a"), M + M / 2);
-        usage.release(&holder("a"), 4 * M);
+        let id = usage.acquire(&holder("a"), M + M / 2);
+        usage.release(&holder("a"), id, 4 * M);
         let rows = usage.take(4 * M + 5, false);
         assert_eq!(
             numbers(&rows),
@@ -177,14 +220,14 @@ mod tests {
     #[test]
     fn a_running_request_is_reported_minute_by_minute() {
         let usage = Usage::default();
-        usage.acquire(&holder("a"), 0);
-        usage.acquire(&holder("a"), 1000);
+        let first = usage.acquire(&holder("a"), 0);
+        let _second = usage.acquire(&holder("a"), 1000);
         // The flush comes a little late, which must not move time between minutes.
         assert_eq!(
             numbers(&usage.take(M + 700, false)),
             [(0, 2 * M - 1000, 2, 2)]
         );
-        usage.release(&holder("a"), M + 1000);
+        usage.release(&holder("a"), first, M + 1000);
         assert_eq!(numbers(&usage.take(2 * M, false)), [(M, M + 1000, 2, 0)]);
         assert_eq!(numbers(&usage.take(2 * M + 10, true)), [(2 * M, 10, 1, 0)]);
         assert_eq!(usage.live(), [(holder("a"), 1)]);
@@ -193,22 +236,41 @@ mod tests {
     #[test]
     fn keys_are_counted_separately() {
         let usage = Usage::default();
+        let mut ids = Vec::new();
         for key in ["a", "b", "a"] {
-            usage.acquire(&holder(key), 0);
+            ids.push(usage.acquire(&holder(key), 0));
         }
         assert_eq!(usage.live(), [(holder("a"), 2), (holder("b"), 1)]);
-        usage.release(&holder("a"), 10);
-        usage.release(&holder("a"), 10);
+        usage.release(&holder("a"), ids[0], 10);
+        usage.release(&holder("a"), ids[2], 10);
         assert_eq!(usage.live(), [(holder("b"), 1)]);
         let rows = usage.take(M, false);
         assert_eq!(rows.iter().map(|r| r.slot_ms).sum::<i64>(), 20 + M);
     }
 
     #[test]
+    fn live_slots_track_prompt_tokens_until_release() {
+        let usage = Usage::default();
+        let first = usage.acquire(&holder("a"), 0);
+        let _second = usage.acquire(&holder("b"), 0);
+        assert_eq!(
+            usage.live_slots(),
+            [(holder("a"), None), (holder("b"), None)]
+        );
+        usage.note_prompt_tokens(first, 1234);
+        assert_eq!(
+            usage.live_slots(),
+            [(holder("a"), Some(1234)), (holder("b"), None)]
+        );
+        usage.release(&holder("a"), first, 10);
+        assert_eq!(usage.live_slots(), [(holder("b"), None)]);
+    }
+
+    #[test]
     fn minutes_that_were_not_saved_are_not_lost() {
         let usage = Usage::default();
-        usage.acquire(&holder("a"), 0);
-        usage.release(&holder("a"), 500);
+        let id = usage.acquire(&holder("a"), 0);
+        usage.release(&holder("a"), id, 500);
         let rows = usage.take(M, false);
         usage.restore(rows.clone());
         assert_eq!(usage.take(2 * M, false), rows);
@@ -217,8 +279,8 @@ mod tests {
     #[test]
     fn a_clock_set_back_does_not_count_negative_time() {
         let usage = Usage::default();
-        usage.acquire(&holder("a"), 5000);
-        usage.release(&holder("a"), 1000);
+        let id = usage.acquire(&holder("a"), 5000);
+        usage.release(&holder("a"), id, 1000);
         assert_eq!(numbers(&usage.take(M, false)), [(0, 0, 1, 1)]);
     }
 }

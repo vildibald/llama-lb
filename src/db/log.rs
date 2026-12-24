@@ -183,7 +183,7 @@ impl Db {
                  AND (?3 IS NULL OR served_model = ?3 OR requested_model = ?3)
                  AND (?4 IS NULL OR route = ?4) AND status BETWEEN ?5 AND ?6
                  AND (?7 IS NULL OR ts >= ?7) AND (?8 IS NULL OR ts < ?8)
-                 AND (?9 IS NULL OR id < ?9)
+                 AND id < coalesce(?9, 9223372036854775807) AND id > coalesce(?11, -1)
              ORDER BY id DESC LIMIT ?10",
         )
         .bind(&filter.key)
@@ -196,6 +196,57 @@ impl Db {
         .bind(filter.to)
         .bind(filter.before)
         .bind(limit)
+        .bind(filter.after)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading the request log")
+    }
+
+    /// The largest id in the request log, or `None` when it is empty.
+    pub async fn max_request_id(&self) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT max(id) FROM request_log")
+            .fetch_one(&self.pool)
+            .await
+            .context("reading the request log")
+    }
+
+    /// Logged requests after `filter.after`, oldest first, up to and
+    /// including `max_id`. The other filter fields apply as in
+    /// [`Db::requests`]; `filter.before` does not, as `max_id` bounds
+    /// the result instead. An empty log, or no `max_id`, gives no rows.
+    pub async fn requests_after(
+        &self,
+        filter: &LogFilter,
+        max_id: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<LogEntry>> {
+        let Some(max_id) = max_id else {
+            return Ok(Vec::new());
+        };
+        let (min, max) = filter.status.unwrap_or((0, u16::MAX));
+        sqlx::query_as(
+            "SELECT id, ts, api_key_id, client_api, requested_model, served_model, target, route,
+                 attempts, status, stream, prompt_tokens, completion_tokens, ttft_ms, prefill_tps,
+                 tg_tps, duration_ms, metric_source, error
+             FROM request_log
+             WHERE (?1 IS NULL OR api_key_id = ?1) AND (?2 IS NULL OR target = ?2)
+                 AND (?3 IS NULL OR served_model = ?3 OR requested_model = ?3)
+                 AND (?4 IS NULL OR route = ?4) AND status BETWEEN ?5 AND ?6
+                 AND (?7 IS NULL OR ts >= ?7) AND (?8 IS NULL OR ts < ?8)
+                 AND id <= coalesce(?9, 9223372036854775807) AND id > coalesce(?11, -1)
+             ORDER BY id ASC LIMIT ?10",
+        )
+        .bind(&filter.key)
+        .bind(&filter.target)
+        .bind(&filter.model)
+        .bind(&filter.route)
+        .bind(min)
+        .bind(max)
+        .bind(filter.from)
+        .bind(filter.to)
+        .bind(max_id)
+        .bind(limit)
+        .bind(filter.after)
         .fetch_all(&self.pool)
         .await
         .context("reading the request log")
@@ -285,7 +336,7 @@ pub struct OwnRequest {
 }
 
 /// Unset fields do not limit the result.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LogFilter {
     pub key: Option<String>,
     pub target: Option<String>,
@@ -297,9 +348,11 @@ pub struct LogFilter {
     pub to: Option<i64>,
     /// Only requests logged before the one with this id, for paging.
     pub before: Option<i64>,
+    /// Only requests logged after the one with this id, for live updates.
+    pub after: Option<i64>,
 }
 
-#[derive(Debug, FromRow, Serialize)]
+#[derive(Debug, Clone, FromRow, Serialize)]
 pub struct LogEntry {
     pub id: i64,
     pub ts: i64,
@@ -419,6 +472,265 @@ mod tests {
         db.roll_up(now).await.unwrap();
         db.prune(now, 14, 90).await.unwrap();
         assert_eq!((db.count_requests().await, rows(&db).await.len()), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn requests_after_returns_only_newer_entries_newest_first() {
+        let (db, _dir) = temp_db().await;
+        db.add_requests(&[
+            record(1000, Some("a1"), None),
+            record(2000, Some("a1"), None),
+            record(3000, Some("a1"), None),
+        ])
+        .await
+        .unwrap();
+        let all = db.requests(&LogFilter::default(), 10).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let filter = LogFilter {
+            after: Some(all[1].id),
+            ..LogFilter::default()
+        };
+        let newer = db.requests(&filter, 10).await.unwrap();
+        assert_eq!(
+            newer.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            [all[0].id]
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_after_returns_oldest_first_up_to_the_max_id() {
+        let (db, _dir) = temp_db().await;
+        db.add_requests(&[
+            record(1000, Some("a1"), None),
+            record(2000, Some("a1"), None),
+            record(3000, Some("a1"), None),
+        ])
+        .await
+        .unwrap();
+        let all = db.requests(&LogFilter::default(), 10).await.unwrap();
+        let ids = |entries: &[LogEntry]| entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
+        let filter = LogFilter {
+            after: Some(all[2].id),
+            ..LogFilter::default()
+        };
+        // Oldest first, bounded by the max id: the newest entry is left out.
+        let bounded = db
+            .requests_after(&filter, Some(all[1].id), 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&bounded), [all[1].id]);
+        let all_newer = db
+            .requests_after(&filter, Some(all[0].id), 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&all_newer), [all[1].id, all[0].id]);
+        assert_eq!(
+            db.requests_after(&filter, Some(all[0].id), 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            db.requests_after(&filter, None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.max_request_id().await.unwrap(), Some(all[0].id));
+    }
+
+    #[tokio::test]
+    async fn request_log_ids_are_not_reused_after_it_is_emptied() {
+        let (db, _dir) = temp_db().await;
+        db.add_requests(&[
+            record(1000, Some("a1"), None),
+            record(2000, Some("a1"), None),
+        ])
+        .await
+        .unwrap();
+        let newest = db.requests(&LogFilter::default(), 10).await.unwrap()[0].id;
+        sqlx::query("DELETE FROM request_log")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(db.max_request_id().await.unwrap(), None);
+        db.add_requests(&[record(3000, Some("a1"), None)])
+            .await
+            .unwrap();
+        let only = db.requests(&LogFilter::default(), 10).await.unwrap();
+        assert_eq!(only.len(), 1);
+        assert!(
+            only[0].id > newest,
+            "id {} reused after emptying",
+            only[0].id
+        );
+    }
+
+    #[derive(Debug, PartialEq, sqlx::FromRow)]
+    struct RequestRow {
+        id: i64,
+        ts: i64,
+        finished_at: i64,
+        api_key_id: String,
+        client_api: String,
+        requested_model: String,
+        served_model: Option<String>,
+        target: Option<String>,
+        route: Option<String>,
+        attempts: i64,
+        status: i64,
+        stream: i64,
+        prompt_tokens: Option<i64>,
+        completion_tokens: Option<i64>,
+        ttft_ms: Option<i64>,
+        prefill_tps: Option<f64>,
+        tg_tps: Option<f64>,
+        duration_ms: i64,
+        metric_source: String,
+        error: Option<String>,
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn request_log_ids_are_preserved_by_migration_0011() {
+        // `Db::open` runs `sqlx::migrate!()`, which always applies every
+        // migration, so a pre-0011 database cannot be built through it.
+        // Apply the migration files directly, in order, as the 0009 test
+        // does, then insert rows into the pre-0011 `request_log`.
+        let mut connection =
+            <sqlx::SqliteConnection as sqlx::Connection>::connect("sqlite::memory:")
+                .await
+                .unwrap();
+        for sql in [
+            include_str!("../../migrations/0001_init.sql"),
+            include_str!("../../migrations/0002_config_version.sql"),
+            include_str!("../../migrations/0003_admin_ids.sql"),
+            include_str!("../../migrations/0004_backend_events.sql"),
+            include_str!("../../migrations/0005_request_log.sql"),
+            include_str!("../../migrations/0006_slot_usage.sql"),
+            include_str!("../../migrations/0007_responses.sql"),
+            include_str!("../../migrations/0008_conversation_generation.sql"),
+            include_str!("../../migrations/0009_response_sequence.sql"),
+            include_str!("../../migrations/0010_response_active_index.sql"),
+        ] {
+            sqlx::raw_sql(sql).execute(&mut connection).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO request_log (id, ts, finished_at, api_key_id, client_api,
+                requested_model, served_model, target, route, attempts, status, stream,
+                prompt_tokens, completion_tokens, ttft_ms, prefill_tps, tg_tps,
+                duration_ms, metric_source, error)
+             VALUES
+                (3, 1000, 2000, 'laptop', 'openai', 'default', 'model-a', 'a1', 'primary',
+                 1, 200, 1, 100, 10, 50, 100.0, 20.0, 1000, 'engine', NULL),
+                (7, 3000, 4000, 'phone', 'anthropic', 'default', NULL, NULL, NULL,
+                 2, 502, 0, NULL, NULL, NULL, NULL, NULL, 2000, 'measured', 'boom')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0011_request_log_autoincrement.sql"
+        ))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        let rows = sqlx::query_as::<_, RequestRow>(
+            "SELECT id, ts, finished_at, api_key_id, client_api, requested_model,
+                    served_model, target, route, attempts, status, stream, prompt_tokens,
+                    completion_tokens, ttft_ms, prefill_tps, tg_tps, duration_ms,
+                    metric_source, error
+             FROM request_log ORDER BY id",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                RequestRow {
+                    id: 3,
+                    ts: 1000,
+                    finished_at: 2000,
+                    api_key_id: "laptop".to_owned(),
+                    client_api: "openai".to_owned(),
+                    requested_model: "default".to_owned(),
+                    served_model: Some("model-a".to_owned()),
+                    target: Some("a1".to_owned()),
+                    route: Some("primary".to_owned()),
+                    attempts: 1,
+                    status: 200,
+                    stream: 1,
+                    prompt_tokens: Some(100),
+                    completion_tokens: Some(10),
+                    ttft_ms: Some(50),
+                    prefill_tps: Some(100.0),
+                    tg_tps: Some(20.0),
+                    duration_ms: 1000,
+                    metric_source: "engine".to_owned(),
+                    error: None,
+                },
+                RequestRow {
+                    id: 7,
+                    ts: 3000,
+                    finished_at: 4000,
+                    api_key_id: "phone".to_owned(),
+                    client_api: "anthropic".to_owned(),
+                    requested_model: "default".to_owned(),
+                    served_model: None,
+                    target: None,
+                    route: None,
+                    attempts: 2,
+                    status: 502,
+                    stream: 0,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    ttft_ms: None,
+                    prefill_tps: None,
+                    tg_tps: None,
+                    duration_ms: 2000,
+                    metric_source: "measured".to_owned(),
+                    error: Some("boom".to_owned()),
+                },
+            ]
+        );
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'request_log'",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert!(ddl.contains("AUTOINCREMENT"), "{ddl}");
+        let seq: i64 =
+            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'request_log'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(seq, 7);
+
+        sqlx::query("DELETE FROM request_log")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO request_log (ts, finished_at, api_key_id, client_api, requested_model,
+                attempts, status, stream, duration_ms, metric_source)
+             VALUES (5000, 6000, 'laptop', 'openai', 'default', 1, 200, 1, 1000, 'engine')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        let id: i64 = sqlx::query_scalar("SELECT id FROM request_log")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(
+            id, 8,
+            "the first id after emptying must follow the preserved high-water mark"
+        );
     }
 
     #[test]

@@ -18,10 +18,13 @@ function tile(label, value, detail) {
     detail && h("div", { class: "muted" }, detail));
 }
 
-function summary({ traffic, backends }) {
+function summary({ traffic, backends, aggregate }) {
   const share = (count) => (traffic.requests ? `${Math.round((100 * count) / traffic.requests)}%` : NONE);
   const usable = backends.filter((b) => b.enabled && b.health.state !== "down");
   const sum = (key) => usable.reduce((total, backend) => total + backend[key], 0);
+  const speedTile = (label, stats) => stats && stats.count
+    ? tile(label, `${speed(stats.avg)} t/s`, `median ${speed(stats.p50)} t/s`)
+    : tile(label, NONE);
   return h("section", { "aria-label": "Summary" },
     h("div", { class: "tiles" },
       tile("Slots in use", `${sum("in_flight")} / ${sum("slots")}`, "on backends that are up"),
@@ -30,7 +33,9 @@ function summary({ traffic, backends }) {
       tile("Sent to another model", share(traffic.model_fallback)),
       tile("Sent to OpenRouter", share(traffic.openrouter)),
       tile("Refused, all slots busy", number(traffic.busy)),
-      tile("Failed", number(traffic.failed))),
+      tile("Failed", number(traffic.failed)),
+      aggregate && speedTile("Prefill, all local backends", aggregate.prefill),
+      aggregate && speedTile("Generation, all local backends", aggregate.tg)),
     h("p", { class: "muted" }, `Requests and speeds are from the last ${WINDOW_MINUTES} minutes.`));
 }
 
@@ -41,15 +46,19 @@ export function state({ enabled, health }, now) {
   return status("neutral", "Not checked yet");
 }
 
-function cards({ backends, ts }) {
+function cards({ backends, ts, slot_prompts: prompts = [] }) {
   if (!backends.length) return h("p", {}, "There are no backends yet.");
-  return h("div", { class: "cards" }, backends.map((backend) =>
-    h("section", { class: "card", "aria-label": backend.id },
+  return h("div", { class: "cards" }, backends.map((backend) => {
+    const context = prompts.filter((p) => p.backend_id === backend.id);
+    return h("section", { class: "card", "aria-label": backend.id },
       h("div", { class: "row" }, h("h2", {}, backend.id), state(backend, ts)),
       h("p", { class: "muted" }, backend.model),
       slotMeter(backend.in_flight, backend.slots),
+      context.length > 0 && h("p", { class: "muted" },
+        `Context: ${context.map((p) => p.prompt_tokens ?? NONE).join(", ")}`),
       speeds(backend.speeds),
-      backend.health.last_error && h("p", { class: "problem" }, backend.health.last_error))));
+      backend.health.last_error && h("p", { class: "problem" }, backend.health.last_error));
+  }));
 }
 
 function speeds({ requests, prefill, tg, ttft_ms }) {

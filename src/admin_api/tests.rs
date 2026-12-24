@@ -141,6 +141,26 @@ async fn items_are_created_and_deleted() {
 }
 
 #[tokio::test]
+async fn a_key_max_slots_can_be_set_and_cleared() {
+    let admin = Admin::start().await;
+    assert_eq!(
+        admin.patch("/keys/laptop", json!({"max_slots": 2})).await,
+        204
+    );
+    assert_eq!(admin.item("/keys", "laptop").await["max_slots"], 2);
+    assert_eq!(
+        admin
+            .patch("/keys/laptop", json!({"max_slots": null}))
+            .await,
+        204
+    );
+    assert_eq!(
+        admin.item("/keys", "laptop").await["max_slots"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
 async fn bad_changes_are_refused_and_change_nothing() {
     let admin = Admin::start().await;
     let before = admin.get("/config/effective").await;
@@ -314,6 +334,7 @@ async fn nothing_is_readable_without_a_session() {
         "events",
         "stats",
         "logs",
+        "logs/stream",
         "backend-events",
         "backends",
         "models",
@@ -363,6 +384,9 @@ async fn the_overview_shows_slots_health_and_recent_speeds() {
     );
     assert_eq!(backend["health"]["state"], "unknown");
     assert_eq!(backend["speeds"]["requests"], 1);
+    assert_eq!(overview["aggregate"]["requests"], 1);
+    assert!(overview["slot_prompts"].is_array());
+    assert_eq!(overview["slot_prompts"][0]["backend_id"], "a1");
     assert_eq!(overview["backends"][1]["enabled"], false);
     assert_eq!(overview["openrouter"][0]["target"], "openrouter:personal");
     drop(running);
@@ -387,6 +411,244 @@ async fn events_end_with_the_session_and_with_the_server() {
 
     let response = open().await;
     assert_eq!(admin.post("/logout", Value::Null).await.0, 204);
+    response.text().await.unwrap();
+}
+
+/// Reads one SSE event and returns its `data` JSON.
+async fn next_event(response: &mut reqwest::Response) -> Value {
+    next_event_with_id(response).await.1
+}
+
+/// Reads one SSE event and returns its `id` and `data` JSON.
+async fn next_event_with_id(response: &mut reqwest::Response) -> (Option<String>, Value) {
+    let mut event = Vec::new();
+    while !event.ends_with(b"\n\n") {
+        event.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    let text = String::from_utf8(event).unwrap();
+    let id = text
+        .lines()
+        .find(|line| line.starts_with("id: "))
+        .map(|line| line.trim_start_matches("id: ").to_owned());
+    let data = text
+        .lines()
+        .find(|line| line.starts_with("data: "))
+        .unwrap()
+        .trim_start_matches("data: ");
+    (id, serde_json::from_str(data).unwrap())
+}
+
+#[tokio::test]
+async fn the_log_stream_sends_only_new_entries() {
+    let admin = Admin::start().await;
+    // Already logged: the stream must start after it, not replay it.
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("a1"), Some(100.0))])
+        .await
+        .unwrap();
+    let url = admin.server.url("/admin/api/logs/stream");
+    let mut response = admin
+        .server
+        .http
+        .get(url)
+        .bearer_auth(&admin.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    assert_eq!(next_event(&mut response).await["items"], json!([]));
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("a1"), Some(100.0))])
+        .await
+        .unwrap();
+    let next = next_event(&mut response).await;
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    admin.server.app.shutdown.send_replace(true);
+    response.text().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_log_stream_sends_more_than_one_page_of_new_entries() {
+    let admin = Admin::start().await;
+    for _ in 0..600 {
+        admin
+            .server
+            .app
+            .db
+            .add_requests(&[record(now_ms(), Some("a1"), Some(100.0))])
+            .await
+            .unwrap();
+    }
+    let url = admin.server.url("/admin/api/logs/stream?after=0");
+    let mut response = admin
+        .server
+        .http
+        .get(url)
+        .bearer_auth(&admin.token)
+        .send()
+        .await
+        .unwrap();
+    let mut total = 0;
+    loop {
+        let items = next_event(&mut response).await;
+        total += items["items"].as_array().unwrap().len();
+        if items["items"].as_array().unwrap().len() < 500 {
+            break;
+        }
+    }
+    assert_eq!(total, 600);
+    admin.server.app.shutdown.send_replace(true);
+    response.text().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_log_stream_filters_and_resumes_from_the_last_event_id() {
+    let admin = Admin::start().await;
+    let open = |last_event_id: Option<&str>| {
+        let mut request = admin
+            .server
+            .http
+            .get(admin.server.url("/admin/api/logs/stream?target=a1"))
+            .bearer_auth(&admin.token);
+        if let Some(id) = last_event_id {
+            request = request.header("last-event-id", id);
+        }
+        request.send()
+    };
+    let mut response = open(None).await.unwrap();
+    assert_eq!(next_event(&mut response).await["items"], json!([]));
+    // A request on another target is not sent.
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("b1"), Some(100.0))])
+        .await
+        .unwrap();
+    assert_eq!(next_event(&mut response).await["items"], json!([]));
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("a1"), Some(100.0))])
+        .await
+        .unwrap();
+    let mut event = Vec::new();
+    while !event.ends_with(b"\n\n") {
+        event.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    let text = String::from_utf8(event).unwrap();
+    let id = text
+        .lines()
+        .find(|line| line.starts_with("id: "))
+        .unwrap()
+        .trim_start_matches("id: ")
+        .to_owned();
+    assert!(text.contains("\"target\":\"a1\""), "{text}");
+    drop(response);
+    // Reconnecting resumes after that event instead of replaying it.
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("a1"), Some(200.0))])
+        .await
+        .unwrap();
+    let mut response = open(Some(&id)).await.unwrap();
+    let mut event = Vec::new();
+    while !event.ends_with(b"\n\n") {
+        event.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    let text = String::from_utf8(event).unwrap();
+    assert!(text.contains("200.0"), "{text}");
+    assert!(!text.contains("100.0"), "{text}");
+    admin.server.app.shutdown.send_replace(true);
+    response.text().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_log_stream_advances_past_entries_its_filter_excludes() {
+    let admin = Admin::start().await;
+    // Already logged, but on another target: the stream must move past it
+    // instead of rescanning it on every tick.
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("b1"), Some(100.0))])
+        .await
+        .unwrap();
+    let url = admin.server.url("/admin/api/logs/stream?target=a1&after=0");
+    let mut response = admin
+        .server
+        .http
+        .get(url)
+        .bearer_auth(&admin.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let (id, first) = next_event_with_id(&mut response).await;
+    assert_eq!(first["items"], json!([]));
+    // The first entry in a fresh database has id 1, and the event id is
+    // the cursor, so it has advanced over the excluded entry.
+    assert_eq!(id.as_deref(), Some("1"));
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[record(now_ms(), Some("a1"), Some(200.0))])
+        .await
+        .unwrap();
+    let (id, next) = next_event_with_id(&mut response).await;
+    assert_eq!(id.as_deref(), Some("2"));
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert_eq!(next["items"][0]["target"], "a1");
+    admin.server.app.shutdown.send_replace(true);
+    response.text().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_log_stream_ends_when_the_session_ends() {
+    let admin = Admin::start().await;
+    let open = |token: &str| {
+        admin
+            .server
+            .http
+            .get(admin.server.url("/admin/api/logs/stream"))
+            .bearer_auth(token)
+            .send()
+    };
+    let mut response = open(&admin.token).await.unwrap();
+    assert_eq!(next_event(&mut response).await["items"], json!([]));
+    assert_eq!(admin.post("/logout", Value::Null).await.0, 204);
+    response.text().await.unwrap();
+
+    // A fresh session ends just the same when the admin is disabled.
+    let admin_user = admin
+        .server
+        .app
+        .db
+        .admin_by_name("viliam")
+        .await
+        .unwrap()
+        .unwrap();
+    let token = admin.server.app.sessions.issue(&admin_user, 60).unwrap();
+    let mut response = open(&token).await.unwrap();
+    assert_eq!(next_event(&mut response).await["items"], json!([]));
+    admin
+        .server
+        .app
+        .db
+        .set_admin_disabled("viliam", true)
+        .await
+        .unwrap();
     response.text().await.unwrap();
 }
 

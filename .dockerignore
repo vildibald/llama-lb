@@ -3,5 +3,6 @@
 !Cargo.lock
 !build.rs
 !migrations
+!openapi
 !src
 !ui

@@ -1,5 +1,8 @@
 /target
 /.idea
+/.openidea/
+/.opencode/
+/navod-*.md
 /.bin
 .DS_Store
 

@@ -41,6 +41,12 @@ Backends, models, OpenRouter accounts and API keys can be listed, created, chang
 
 Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked.
 
-For monitoring, there are `overview` with the current slots, health and speeds of the last five minutes, and `events` with the same every two seconds as server-sent events. `stats` has the speeds over time, `logs` the requests and `backend-events` the outages. Times are Unix milliseconds. `stats` takes `from`, `to`, `step`, `target` and `model`; `logs` takes `key`, `target`, `model`, `route`, `status`, `from`, `to` and `limit`, and `before` with the `next` of the previous page.
+For monitoring, there are `overview` with the current slots, health and speeds of the last five minutes, and `events` with the same every two seconds as server-sent events. `stats` has the speeds over time, `logs` the requests and `backend-events` the outages. Times are Unix milliseconds. `stats` takes `from`, `to`, `step`, `target` and `model`; `logs` takes `key`, `target`, `model`, `route`, `status`, `from`, `to` and `limit`, and `before` with the `next` of the previous page. `logs/stream` sends only entries newer than `after` as server-sent events, for the live log page.
 
 `slot-usage/live` shows which API key holds how many slots right now, and `slot-usage` the history: average and peak slots, slot-hours and requests per key, backend and serving model. It takes `from`, `to`, `step`, `key`, `backend` and `model`. Averages include idle time, and steps without any use are left out. OpenRouter has no slots, so its requests are not part of it.
+
+Per-slot prompt tokens are shown as soon as the engine reports usage — during prefill for Radiance, Basalt and Strata OpenAI streams (`return_progress`/`prompt_progress`), and early for Anthropic streams (`message_start`), but only at the end for other engines and formats. A `–` while a request is running is therefore expected, not a bug.
+
+## API documentation
+
+The OpenAPI document is at `/openapi.json`, with a Swagger UI at `/docs/`. It covers the client API, the Responses and conversation endpoints, this admin API and the usage API. Client request and response bodies follow the upstream OpenAI and Anthropic specifications, linked from each operation. The Swagger UI assets are embedded in the binary; nothing is loaded from other servers.

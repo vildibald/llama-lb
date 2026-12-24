@@ -132,7 +132,13 @@ export function slotUsage(main, { params, signal, remember }) {
         bar.append(rest);
         bar.style.width = `${(100 * Math.max(backend.slots, inUse)) / most}%`;
         const text = groups.map(({ label, value }) => `${label} ${value}`).join(", ") || "idle";
-        return [h("div", {}, backend.id), h("div", { role: "img", "aria-label": text }, bar), h("div", { class: "number" }, `${inUse} / ${backend.slots}`)];
+        const context = (overview?.slot_prompts ?? []).filter((p) => p.backend_id === backend.id
+          && (!filters.key || p.api_key_id === filters.key)
+          && (!filters.model || p.model === filters.model));
+        return [h("div", {}, backend.id), h("div", { role: "img", "aria-label": text }, bar),
+          h("div", { class: "number" }, `${inUse} / ${backend.slots}`,
+            context.length > 0 && h("div", { class: "muted" },
+              `context ${context.map((p) => p.prompt_tokens ?? NONE).join(", ")}`))];
       })));
   }
 

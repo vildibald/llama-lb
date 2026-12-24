@@ -137,6 +137,9 @@ impl Config {
                 self.openrouter
                     .check_account(&format!("{at}.openrouter_account"), id, out);
             }
+            if key.max_slots.is_some_and(|limit| limit == 0) {
+                out.push(format!("{at}.max_slots: must be at least 1"));
+            }
         }
     }
 
@@ -235,6 +238,8 @@ mod tests {
             => "api_keys.laptop.openrouter_account: unknown account \"nope\"";
         bad_key_hash: |c| c.api_keys[0].key_sha256 = "abc".into()
             => "api_keys.laptop.key_sha256: must be 64 hex digits";
+        zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)
+            => "api_keys.laptop.max_slots: must be at least 1";
     }
 
     #[test]
