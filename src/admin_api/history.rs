@@ -1,19 +1,27 @@
 //! What happened before.
 
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Query, State},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, Sse},
+    },
 };
+use futures::{Stream, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::{MissedTickBehavior, interval};
 
-use super::AdminError;
+use super::{AdminError, session::Session};
 use crate::{
     db::{LogFilter, MINUTE_MS, Period, minute_of, now_ms},
     state::App,
 };
+
+const LOG_STREAM_INTERVAL: Duration = Duration::from_secs(1);
 
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 /// Steps to choose from when the request has none.
@@ -100,14 +108,11 @@ pub struct LogQuery {
     from: Option<i64>,
     to: Option<i64>,
     before: Option<i64>,
+    after: Option<i64>,
     limit: Option<u32>,
 }
 
-/// One page of the log. `next` is the `before` of the page after it.
-pub async fn logs(
-    State(app): State<Arc<App>>,
-    Query(query): Query<LogQuery>,
-) -> Result<Json<Value>, AdminError> {
+fn filter_from(query: LogQuery) -> Result<LogFilter, AdminError> {
     let status = match query.status.as_deref() {
         None => None,
         Some("ok") => Some((0, 399)),
@@ -119,7 +124,7 @@ pub async fn logs(
             Some((status, status))
         }
     };
-    let filter = LogFilter {
+    Ok(LogFilter {
         key: query.key,
         target: query.target,
         model: query.model,
@@ -128,8 +133,18 @@ pub async fn logs(
         from: query.from,
         to: query.to,
         before: query.before,
-    };
+        after: query.after,
+    })
+}
+
+/// One page of the log. `next` is the `before` of the page after it.
+pub async fn logs(
+    State(app): State<Arc<App>>,
+    Query(mut query): Query<LogQuery>,
+) -> Result<Json<Value>, AdminError> {
     let limit = query.limit.unwrap_or(100).clamp(1, MAX_PAGE);
+    query.after = None;
+    let filter = filter_from(query)?;
     // One more tells whether there is another page.
     let mut items = app.db.requests(&filter, limit + 1).await?;
     let page = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -137,6 +152,118 @@ pub async fn logs(
     items.truncate(page);
     let next = items.last().filter(|_| has_more).map(|entry| entry.id);
     Ok(Json(json!({"items": items, "next": next})))
+}
+
+/// Sends only log entries newer than `after`, polled from the database, until the session
+/// or the server ends. Without `after`, the newest existing entry is the starting point,
+/// so a page that just loaded is not replayed.
+pub async fn log_stream(
+    State(app): State<Arc<App>>,
+    Extension(session): Extension<Session>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<LogQuery>,
+) -> Result<Response, AdminError> {
+    let mut filter = filter_from(query)?;
+    // The stream only ever sends what is newer than the cursor.
+    filter.before = None;
+    filter.from = None;
+    filter.to = None;
+    // A reconnect resumes from the last event the browser saw, which wins
+    // over the `after` of the original URL.
+    let mut cursor = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .or_else(|| filter.after.take());
+    if cursor.is_none() {
+        let newest = app.db.requests(&filter, 1).await?;
+        cursor = newest.first().map(|entry| entry.id);
+    }
+    let headers = [("x-accel-buffering", "no")];
+    Ok((
+        headers,
+        Sse::new(log_stream_events(app, session, filter, cursor)),
+    )
+        .into_response())
+}
+
+fn log_stream_events(
+    app: Arc<App>,
+    session: Session,
+    filter: LogFilter,
+    cursor: Option<i64>,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    let mut ticks = interval(LOG_STREAM_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let shutdown = app.shutdown.subscribe();
+    stream::unfold(
+        (ticks, shutdown, cursor),
+        move |(mut ticks, mut shutdown, mut cursor)| {
+            let (app, session, filter) = (Arc::clone(&app), session.clone(), filter.clone());
+            async move {
+                tokio::select! {
+                    _ = ticks.tick() => {}
+                    _ = shutdown.wait_for(|stop| *stop) => return None,
+                }
+                if !session.is_current(&app).await {
+                    return None;
+                }
+                let empty = |cursor: Option<i64>| {
+                    Event::default()
+                        .id(cursor.unwrap_or_default().to_string())
+                        .data(json!({"items": []}).to_string())
+                };
+                // Snapshot the newest id first, so the query below only ever
+                // looks at rows that existed at the start of this tick, and
+                // the cursor can move over the whole snapshot even when the
+                // filter matches none of it.
+                let max_id = match app.db.max_request_id().await {
+                    Ok(max_id) => max_id,
+                    Err(error) => {
+                        tracing::warn!(
+                            "log stream could not read the newest request id: {error:#}"
+                        );
+                        return Some((Ok(empty(cursor)), (ticks, shutdown, cursor)));
+                    }
+                };
+                let Some(max_id) = max_id else {
+                    return Some((Ok(empty(cursor)), (ticks, shutdown, cursor)));
+                };
+                if cursor.is_some_and(|cursor| max_id <= cursor) {
+                    return Some((Ok(empty(cursor)), (ticks, shutdown, cursor)));
+                }
+                let mut filter = filter;
+                filter.before = None;
+                filter.after = cursor;
+                // One bounded page, oldest first. A backlog larger than a page
+                // is sent over several ticks, never held in memory all at once.
+                let items = match app.db.requests_after(&filter, Some(max_id), MAX_PAGE).await {
+                    Ok(items) => items,
+                    Err(error) => {
+                        // Discard the batch and keep the old cursor, so the
+                        // entries are fetched again on the next tick.
+                        tracing::warn!("log stream could not read new requests: {error:#}");
+                        return Some((Ok(empty(cursor)), (ticks, shutdown, cursor)));
+                    }
+                };
+                if items.len() == usize::try_from(MAX_PAGE).unwrap_or(usize::MAX) {
+                    // A full page may leave matching rows between its last
+                    // entry and `max_id`; only what was sent is covered.
+                    if let Some(newest) = items.last() {
+                        cursor = Some(newest.id);
+                    }
+                } else {
+                    // Fewer than a page means the whole range up to `max_id`
+                    // was scanned, including rows the filter excluded.
+                    cursor = Some(max_id);
+                }
+                let event = Event::default()
+                    .id(cursor.unwrap_or_default().to_string())
+                    .data(json!({"items": items}).to_string());
+                Some((Ok(event), (ticks, shutdown, cursor)))
+            }
+        },
+    )
 }
 
 #[derive(Deserialize)]

@@ -52,13 +52,17 @@ async fn run(url: String, stream: bool) -> (Vec<Duration>, Duration) {
 
 fn print(name: &str, (times, took): &(Vec<Duration>, Duration)) {
     let requests = f64::from(u32::try_from(times.len()).unwrap());
-    let ms = |part: usize| times[times.len() * part / 100].as_secs_f64() * 1000.0;
     println!(
         "{name:<24} {:>7.0} requests/s   median {:>6.2} ms   p99 {:>6.2} ms",
         requests / took.as_secs_f64(),
-        ms(50),
-        ms(99),
+        percentile_ms(times, 50),
+        percentile_ms(times, 99),
     );
+}
+
+/// The `part`-th percentile (0-100) of sorted durations, in milliseconds.
+fn percentile_ms(times: &[Duration], part: usize) -> f64 {
+    times[times.len() * part / 100].as_secs_f64() * 1000.0
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -103,4 +107,26 @@ async fn load_test() {
     assert_eq!(minutes.iter().map(|m| m.requests).sum::<i64>(), logged);
     assert!(minutes.iter().all(|m| m.peak <= 32));
     println!("all requests are in the log and in the slot usage, no slot is left in use");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentile_ms_picks_the_index_for_the_part() {
+        let times: Vec<Duration> = (1..=4).map(Duration::from_millis).collect();
+        assert_eq!(percentile_ms(&times, 0), 1.0);
+        // `4 * 50 / 100` is 2, so the median of four values is the third one.
+        assert_eq!(percentile_ms(&times, 50), 3.0);
+        // `4 * 99 / 100` is 3, so p99 is the largest value.
+        assert_eq!(percentile_ms(&times, 99), 4.0);
+    }
+
+    #[test]
+    fn percentile_ms_of_a_single_value_is_that_value() {
+        let times = [Duration::from_millis(7)];
+        assert_eq!(percentile_ms(&times, 50), 7.0);
+        assert_eq!(percentile_ms(&times, 99), 7.0);
+    }
 }

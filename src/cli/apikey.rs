@@ -25,6 +25,9 @@ pub enum Command {
         /// Model used on OpenRouter instead of the account's default
         #[arg(long)]
         openrouter_model: Option<String>,
+        /// Maximum number of local slots the key may hold at once; unlimited when omitted
+        #[arg(long)]
+        max_slots: Option<u32>,
     },
     /// List all keys
     List,
@@ -40,6 +43,7 @@ impl Command {
                 models,
                 openrouter_account,
                 openrouter_model,
+                max_slots,
             } => {
                 let mut fields = Patch::new();
                 fields.insert("name".into(), json!(name));
@@ -51,6 +55,9 @@ impl Command {
                 }
                 if let Some(model) = openrouter_model {
                     fields.insert("openrouter_model".into(), json!(model));
+                }
+                if let Some(max_slots) = max_slots {
+                    fields.insert("max_slots".into(), json!(max_slots));
                 }
                 let (id, key) = keys::create(live, fields).await?;
                 writeln!(out, "created {id}; this is the only time the key is shown:")?;
@@ -121,6 +128,7 @@ mod tests {
             models: models.map(|m| m.iter().map(|&m| m.to_owned()).collect()),
             openrouter_account: account.map(str::to_owned),
             openrouter_model: Some("some/other".into()),
+            max_slots: Some(2),
         }
     }
 
@@ -141,6 +149,7 @@ mod tests {
         assert_eq!(created.key_sha256, api_key::hash(&key));
         assert_eq!(created.models, ["model-b"]);
         assert_eq!(created.openrouter_model.as_deref(), Some("some/other"));
+        assert_eq!(created.max_slots, Some(2));
 
         // The key itself is nowhere in the database files.
         for entry in fs::read_dir(dir.path()).unwrap() {

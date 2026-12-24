@@ -13,6 +13,7 @@ use crate::{
 ///
 /// Backends in `tried` already failed for this request. `sessions` is the number of sessions per
 /// backend, which decides between equally loaded ones; leave it empty when they do not matter.
+#[allow(clippy::too_many_arguments)]
 pub fn pick<'a>(
     snapshot: &'a Snapshot,
     model: &str,
@@ -20,11 +21,14 @@ pub fn pick<'a>(
     endpoint: EndpointKind,
     tried: &[String],
     api_key_id: &str,
+    max_slots: Option<u32>,
     sessions: &HashMap<String, u32>,
 ) -> Option<(&'a Backend, SlotGuard)> {
     sorted(snapshot, model, api, endpoint, tried, sessions)
         .into_iter()
-        .find_map(|(backend, pool)| Some((backend, pool.try_acquire(api_key_id, model)?)))
+        .find_map(|(backend, pool)| {
+            Some((backend, pool.try_acquire(api_key_id, model, max_slots)?))
+        })
 }
 
 /// The backends that could serve a request, in the order of the config, whether or not a slot is
@@ -139,6 +143,7 @@ mod tests {
                 EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
         })
@@ -165,6 +170,7 @@ mod tests {
                         EndpointKind::ChatCompletions,
                         &[],
                         "laptop",
+                        None,
                         &HashMap::new(),
                     )
                     .unwrap()
@@ -180,6 +186,7 @@ mod tests {
                     EndpointKind::ChatCompletions,
                     &[],
                     "laptop",
+                    None,
                     &HashMap::new()
                 )
                 .is_none()
@@ -199,6 +206,7 @@ mod tests {
                     EndpointKind::ChatCompletions,
                     &[],
                     "laptop",
+                    None,
                     &HashMap::new(),
                 )
                 .unwrap()
@@ -224,6 +232,7 @@ mod tests {
                 EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new()
             )
             .is_none()
@@ -236,6 +245,7 @@ mod tests {
                 EndpointKind::Messages,
                 &["a2".into()],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
             .is_none()
@@ -248,6 +258,7 @@ mod tests {
                 EndpointKind::Messages,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new()
             )
             .unwrap()
@@ -263,6 +274,7 @@ mod tests {
                 EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new()
             )
             .is_none()
@@ -285,6 +297,7 @@ mod tests {
                 EndpointKind::Completions,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
             .is_none()
@@ -297,6 +310,7 @@ mod tests {
                 EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
             .is_some()
@@ -314,6 +328,7 @@ mod tests {
                 EndpointKind::Responses,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
             .is_none()
@@ -331,6 +346,7 @@ mod tests {
                 EndpointKind::Responses,
                 &[],
                 "laptop",
+                None,
                 &HashMap::new(),
             )
             .unwrap()
@@ -352,6 +368,7 @@ mod tests {
                 EndpointKind::ChatCompletions,
                 &[],
                 "laptop",
+                None,
                 &sessions,
             )
             .unwrap()

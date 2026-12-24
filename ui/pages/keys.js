@@ -38,6 +38,7 @@ export function keys(main, context) {
     fields: ({ models, accounts }) => [
       { name: "name", label: "Name", type: "text", required: true, hint: "Who or what uses the key." },
       { name: "models", label: "Models", type: "several", options: models, any: "All models, also new ones", initial: ["*"] },
+      { name: "max_slots", label: "Maximum slots", type: "number", min: 1, required: false, hint: "How many local slots the key may hold at once. Empty: no limit." },
       { name: "allow_model_fallback", label: "Model fallback", type: "check", text: "Another local model may answer when the requested one is busy", initial: true },
       { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
       { name: "openrouter_account", label: "OpenRouter account", type: "select", options: [["", "The default account"], ...accounts.map((id) => [id, id])] },

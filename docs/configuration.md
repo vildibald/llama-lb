@@ -52,4 +52,4 @@ For Strata, use the canonical Python server and set `base_url` to its root, for 
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `allow_model_fallback` and `enabled`.
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `allow_model_fallback`, `enabled` and `max_slots`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.

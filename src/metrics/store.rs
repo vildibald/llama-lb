@@ -67,6 +67,14 @@ pub async fn save_slot_usage(app: &App, current: bool) {
     }
 }
 
+/// Rolls up the minutes that have ended and saves the slot usage of them.
+async fn roll_up_and_save(app: &App) {
+    if let Err(error) = app.db.roll_up(now_ms()).await {
+        tracing::error!("{error:#}");
+    }
+    save_slot_usage(app, false).await;
+}
+
 /// Rolls up every minute and deletes old history. Runs until it is aborted.
 pub async fn maintain(app: Arc<App>) {
     let mut prune = interval(PRUNE_INTERVAL);
@@ -76,10 +84,7 @@ pub async fn maintain(app: Arc<App>) {
         let to_next_minute = u64::try_from(MINUTE_MS - now.rem_euclid(MINUTE_MS)).unwrap_or(0);
         tokio::select! {
             () = sleep(Duration::from_millis(to_next_minute) + SETTLE) => {
-                if let Err(error) = app.db.roll_up(now_ms()).await {
-                    tracing::error!("{error:#}");
-                }
-                save_slot_usage(&app, false).await;
+                roll_up_and_save(&app).await;
             }
             _ = prune.tick() => {
                 let retention = app.live.snapshot().config().retention.clone();
@@ -102,12 +107,34 @@ pub async fn maintain(app: Arc<App>) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
     use crate::{
-        config::Api,
-        db::testing::temp_db,
+        config::{self, Api},
+        db::{
+            DAY_MS, Period,
+            testing::{record, temp_db},
+        },
+        live::Live,
         metrics::{Metrics, Recording},
     };
+
+    async fn test_app() -> (Arc<App>, TempDir) {
+        let (db, dir) = temp_db().await;
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, include_str!("../../tests/fixtures/config.yaml")).unwrap();
+        let live = Arc::new(
+            Live::load(&path, config::load(&path).unwrap(), db.clone())
+                .await
+                .unwrap(),
+        );
+        let (metrics, _records) = Metrics::new();
+        let app = Arc::new(App::new(live, db, metrics).unwrap());
+        (app, dir)
+    }
 
     #[tokio::test]
     async fn saves_everything_that_was_queued_before_the_stop() {
@@ -142,5 +169,129 @@ mod tests {
         stop.send(()).unwrap();
         writer.await.unwrap();
         assert_eq!(db.count_requests().await, 100);
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_cannot_be_saved_is_dropped_and_the_next_one_is_saved() {
+        let (db, _dir) = temp_db().await;
+        let (metrics, records) = Metrics::new();
+        let (stop, stopped) = oneshot::channel();
+        let lock = db.begin_write().await.unwrap();
+        let writer = tokio::spawn(write_log(db.clone(), records, stopped));
+        Recording::new(&metrics, "laptop", Api::OpenAi).finish(None);
+        // The writer waits out the database's busy timeout, then drops the batch.
+        tokio::time::sleep(Duration::from_millis(6500)).await;
+        drop(lock);
+        Recording::new(&metrics, "laptop", Api::OpenAi).finish(None);
+        stop.send(()).unwrap();
+        writer.await.unwrap();
+        assert_eq!(db.count_requests().await, 1);
+    }
+
+    #[tokio::test]
+    async fn saves_the_running_minute_only_when_asked() {
+        let (app, _dir) = test_app().await;
+        let pool = app.live.snapshot().backends().next().unwrap().1.clone();
+        drop(pool.try_acquire("laptop", "model-a", None).unwrap());
+        save_slot_usage(&app, false).await;
+        assert_eq!(app.db.slot_minutes(0, i64::MAX).await.unwrap(), []);
+        save_slot_usage(&app, true).await;
+        let saved = app.db.slot_minutes(0, i64::MAX).await.unwrap();
+        assert_eq!(saved.len(), 1);
+        let row = &saved[0];
+        assert_eq!(
+            (
+                row.api_key_id.as_str(),
+                row.backend_id.as_str(),
+                row.model.as_str(),
+                row.peak,
+                row.requests
+            ),
+            ("laptop", "a1", "model-a", 1, 1)
+        );
+        // Taken out once, it is not saved twice.
+        save_slot_usage(&app, true).await;
+        assert_eq!(app.db.slot_minutes(0, i64::MAX).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn slot_minutes_that_cannot_be_saved_are_put_back() {
+        let (app, _dir) = test_app().await;
+        let pool = app.live.snapshot().backends().next().unwrap().1.clone();
+        drop(pool.try_acquire("laptop", "model-a", None).unwrap());
+        app.db.close().await;
+        save_slot_usage(&app, true).await;
+        let snapshot = app.live.snapshot();
+        let usage = &snapshot.pools().usage;
+        let rows = usage.take(now_ms(), true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].api_key_id.as_str(), rows[0].peak, rows[0].requests),
+            ("laptop", 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn maintain_prunes_history_that_is_past_retention() {
+        let (app, _dir) = test_app().await;
+        let now = now_ms();
+        app.db
+            .add_requests(&[
+                record(now - 15 * DAY_MS, Some("a1"), Some(100.0)),
+                record(now, Some("a1"), Some(100.0)),
+            ])
+            .await
+            .unwrap();
+        let task = tokio::spawn(maintain(Arc::clone(&app)));
+        for _ in 0..100 {
+            if app.db.count_requests().await == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        assert_eq!(app.db.count_requests().await, 1);
+    }
+
+    #[tokio::test]
+    async fn rolls_up_minutes_that_have_ended() {
+        let (app, _dir) = test_app().await;
+        app.db
+            .add_requests(&[record(now_ms() - MINUTE_MS, Some("a1"), Some(100.0))])
+            .await
+            .unwrap();
+        roll_up_and_save(&app).await;
+        let period = Period {
+            from: 0,
+            to: i64::MAX,
+            step: MINUTE_MS,
+        };
+        let points = app.db.perf(period, None, None).await.unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(
+            (
+                points[0].target.as_str(),
+                points[0].model.as_str(),
+                points[0].requests
+            ),
+            ("a1", "model-a", 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn maintain_keeps_running_when_the_database_is_unavailable() {
+        let (app, _dir) = test_app().await;
+        app.db.close().await;
+        // Paused only now: opening the database waits on real time.
+        tokio::time::pause();
+        let task = tokio::spawn(maintain(Arc::clone(&app)));
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            assert!(
+                !task.is_finished(),
+                "maintain stopped after a database error"
+            );
+        }
+        task.abort();
     }
 }

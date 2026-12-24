@@ -39,6 +39,33 @@ pub fn holders(snapshot: &Snapshot) -> Vec<Value> {
         .collect()
 }
 
+/// One entry per slot in use, with the prompt tokens known so far (`null` when
+/// the engine has not reported them yet).
+pub fn slot_prompts(snapshot: &Snapshot) -> Vec<Value> {
+    let names: HashMap<_, _> = snapshot
+        .config()
+        .api_keys
+        .iter()
+        .map(|key| (key.id.as_str(), key.name.as_str()))
+        .collect();
+    snapshot
+        .pools()
+        .usage
+        .live_slots()
+        .into_iter()
+        .map(|(holder, prompt_tokens)| {
+            let id = holder.api_key_id.as_str();
+            json!({
+                "api_key_id": id,
+                "name": names.get(id).unwrap_or(&id),
+                "backend_id": holder.backend_id,
+                "model": holder.model,
+                "prompt_tokens": prompt_tokens,
+            })
+        })
+        .collect()
+}
+
 pub async fn live(State(app): State<Arc<App>>) -> Json<Value> {
     let snapshot = app.live.snapshot();
     let backends: Vec<_> = snapshot
@@ -55,7 +82,11 @@ pub async fn live(State(app): State<Arc<App>>) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({"holders": holders(&snapshot), "backends": backends}))
+    Json(json!({
+        "holders": holders(&snapshot),
+        "slot_prompts": slot_prompts(&snapshot),
+        "backends": backends,
+    }))
 }
 
 /// The usage of one key on one backend for one model.

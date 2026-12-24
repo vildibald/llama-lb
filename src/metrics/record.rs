@@ -15,7 +15,7 @@ use super::{Meter, Sample};
 use crate::{
     config::Api,
     db::{MINUTE_MS, Stats, now_ms},
-    router::RouteKind,
+    router::{RouteKind, Usage},
 };
 
 /// Requests kept per target for the live numbers.
@@ -178,6 +178,29 @@ impl Metrics {
             .map(|record| record.sample)
             .collect();
         drop(recent);
+        Self::speeds_of(&samples)
+    }
+
+    /// Speeds pooled over all local backends, excluding OpenRouter accounts.
+    /// Samples are pooled before statistics are computed, so the median is a
+    /// true pooled median rather than an average of per-target medians.
+    /// Unlike `speeds()`, this pools every target's ring (up to 500 × N
+    /// backends) before filtering by `since`, so `requests` can exceed a
+    /// single-target tile's.
+    pub fn speeds_all(&self, since: i64) -> Speeds {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let samples: Vec<_> = recent
+            .iter()
+            .filter(|(target, _)| !target.starts_with("openrouter:"))
+            .flat_map(|(_, ring)| ring.iter())
+            .filter(|record| record.finished_at() >= since)
+            .map(|record| record.sample)
+            .collect();
+        drop(recent);
+        Self::speeds_of(&samples)
+    }
+
+    fn speeds_of(samples: &[Sample]) -> Speeds {
         Speeds {
             requests: samples.len(),
             prefill: Stats::of(samples.iter().filter_map(|s| s.prefill_tps)),
@@ -206,6 +229,10 @@ pub struct Recording {
     pub meter: Meter,
     pub record: Record,
     finished: bool,
+    /// The local slot this request holds, for live prompt-token display.
+    slot: Option<(Arc<Usage>, u64)>,
+    /// The last prompt-token count reported, so unchanged events are skipped.
+    reported_prompt: Option<u32>,
 }
 
 impl Recording {
@@ -230,6 +257,41 @@ impl Recording {
                 error: None,
             },
             finished: false,
+            slot: None,
+            reported_prompt: None,
+        }
+    }
+
+    /// Notes which local slot this request holds, if any. A new slot starts
+    /// with a fresh prompt-token report, so a retry does not inherit the
+    /// previous attempt's count.
+    pub fn track_slot(&mut self, slot: &crate::router::SlotGuard) {
+        let tracked = slot.track();
+        if self.slot.as_ref().is_none_or(|(_, id)| *id != tracked.1) {
+            self.reported_prompt = None;
+        }
+        self.slot = Some(tracked);
+    }
+
+    /// Takes a stream event, reporting prompt tokens as soon as they are known.
+    pub fn event(&mut self, value: &serde_json::Value) {
+        self.meter.event(value);
+        self.report_prompt();
+    }
+
+    /// Takes a non-streamed answer, reporting prompt tokens as soon as they are known.
+    pub fn whole(&mut self, answer: &serde_json::Value) {
+        self.meter.whole(answer);
+        self.report_prompt();
+    }
+
+    fn report_prompt(&mut self) {
+        if let (Some((usage, id)), Some(prompt_tokens)) =
+            (&self.slot, self.meter.sample().prompt_tokens)
+            && self.reported_prompt != Some(prompt_tokens)
+        {
+            self.reported_prompt = Some(prompt_tokens);
+            usage.note_prompt_tokens(*id, prompt_tokens);
         }
     }
 
@@ -238,12 +300,15 @@ impl Recording {
     }
 
     /// Notes that the request is being sent to a target, which starts the clock.
+    /// A new attempt holds a new slot, so prompt-token reporting restarts.
     pub fn sent_to(&mut self, target: &str, model: &str, route: RouteKind) {
         self.record.target = Some(target.to_owned());
         self.record.served_model = Some(model.to_owned());
         self.record.route = Some(route);
         self.record.attempts += 1;
         self.meter = Meter::new(self.record.api);
+        self.slot = None;
+        self.reported_prompt = None;
     }
 
     pub fn finish(mut self, error: Option<String>) {
@@ -351,6 +416,73 @@ mod tests {
             4,
             "old ones are dropped"
         );
+    }
+
+    #[test]
+    fn a_tracked_slot_reports_prompt_tokens_as_soon_as_they_are_known() {
+        use crate::{config::testing::config, router::Pools};
+        use serde_json::json;
+        let (metrics, _log) = Metrics::new();
+        let pool = std::sync::Arc::clone(&Pools::default().sync(&config())[0]);
+        let guard = pool.try_acquire("laptop", "model-a", None).unwrap();
+        let mut recording = Recording::new(&metrics, "laptop", Api::Anthropic);
+        recording.track_slot(&guard);
+        recording.event(&json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 0}}}));
+        assert_eq!(
+            pool.live_slots(),
+            [(
+                crate::router::Holder {
+                    api_key_id: "laptop".into(),
+                    backend_id: pool.id.clone(),
+                    model: "model-a".into(),
+                },
+                Some(10)
+            )]
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn a_retry_re_reports_the_same_prompt_total_on_its_new_slot() {
+        use crate::{config::testing::config, router::Pools};
+        use serde_json::json;
+        let (metrics, _log) = Metrics::new();
+        let pools = Pools::default().sync(&config());
+        let first = pools[0].try_acquire("laptop", "model-a", None).unwrap();
+        let mut recording = Recording::new(&metrics, "laptop", Api::Anthropic);
+        recording.track_slot(&first);
+        let message_start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 1234, "output_tokens": 0}}});
+        recording.event(&message_start);
+        assert_eq!(pools[0].live_slots()[0].1, Some(1234));
+        // The first attempt dies; the retry goes to a second backend.
+        drop(first);
+        recording.sent_to("a2", "model-a", crate::router::RouteKind::Primary);
+        let second = pools[1].try_acquire("laptop", "model-a", None).unwrap();
+        recording.track_slot(&second);
+        recording.event(&message_start);
+        assert_eq!(pools[1].live_slots()[0].1, Some(1234));
+    }
+
+    #[test]
+    fn speeds_all_pools_local_backends_and_excludes_openrouter() {
+        let (metrics, _log) = Metrics::new();
+        let template = recording(&Metrics::new().0).record.clone();
+        let add = |target: &str, prefill: f64, tg: f64| {
+            let mut record = template.clone();
+            record.target = Some(target.to_owned());
+            record.sample.prefill_tps = Some(prefill);
+            record.sample.tg_tps = Some(tg);
+            metrics.add(record);
+        };
+        add("a1", 100.0, 10.0);
+        add("b1", 300.0, 30.0);
+        add("openrouter:personal", 9999.0, 9999.0);
+        let aggregate = metrics.speeds_all(0);
+        assert_eq!(aggregate.requests, 2);
+        assert_eq!(aggregate.prefill.avg, Some(200.0));
+        assert_eq!(aggregate.tg.avg, Some(20.0));
+        // Per-target speeds are unchanged.
+        assert_eq!(metrics.speeds("a1", 0).prefill.avg, Some(100.0));
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/slot-usage", get(slots::history))
         .route("/slot-usage/live", get(slots::live))
         .route("/logs", get(history::logs))
+        .route("/logs/stream", get(history::log_stream))
         .route("/backend-events", get(history::backend_events))
         .layer(middleware::from_fn_with_state(
             Arc::clone(app),

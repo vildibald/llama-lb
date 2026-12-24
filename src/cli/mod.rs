@@ -186,7 +186,11 @@ fn table<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        io::{Read, Write},
+        path::Path,
+    };
 
     use super::*;
 
@@ -228,6 +232,7 @@ mod tests {
             models: None,
             openrouter_account: None,
             openrouter_model: None,
+            max_slots: None,
         }
         .run(&live, &db, &mut Vec::new())
         .await
@@ -268,5 +273,418 @@ mod tests {
     fn the_command_line_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// Writes the fixture config into `dir`, pointing its database (and listener, when given)
+    /// inside `dir`, and returns the config and database paths.
+    fn write_config(dir: &Path, listen: Option<&str>) -> (PathBuf, PathBuf) {
+        let path = dir.join("config.yaml");
+        let database = dir.join("db.sqlite");
+        let mut yaml = format!(
+            "{}\ndatabase: {{path: {}}}",
+            include_str!("../../tests/fixtures/config.yaml"),
+            database.display()
+        );
+        if let Some(listen) = listen {
+            use std::fmt::Write as _;
+            write!(yaml, "\nserver: {{listen: \"{listen}\"}}").unwrap();
+        }
+        fs::write(&path, yaml).unwrap();
+        (path, database)
+    }
+
+    fn cli_with_config(path: &Path, rest: &[&str]) -> Cli {
+        let mut args = vec!["llama-lb", "--config", path.to_str().unwrap()];
+        args.extend_from_slice(rest);
+        Cli::parse_from(args)
+    }
+
+    #[test]
+    fn parses_the_default_config_and_a_global_flag_after_the_subcommand() {
+        let cli = Cli::try_parse_from(["llama-lb", "serve"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("config.yaml"));
+        assert!(matches!(cli.command, Command::Serve));
+
+        let cli = Cli::try_parse_from(["llama-lb", "serve", "--config", "other.yaml"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("other.yaml"));
+        assert!(matches!(cli.command, Command::Serve));
+
+        let cli =
+            Cli::try_parse_from(["llama-lb", "--config", "other.yaml", "config", "check"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("other.yaml"));
+        assert!(matches!(cli.command, Command::Config(ConfigCommand::Check)));
+    }
+
+    #[test]
+    fn parses_admin_commands() {
+        for (args, expected) in [
+            (["llama-lb", "admin", "add", "viliam"], "add"),
+            (["llama-lb", "admin", "passwd", "viliam"], "passwd"),
+            (["llama-lb", "admin", "disable", "viliam"], "disable"),
+            (["llama-lb", "admin", "enable", "viliam"], "enable"),
+            (["llama-lb", "admin", "remove", "viliam"], "remove"),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let matches_username = match cli.command {
+                Command::Admin(
+                    admin::Command::Add { username }
+                    | admin::Command::Passwd { username }
+                    | admin::Command::Disable { username }
+                    | admin::Command::Enable { username }
+                    | admin::Command::Remove { username },
+                ) => username == "viliam",
+                _ => false,
+            };
+            assert!(matches_username, "{expected}");
+        }
+        let cli = Cli::try_parse_from(["llama-lb", "admin", "list"]).unwrap();
+        assert!(matches!(cli.command, Command::Admin(admin::Command::List)));
+    }
+
+    #[test]
+    fn parses_apikey_create_with_comma_separated_models() {
+        let cli = Cli::try_parse_from([
+            "llama-lb",
+            "apikey",
+            "create",
+            "--name",
+            "Phone",
+            "--models",
+            "model-a,model-b",
+            "--openrouter-account",
+            "personal",
+            "--openrouter-model",
+            "some/other",
+            "--max-slots",
+            "2",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::ApiKey(apikey::Command::Create {
+                name,
+                models,
+                openrouter_account,
+                openrouter_model,
+                max_slots,
+            }) => {
+                assert_eq!(name, "Phone");
+                assert_eq!(
+                    models,
+                    Some(vec!["model-a".to_owned(), "model-b".to_owned()])
+                );
+                assert_eq!(openrouter_account.as_deref(), Some("personal"));
+                assert_eq!(openrouter_model.as_deref(), Some("some/other"));
+                assert_eq!(max_slots, Some(2));
+            }
+            _ => panic!("expected apikey create"),
+        }
+
+        let cli = Cli::try_parse_from(["llama-lb", "apikey", "list"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::ApiKey(apikey::Command::List)
+        ));
+        let cli = Cli::try_parse_from(["llama-lb", "apikey", "revoke", "phone"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::ApiKey(apikey::Command::Revoke { id }) if id == "phone"
+        ));
+    }
+
+    #[test]
+    fn parses_recover_responses_confirmation() {
+        let cli = Cli::try_parse_from(["llama-lb", "recover-responses"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::RecoverResponses {
+                confirm_offline: false
+            }
+        ));
+        let cli =
+            Cli::try_parse_from(["llama-lb", "recover-responses", "--confirm-offline"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::RecoverResponses {
+                confirm_offline: true
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_arguments() {
+        use clap::error::ErrorKind;
+
+        assert!(Cli::try_parse_from(["llama-lb", "bogus"]).is_err());
+        assert!(Cli::try_parse_from(["llama-lb", "--bogus"]).is_err());
+        assert!(Cli::try_parse_from(["llama-lb", "admin", "add"]).is_err());
+        assert!(Cli::try_parse_from(["llama-lb", "apikey", "create"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "llama-lb",
+                "apikey",
+                "create",
+                "--name",
+                "Phone",
+                "--max-slots",
+                "two"
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            Cli::try_parse_from(["llama-lb", "--help"])
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert_eq!(
+            Cli::try_parse_from(["llama-lb", "--version"])
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::DisplayVersion
+        );
+    }
+
+    #[test]
+    fn formats_times_at_the_edges() {
+        assert_eq!(time(Some(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(time(Some(999)), "1970-01-01T00:00:00Z");
+        assert_eq!(time(Some(-1_000)), "1969-12-31T23:59:59Z");
+        assert_eq!(time(Some(i64::MAX)), "never");
+        assert_eq!(time(Some(i64::MIN)), "never");
+    }
+
+    #[test]
+    fn table_aligns_columns_and_leaves_the_last_unpadded() {
+        let mut out = Vec::new();
+        table(
+            &mut out,
+            ["ID", "NAME"],
+            &[
+                ["a".to_owned(), "longer".to_owned()],
+                ["longer-id".to_owned(), "x".to_owned()],
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "ID         NAME\na          longer\nlonger-id  x\n"
+        );
+    }
+
+    #[test]
+    fn table_uses_the_header_when_it_is_widest_and_prints_it_alone_without_rows() {
+        let mut out = Vec::new();
+        table(
+            &mut out,
+            ["LONG HEADER", "VALUE"],
+            &[["a".to_owned(), "b".to_owned()]],
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "LONG HEADER  VALUE\na            b\n"
+        );
+
+        let mut out = Vec::new();
+        table(&mut out, ["ID", "NAME"], &[]).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "ID  NAME\n");
+    }
+
+    #[test]
+    fn table_with_one_column_prints_each_value_on_its_own_line() {
+        let mut out = Vec::new();
+        table(
+            &mut out,
+            ["ONLY"],
+            &[["a".to_owned()], ["longer".to_owned()]],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "ONLY\na\nlonger\n");
+    }
+
+    #[test]
+    fn table_measures_width_in_characters_not_bytes() {
+        let mut out = Vec::new();
+        table(
+            &mut out,
+            ["ID", "V"],
+            &[
+                ["ééé".to_owned(), "y".to_owned()],
+                ["a".to_owned(), "z".to_owned()],
+            ],
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "ID   V\nééé  y\na    z\n");
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("no space"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn table_reports_write_errors() {
+        let error = table(
+            &mut FailingWriter,
+            ["A", "B"],
+            &[["a".to_owned(), "b".to_owned()]],
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("no space"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn runs_config_check_through_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = write_config(dir.path(), None);
+        cli_with_config(&path, &["config", "check"])
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_admin_lists_and_reports_unknown_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, database) = write_config(dir.path(), None);
+        cli_with_config(&path, &["admin", "list"])
+            .run()
+            .await
+            .unwrap();
+        assert!(database.exists());
+
+        let error = cli_with_config(&path, &["admin", "remove", "nope"])
+            .run()
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "there is no admin user nope");
+        // The database is closed even when the command fails, so a later command still works.
+        cli_with_config(&path, &["admin", "list"])
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_apikey_lists_and_reports_unknown_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, database) = write_config(dir.path(), None);
+        cli_with_config(&path, &["apikey", "list"])
+            .run()
+            .await
+            .unwrap();
+        assert!(database.exists());
+
+        let error = cli_with_config(&path, &["apikey", "revoke", "nope"])
+            .run()
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "API key nope does not exist");
+        cli_with_config(&path, &["apikey", "list"])
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_healthcheck_answers_against_a_live_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = write_config(dir.path(), Some(&addr.to_string()));
+        cli_with_config(&path, &["healthcheck"])
+            .run()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_healthcheck_fails_when_nothing_listens() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = write_config(dir.path(), Some(&addr.to_string()));
+        let error = cli_with_config(&path, &["healthcheck"])
+            .run()
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(&addr.to_string()), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn run_recover_responses_with_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, database) = write_config(dir.path(), None);
+        cli_with_config(&path, &["recover-responses", "--confirm-offline"])
+            .run()
+            .await
+            .unwrap();
+        assert!(database.exists());
+    }
+
+    #[tokio::test]
+    async fn run_serve_reports_a_busy_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = write_config(dir.path(), Some(&addr.to_string()));
+        let error = cli_with_config(&path, &["serve"]).run().await.unwrap_err();
+        assert!(error.to_string().contains("listening on"), "{error:#}");
+        assert!(error.to_string().contains(&addr.to_string()), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn run_reports_a_missing_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.yaml");
+        let cli = Cli::parse_from([
+            "llama-lb",
+            "--config",
+            missing.to_str().unwrap(),
+            "config",
+            "check",
+        ]);
+        let error = cli.run().await.unwrap_err();
+        assert!(error.to_string().contains("reading"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains(&missing.display().to_string()),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_reports_an_unopenable_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, database) = write_config(dir.path(), None);
+        fs::create_dir(&database).unwrap();
+        let cli = cli_with_config(&path, &["config", "check"]);
+        let mut out = Vec::new();
+        let error = cli
+            .check(config::load(&path).unwrap(), &mut out)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("opening the database"),
+            "{error:#}"
+        );
+        assert_eq!(out, Vec::<u8>::new());
     }
 }

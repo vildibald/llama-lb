@@ -10,8 +10,8 @@ const CONTROLS = {
     const input = h("input", { id, value: value ?? "", required, placeholder, autocomplete: "off", spellcheck: "false" });
     return { element: input, get: () => input.value.trim() || null };
   },
-  number(value, { min = 0 }, id) {
-    const input = h("input", { id, type: "number", min, step: 1, required: true, value: value ?? "" });
+  number(value, { min = 0, required = true }, id) {
+    const input = h("input", { id, type: "number", min, step: 1, required, value: value ?? "" });
     return { element: input, get: () => (input.value === "" ? null : Number(input.value)) };
   },
   /** The server never sends the secret, so an empty field means no change. */

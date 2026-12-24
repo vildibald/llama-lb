@@ -13,6 +13,7 @@ mod keys;
 mod live;
 mod logging;
 mod metrics;
+mod openapi;
 mod proxy;
 mod router;
 mod server;

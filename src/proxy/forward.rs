@@ -24,7 +24,7 @@ use super::{
     responses,
 };
 use crate::{
-    config::{Api, Backend, Model, Secret},
+    config::{Api, Backend, Engine, Model, Secret},
     db::{Db, NewConversationItem, NewResponse, ResponseState, is_constraint_error, now_ms},
     error::ApiError,
     health,
@@ -213,22 +213,27 @@ async fn forward(
         )
         .await
         {
-            Ok((upstream, slot, hide_usage)) => {
+            Ok((upstream, slot, hide_usage, hide_progress)) => {
+                if let Some(slot) = &slot {
+                    recording.track_slot(slot);
+                }
                 if compact {
                     normalize_operation_response(upstream, endpoint.kind)
                         .await
-                        .map(|upstream| (upstream, slot, hide_usage, None))
+                        .map(|upstream| (upstream, slot, hide_usage, hide_progress, None))
                 } else {
                     match stateful {
                         Some(state) if state.store && state.streaming => state
                             .stream(app, &caller, upstream, &recording, &mut pending_cleanup)
                             .await
-                            .map(|(upstream, capture)| (upstream, slot, hide_usage, capture)),
+                            .map(|(upstream, capture)| {
+                                (upstream, slot, hide_usage, hide_progress, capture)
+                            }),
                         Some(state) if state.store => state
                             .persist(app, &caller, upstream, &mut recording)
                             .await
-                            .map(|upstream| (upstream, slot, hide_usage, None)),
-                        Some(_) | None => Ok((upstream, slot, hide_usage, None)),
+                            .map(|upstream| (upstream, slot, hide_usage, hide_progress, None)),
+                        Some(_) | None => Ok((upstream, slot, hide_usage, hide_progress, None)),
                     }
                 }
             }
@@ -247,7 +252,7 @@ async fn forward(
         work.await
     };
     match result {
-        Ok((upstream, slot, hide_usage, capture)) => {
+        Ok((upstream, slot, hide_usage, hide_progress, capture)) => {
             // Whole responses have reached their terminal save; streaming
             // responses have transferred cleanup to StatefulCapture.
             if let Some(cleanup) = pending_cleanup.as_mut() {
@@ -257,6 +262,7 @@ async fn forward(
                 upstream,
                 slot,
                 hide_usage,
+                hide_progress,
                 capture,
                 recording,
                 app.shutdown.subscribe(),
@@ -273,7 +279,8 @@ async fn forward(
     }
 }
 
-type Answer = (reqwest::Response, Option<SlotGuard>, bool);
+/// The upstream answer, its slot, and whether to hide gateway-requested usage and progress events.
+type Answer = (reqwest::Response, Option<SlotGuard>, bool, bool);
 
 /// A slot acquired before a background row or detached task exists.
 struct Admission {
@@ -282,7 +289,7 @@ struct Admission {
     route: RouteKind,
 }
 
-/// Finds a target that answers. Also returns the slot, and whether to hide the usage event.
+/// Finds a target that answers. Also returns the slot, and whether to hide the usage and progress events.
 #[allow(clippy::too_many_arguments)]
 async fn generate(
     app: &App,
@@ -328,8 +335,35 @@ async fn generate(
         };
         let target = Target::local(&backend, endpoint);
         recording.sent_to(&target.name, target.model, route);
-        match send(app, &target, headers, &mut body).await {
-            Ok(response) => return Ok((response, Some(slot), hide_usage)),
+        // `send` returns on headers alone, and the client gets those headers
+        // as soon as `respond` returns — before any body chunk is read. When
+        // the gateway (not the client) asked for progress, a progress chunk
+        // during prefill would therefore commit a 200 before the first
+        // answer, and a backend dying mid-prefill would cut the stream
+        // instead of failing over. Hold the answer here, before headers
+        // reach the client, until the first answer-bearing chunk. Progress
+        // chunks are still measured while held, so the slot's prompt tokens
+        // stay visible; the first visible chunk is not delayed, because
+        // progress chunks would have been hidden anyway. When the client
+        // asked for progress, it streams live and this hold is skipped.
+        let attempted = match send(app, &target, endpoint, headers, &mut body).await {
+            Ok((response, hide_progress))
+                if hide_progress
+                    && response.status().is_success()
+                    && is_sse(response.headers()) =>
+            {
+                recording.track_slot(&slot);
+                peek_before_first_answer(response, recording)
+                    .await
+                    .map(|response| (response, hide_progress))
+            }
+            Ok((response, hide_progress)) => Ok((response, hide_progress)),
+            Err(error) => Err(error),
+        };
+        match attempted {
+            Ok((response, hide_progress)) => {
+                return Ok((response, Some(slot), hide_usage, hide_progress));
+            }
             Err(error) => {
                 if let SendError::Connect(reason) = &error
                     && caller.snapshot.config().health.mark_dead_on_connect_error
@@ -350,8 +384,8 @@ async fn generate(
         && let Some(target) = Target::openrouter(caller, endpoint)
     {
         recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
-        return match send(app, &target, headers, &mut body).await {
-            Ok(response) => Ok((response, None, hide_usage)),
+        return match send(app, &target, endpoint, headers, &mut body).await {
+            Ok((response, hide_progress)) => Ok((response, None, hide_usage, hide_progress)),
             Err(error) => Err(error.for_client(model)),
         };
     }
@@ -440,8 +474,8 @@ async fn count(
         .filter(|(backend, _)| pinned.is_none_or(|backend_id| backend.id == backend_id))
     {
         let target = Target::local(backend, endpoint);
-        match send(app, &target, headers, &mut body).await {
-            Ok(upstream) => {
+        match send(app, &target, endpoint, headers, &mut body).await {
+            Ok((upstream, _)) => {
                 let upstream = if endpoint.kind == EndpointKind::ResponsesInputTokens {
                     normalize_operation_response(upstream, endpoint.kind).await?
                 } else {
@@ -1983,7 +2017,7 @@ impl Stateful {
             // Background responses have no client body relay to meter them.
             // Record the same whole-response usage and engine timings without
             // changing the snapshot returned to the client.
-            recording.meter.whole(&answer);
+            recording.whole(&answer);
         }
         let mut rewritten = self
             .normalize_response(&answer)
@@ -2541,7 +2575,10 @@ impl BackgroundRun {
         )
         .await;
         match result {
-            Ok((upstream, slot, _)) => {
+            Ok((upstream, slot, _, _)) => {
+                if let Some(slot) = &slot {
+                    recording.track_slot(slot);
+                }
                 let persisted = state.persist(&app, &caller, upstream, &mut recording).await;
                 // The slot covers generation and the terminal database write,
                 // but not a potentially long cleanup retry.
@@ -2673,6 +2710,8 @@ struct Target<'a> {
     api_key: Option<&'a Secret>,
     /// The name of the model there.
     model: &'a str,
+    /// The local engine, if any. OpenRouter has none, so engine-specific options stay local.
+    engine: Option<Engine>,
 }
 
 impl<'a> Target<'a> {
@@ -2686,6 +2725,7 @@ impl<'a> Target<'a> {
             ),
             api_key: backend.api_key.as_ref(),
             model: backend.upstream_model.as_ref().unwrap_or(&backend.model),
+            engine: Some(backend.engine),
         }
     }
 
@@ -2717,17 +2757,27 @@ impl<'a> Target<'a> {
                 .openrouter_model
                 .as_ref()
                 .unwrap_or(&account.default_model),
+            engine: None,
         })
     }
 }
 
+/// Returns the response and whether progress chunks must be hidden: the gateway
+/// asked for them, the client did not.
 async fn send(
     app: &App,
     target: &Target<'_>,
+    endpoint: Endpoint,
     headers: &HeaderMap,
     body: &mut Map<String, Value>,
-) -> Result<reqwest::Response, SendError> {
+) -> Result<(reqwest::Response, bool), SendError> {
     body.insert("model".to_owned(), target.model.into());
+    // Ask only the engines known to answer with `prompt_progress`, and only on the
+    // formats that carry it: streamed OpenAI chat and completions. Anthropic
+    // reports its prompt in `message_start`, Responses engines do not emit
+    // progress frames, and `generic`/OpenRouter may reject an unknown field.
+    // Restoring the client's value keeps the option off other attempts.
+    let progress = ask_for_progress(target, endpoint, body);
     let result = match Effort::of(body) {
         Some(effort) => {
             let result = send_with_effort(app, target, headers, body, &effort).await;
@@ -2737,10 +2787,118 @@ async fn send(
         }
         None => try_send(app, target, headers, body).await,
     };
+    let hide_progress = progress
+        .as_ref()
+        .is_some_and(|progress| progress.original != Some(Value::Bool(true)));
+    if let Some(Progress { original }) = progress {
+        match original {
+            Some(value) => {
+                body.insert("return_progress".to_owned(), value);
+            }
+            None => {
+                body.remove("return_progress");
+            }
+        }
+    }
     if let Err(error) = &result {
         tracing::warn!(to = target.name, "request failed: {error}");
     }
-    result
+    result.map(|response| (response, hide_progress))
+}
+
+/// The client's `return_progress` value before the gateway set it.
+struct Progress {
+    original: Option<Value>,
+}
+
+/// Sets `return_progress` for a supported attempt. Returns the client's value,
+/// or `None` when the attempt must not be asked.
+fn ask_for_progress(
+    target: &Target<'_>,
+    endpoint: Endpoint,
+    body: &mut Map<String, Value>,
+) -> Option<Progress> {
+    if !matches!(
+        endpoint.kind,
+        EndpointKind::ChatCompletions | EndpointKind::Completions
+    ) || body.get("stream") != Some(&Value::Bool(true))
+        || !matches!(
+            target.engine,
+            Some(Engine::Radiance | Engine::Basalt | Engine::Strata)
+        )
+    {
+        return None;
+    }
+    Some(Progress {
+        original: body.insert("return_progress".to_owned(), Value::Bool(true)),
+    })
+}
+
+/// How much pre-generation output may be buffered while waiting for the
+/// first answer-bearing chunk. Past this the answer is committed anyway,
+/// so a stream of progress chunks cannot buffer without bound.
+const MAX_PEEK_BUFFER: usize = 1 << 20;
+
+/// Reads a successful SSE answer until its first answer-bearing chunk,
+/// keeping every chunk read so far in front of the rest of the stream.
+///
+/// A stream error before that point is a pre-commit failure and is
+/// returned as a [`SendError`], so `generate` can try the next backend.
+/// Pre-generation chunks are fed to the recording as they arrive, which
+/// reports their prompt tokens to the slot while the stream is still
+/// held; the relay feeds the buffered chunks again when it replays them,
+/// which is harmless for progress (the slot report is de-duplicated).
+/// The committing chunk is left for the relay, so it is measured once.
+async fn peek_before_first_answer(
+    response: reqwest::Response,
+    recording: &mut Recording,
+) -> Result<reqwest::Response, SendError> {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let mut upstream = response.bytes_stream();
+    let mut splitter = Splitter::default();
+    let mut prefix: Vec<Bytes> = Vec::new();
+    let mut buffered = 0usize;
+    loop {
+        match upstream.next().await {
+            Some(Ok(chunk)) => {
+                buffered += chunk.len();
+                prefix.push(chunk.clone());
+                let mut commit = false;
+                for event in splitter.push(&chunk) {
+                    match data(&event).and_then(|d| serde_json::from_str::<Value>(&d).ok()) {
+                        Some(value) if relay::is_pre_generation_event(&value) => {
+                            recording.event(&value);
+                        }
+                        Some(_) => commit = true,
+                        // Non-JSON data such as `[DONE]` commits; a
+                        // metadata-only frame does not.
+                        None => {
+                            if data(&event).is_some() {
+                                commit = true;
+                            }
+                        }
+                    }
+                    if commit {
+                        break;
+                    }
+                }
+                if commit || buffered > MAX_PEEK_BUFFER {
+                    break;
+                }
+            }
+            Some(Err(error)) => return Err(send_error(error)),
+            // EOF before any answer: commit what arrived rather than
+            // retrying a stream that already ended.
+            None => break,
+        }
+    }
+    let chained = stream::iter(prefix.into_iter().map(Ok::<Bytes, reqwest::Error>)).chain(upstream);
+    let mut rebuilt: axum::http::Response<reqwest::Body> =
+        axum::http::Response::new(reqwest::Body::wrap_stream(chained));
+    *rebuilt.status_mut() = status;
+    *rebuilt.headers_mut() = headers;
+    Ok(rebuilt.into())
 }
 
 /// Tries other efforts when the model rejects the requested one. If it accepts none, the client
@@ -2835,6 +2993,7 @@ fn respond(
     upstream: reqwest::Response,
     slot: Option<SlotGuard>,
     hide_usage: bool,
+    hide_progress: bool,
     capture: Option<StatefulCapture>,
     mut recording: Recording,
     shutdown: watch::Receiver<bool>,
@@ -2854,6 +3013,7 @@ fn respond(
             Format::Events {
                 splitter: Splitter::default(),
                 hide_usage: false,
+                hide_progress: false,
             },
             recording,
             slot,
@@ -2863,6 +3023,7 @@ fn respond(
             Format::Events {
                 splitter: Splitter::default(),
                 hide_usage,
+                hide_progress,
             }
         } else {
             Format::whole()
