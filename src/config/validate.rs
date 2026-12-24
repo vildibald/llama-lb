@@ -85,6 +85,10 @@ impl Config {
         check_ids("backends", self.backends.iter().map(|b| b.id.as_str()), out);
         for backend in &self.backends {
             let at = format!("backends.{}", backend.id);
+            // Stored responses tell OpenRouter's answers apart by this.
+            if backend.id.starts_with("openrouter:") {
+                out.push(format!("{at}: an id must not start with \"openrouter:\""));
+            }
             if !self.has_model(&backend.model) {
                 out.push(format!("{at}.model: unknown model {:?}", backend.model));
             }
@@ -218,6 +222,8 @@ mod tests {
             => "backends: \"a1\" is used more than once";
         empty_backend_id: |c| c.backends[1].id = String::new()
             => "backends: empty id";
+        reserved_backend_id: |c| c.backends[0].id = "openrouter:a".into()
+            => "backends.openrouter:a: an id must not start with \"openrouter:\"";
         unknown_backend_model: |c| c.backends[0].model = "nope".into()
             => "backends.a1.model: unknown model \"nope\"";
         bad_backend_url: |c| c.backends[0].base_url = "10.0.0.1".into()

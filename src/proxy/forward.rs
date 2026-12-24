@@ -279,6 +279,9 @@ async fn forward(
     }
 }
 
+/// Starts the target name of an OpenRouter account.
+const OPENROUTER_PREFIX: &str = "openrouter:";
+
 /// The upstream answer, its slot, and whether to hide gateway-requested usage and progress events.
 type Answer = (reqwest::Response, Option<SlotGuard>, bool, bool);
 
@@ -319,6 +322,12 @@ async fn generate(
     );
     if let Some(backend) = stateful.and_then(|state| state.backend_id.as_deref()) {
         plan = plan.with_pinned_backend(backend.to_owned());
+        if Target::openrouter(caller, endpoint).is_some() {
+            plan = plan.waiting_like_a_session();
+        }
+    }
+    if let Some(state) = stateful {
+        state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
     let mut failure = None;
     let mut admission = admission;
@@ -379,10 +388,13 @@ async fn generate(
             }
         }
     }
-    if stateful.is_none()
-        && !matches!(failure, Some(SendError::TimedOut))
+    if !matches!(failure, Some(SendError::TimedOut))
         && let Some(target) = Target::openrouter(caller, endpoint)
     {
+        // Reasoning of a local engine means nothing to the provider's model.
+        if let Some(state) = stateful {
+            state.drop_replayed_reasoning(&mut body, |_| true);
+        }
         recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
         return match send(app, &target, endpoint, headers, &mut body).await {
             Ok((response, hide_progress)) => Ok((response, None, hide_usage, hide_progress)),
@@ -460,6 +472,9 @@ async fn count(
 ) -> Result<Response, ApiError> {
     let requested = requested_model(caller, &body)?;
     let model = routing_model(caller, requested, stateful)?;
+    if let Some(state) = stateful {
+        state.drop_replayed_reasoning(&mut body, is_encrypted);
+    }
     let mut result = Err(unavailable(model));
     let pinned = stateful.and_then(|state| state.backend_id.as_deref());
     let candidates = router::candidates(
@@ -1667,7 +1682,7 @@ async fn prepare_responses(
             .and_then(|snapshot| snapshot.parent.clone())
             .ok_or(ApiError::ResponseNotFound)?;
         let _ = completed_response(&parent)?;
-        validate_backend_pin(caller, &parent)?;
+        let pin = backend_pin(caller, &parent)?;
         let prior_input = stored_input(&parent)?;
         parent_only_input = Some(
             responses::continuation_input_from_response(
@@ -1683,9 +1698,7 @@ async fn prepare_responses(
         );
         parent_response_id = Some(id);
         conversation_id.clone_from(&parent.conversation_id);
-        backend_id = Some(parent.backend_id.clone().ok_or_else(|| {
-            ApiError::ResponseConflict("the stored response has no backend pin".to_owned())
-        })?);
+        backend_id = pin;
         stored_model = Some(parent.requested_model.clone());
     }
 
@@ -1714,7 +1727,7 @@ async fn prepare_responses(
         conversation_item_ids.extend(history.item_ids.iter().cloned());
         if let Some(latest) = history.latest {
             let _ = completed_response(&latest)?;
-            validate_backend_pin(caller, &latest)?;
+            let pin = backend_pin(caller, &latest)?;
             if parent_response_id
                 .as_deref()
                 .is_some_and(|parent_id| parent_id != latest.id)
@@ -1724,9 +1737,7 @@ async fn prepare_responses(
                 ));
             }
             parent_response_id = Some(latest.id.clone());
-            backend_id = Some(latest.backend_id.clone().ok_or_else(|| {
-                ApiError::ResponseConflict("the latest response has no backend pin".to_owned())
-            })?);
+            backend_id = pin;
             stored_model = Some(latest.requested_model);
             append_replayable_input(&history.input, &new_input)?
         } else if parent_response_id.is_some() {
@@ -1899,14 +1910,20 @@ fn append_replayable_input(history: &[Value], new_input: &[Value]) -> Result<Vec
     Ok(effective)
 }
 
+/// The backend a continuation of this response has to use. An answer of OpenRouter binds it to
+/// none, so that the next turn is local again when there is room.
+///
 /// Fails closed when a reusable backend ID no longer identifies the same upstream.
-fn validate_backend_pin(caller: &Caller, response: &ResponseState) -> Result<(), ApiError> {
+fn backend_pin(caller: &Caller, response: &ResponseState) -> Result<Option<String>, ApiError> {
     let conflict = || {
         ApiError::ResponseConflict(
             "the stored response backend pin no longer matches the configuration".to_owned(),
         )
     };
     let id = response.backend_id.as_deref().ok_or_else(conflict)?;
+    if id.starts_with(OPENROUTER_PREFIX) {
+        return Ok(None);
+    }
     let base_url = response.backend_base_url.as_deref().ok_or_else(conflict)?;
     let upstream_model = response.upstream_model.as_deref().ok_or_else(conflict)?;
     let backend = caller
@@ -1920,14 +1937,23 @@ fn validate_backend_pin(caller: &Caller, response: &ResponseState) -> Result<(),
     if backend.base_url != base_url || actual_model != upstream_model {
         return Err(conflict());
     }
-    Ok(())
+    Ok(Some(id.to_owned()))
+}
+
+/// Reasoning the provider only gave in encrypted form, which a local engine cannot read.
+fn is_encrypted(item: &Value) -> bool {
+    item.get("encrypted_content")
+        .and_then(Value::as_str)
+        .is_some_and(|content| !content.is_empty())
 }
 
 fn configured_backend_base_url(caller: &Caller, backend_id: Option<&str>) -> Option<String> {
     let id = backend_id?;
-    caller
-        .snapshot
-        .config()
+    let config = caller.snapshot.config();
+    if id.starts_with(OPENROUTER_PREFIX) {
+        return Some(config.openrouter.base_url.clone());
+    }
+    config
         .backends
         .iter()
         .find(|backend| backend.id == id)
@@ -1945,6 +1971,29 @@ pub(super) fn new_id(prefix: &str) -> String {
 }
 
 impl Stateful {
+    /// Leaves out reasoning items of the stored history which `unwanted` picks. The client's new
+    /// items stay as they are.
+    fn drop_replayed_reasoning(
+        &self,
+        body: &mut Map<String, Value>,
+        unwanted: impl Fn(&Value) -> bool,
+    ) {
+        let Some(Value::Array(input)) = body.get_mut("input") else {
+            return;
+        };
+        let mut history = input.len().saturating_sub(self.new_input.len());
+        let mut index = 0;
+        while index < history {
+            let item = &input[index];
+            if item.get("type").and_then(Value::as_str) == Some("reasoning") && unwanted(item) {
+                input.remove(index);
+                history -= 1;
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     /// Applies the gateway's identity and state fields to an upstream response.
     /// In particular, an upstream selector must never leak into a different
     /// gateway response or conversation.
@@ -2384,7 +2433,7 @@ async fn admit_background(
     headers: &HeaderMap,
     body: &Map<String, Value>,
     state: &Stateful,
-) -> Result<Admission, ApiError> {
+) -> Result<Option<Admission>, ApiError> {
     let requested = requested_model(caller, body)?;
     let model = routing_model(caller, requested, Some(state))?;
     let session = session_id(headers, body);
@@ -2396,21 +2445,52 @@ async fn admit_background(
         endpoint.kind,
         session,
     );
+    let fallback = Target::openrouter(caller, endpoint).is_some();
     if let Some(backend) = state.backend_id.as_deref() {
         plan = plan.with_pinned_backend(backend.to_owned());
+        if fallback {
+            plan = plan.waiting_like_a_session();
+        }
     }
     let Some(choice) = plan.next().await else {
+        // Without a slot the task goes to OpenRouter, unless one is free by then.
+        if fallback {
+            return Ok(None);
+        }
         return Err(if plan.is_only_full() {
             ApiError::Busy
         } else {
             unavailable(model)
         });
     };
-    Ok(Admission {
+    Ok(Some(Admission {
         backend: choice.backend.clone(),
         slot: choice.slot,
         route: choice.route,
-    })
+    }))
+}
+
+/// Records where a queued row is going to be sent.
+fn route_row(
+    row: &mut NewResponse,
+    caller: &Caller,
+    endpoint: Endpoint,
+    admission: Option<&Admission>,
+) {
+    if let Some(Admission { backend, .. }) = admission {
+        row.backend_id = Some(backend.id.clone());
+        row.backend_base_url = Some(backend.base_url.clone());
+        row.upstream_model = Some(
+            backend
+                .upstream_model
+                .clone()
+                .unwrap_or_else(|| backend.model.clone()),
+        );
+    } else if let Some(target) = Target::openrouter(caller, endpoint) {
+        row.backend_base_url = configured_backend_base_url(caller, Some(&target.name));
+        row.upstream_model = Some(target.model.to_owned());
+        row.backend_id = Some(target.name);
+    }
 }
 
 fn finish_background_start_error(mut recording: Recording, error: &ApiError) {
@@ -2446,15 +2526,7 @@ async fn start_background(
     let mut row = state.row(caller, &recording);
     // The recording is populated when the task actually sends. Seed the queued
     // row with the admitted backend so it is useful even before that first send.
-    row.backend_id = Some(admission.backend.id.clone());
-    row.backend_base_url = Some(admission.backend.base_url.clone());
-    row.upstream_model = Some(
-        admission
-            .backend
-            .upstream_model
-            .clone()
-            .unwrap_or_else(|| admission.backend.model.clone()),
-    );
+    route_row(&mut row, caller, endpoint, admission.as_ref());
     row.status = "queued".into();
     row.response = Some(snapshot.clone());
     let Some(mut cleanup) = PendingCleanup::new(app, state.clone(), row.clone()) else {
@@ -2499,7 +2571,7 @@ async fn start_background(
                     body,
                     recording,
                     state,
-                    admission: Some(admission),
+                    admission,
                     cleanup,
                 }
                 .run()
@@ -2733,8 +2805,8 @@ impl<'a> Target<'a> {
     ///
     /// OpenRouter accepts these wire formats, so requests need no translation.
     fn openrouter(caller: &'a Caller, endpoint: Endpoint) -> Option<Self> {
-        // Responses is opt-in and local-only; never forward it to a cloud account implicitly.
-        if endpoint.api == Api::Responses {
+        // It offers no token counting or compaction for Responses.
+        if endpoint.api == Api::Responses && endpoint.kind != EndpointKind::Responses {
             return None;
         }
         let (config, key) = (caller.snapshot.config(), &caller.key);
@@ -2750,7 +2822,7 @@ impl<'a> Target<'a> {
         // The configured URL already ends with the version.
         let path = endpoint.path.trim_start_matches("/v1");
         Some(Self {
-            name: format!("openrouter:{id}"),
+            name: format!("{OPENROUTER_PREFIX}{id}"),
             url: format!("{}{path}", openrouter.base_url.trim_end_matches('/')),
             api_key: account.api_key.as_ref(),
             model: key

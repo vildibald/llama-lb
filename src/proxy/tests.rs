@@ -1326,6 +1326,7 @@ async fn background_admission_is_bounded_before_rows_are_inserted() {
     let url = mock.url();
     let server = TestServer::start(move |c| {
         c.routing.model_fallback = false;
+        c.routing.openrouter_fallback = false;
         c.backends[0].base_url = url;
         c.backends[0].api.push(Api::Responses);
         c.backends[0].slots = 1;
@@ -5210,14 +5211,191 @@ async fn uses_openrouter_when_no_slot_is_free() {
 }
 
 #[tokio::test]
-async fn responses_do_not_use_openrouter_fallback() {
-    let mock = Mock::start().await;
-    let server = only_openrouter(&mock, |_| {}).await;
+async fn stateless_and_stored_responses_use_openrouter() {
+    let cloud = Mock::start().await;
+    let server = only_openrouter(&cloud, |_| {}).await;
+    for stream in [false, true] {
+        let response = server
+            .post("/v1/responses", &response_request("model-a", stream))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-route"], "openrouter");
+        response.text().await.unwrap();
+
+        let mut request = response_request("model-a", stream);
+        request["store"] = json!(true);
+        let response = server.post("/v1/responses", &request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-route"], "openrouter");
+        let body = response.text().await.unwrap();
+        let id = if stream {
+            let start = body.find("resp_").unwrap();
+            let rest = &body[start..];
+            rest[..rest.find('"').unwrap()].to_owned()
+        } else {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            body["id"].as_str().unwrap().to_owned()
+        };
+        let stored = server
+            .app
+            .db
+            .load_response("laptop", &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.status, "completed");
+        assert_eq!(stored.backend_id.as_deref(), Some("openrouter:personal"));
+        assert_eq!(stored.upstream_model.as_deref(), Some("some/model"));
+
+        let next = json!({"input": "next", "previous_response_id": id, "stream": stream});
+        let response = server.post("/v1/responses", &next).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-route"], "openrouter");
+        response.text().await.unwrap();
+    }
+    for seen in cloud.requests() {
+        assert_eq!(seen.path, "/v1/responses");
+        assert_eq!(seen.body["model"], "some/model");
+        assert_eq!(seen.body["store"], false);
+        assert!(seen.body.get("previous_response_id").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_stored_conversation_moves_to_openrouter_and_back() {
+    let engine = Mock::start().await;
+    let cloud = Mock::start().await;
+    let (engine_url, cloud_url) = (engine.url(), cloud.url());
+    let server = TestServer::start(|c| {
+        c.routing.affinity_wait_ms = 0;
+        c.routing.model_fallback = false;
+        for backend in &mut c.backends {
+            backend.base_url.clone_from(&engine_url);
+            backend.slots = 1;
+            backend.api.push(Api::Responses);
+        }
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await;
+    let reasoning = |items: &Value| -> Vec<String> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let fill = async || {
+        engine.hold(true);
+        let mut running = Vec::new();
+        for _ in 0..2 {
+            running.push(server.post("/v1/messages", &chat("model-a", true)).await);
+        }
+        running
+    };
+    let ask = async |body: Value, target_is_cloud: bool| -> String {
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let route = response.headers()["x-llama-lb-route"].clone();
+        assert_eq!(route == "openrouter", target_is_cloud, "{route:?}");
+        let body: Value = response.json().await.unwrap();
+        body["id"].as_str().unwrap().to_owned()
+    };
+
+    let running = fill().await;
+    let input = json!([
+        {"type": "reasoning", "id": "rs_cloud", "summary": [], "encrypted_content": "sealed"},
+        {"type": "reasoning", "id": "rs_plain", "summary": []},
+        {"type": "message", "role": "user", "content": "first"},
+    ]);
+    let first = ask(
+        json!({"model": "model-a", "input": input, "store": true}),
+        true,
+    )
+    .await;
+    // The client's own items are passed on as they are.
+    let seen = cloud.requests().pop().unwrap();
+    assert_eq!(reasoning(&seen.body["input"]), ["rs_cloud", "rs_plain"]);
+    drop(running);
+    engine.hold(false);
+    while server.in_flight() > 0 {
+        tokio::task::yield_now().await;
+    }
+
+    let second = ask(
+        json!({"input": "second", "previous_response_id": first}),
+        false,
+    )
+    .await;
+    let seen = engine.requests().pop().unwrap();
+    assert_eq!(reasoning(&seen.body["input"]), ["rs_plain"]);
+
+    // Its backend is full now, so the pinned continuation leaves it.
+    let running = fill().await;
+    ask(
+        json!({"input": "third", "previous_response_id": second}),
+        true,
+    )
+    .await;
+    let seen = cloud.requests().pop().unwrap();
+    assert_eq!(reasoning(&seen.body["input"]), [] as [String; 0]);
+    let last = seen.body["input"].as_array().unwrap().last().unwrap();
+    assert!(last.to_string().contains("third"), "{last}");
+    drop(running);
+}
+
+#[tokio::test]
+async fn background_responses_use_openrouter() {
+    let cloud = Mock::start().await;
+    let server = only_openrouter(&cloud, |_| {}).await;
     let response = server
-        .post("/v1/responses", &response_request("model-a", false))
+        .post(
+            "/v1/responses",
+            &json!({"model": "model-a", "input": "hi", "background": true}),
+        )
         .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    for _ in 0..200 {
+        let stored = server.app.db.load_response("laptop", &id).await.unwrap();
+        let stored = stored.unwrap();
+        if stored.status == "completed" {
+            assert_eq!(stored.backend_id.as_deref(), Some("openrouter:personal"));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the background response did not complete");
+}
+
+#[tokio::test]
+async fn responses_respect_the_openrouter_switches_and_compact_stays_local() {
+    let cloud = Mock::start().await;
+    let edits: [fn(&mut Config); 3] = [
+        |c| c.routing.openrouter_fallback = false,
+        |c| c.api_keys[0].openrouter_fallback = false,
+        |c| c.openrouter.default_account = None,
+    ];
+    for edit in edits {
+        let server = only_openrouter(&cloud, edit).await;
+        let response = server
+            .post("/v1/responses", &response_request("model-a", false))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    let server = only_openrouter(&cloud, |_| {}).await;
+    let response = forward_operation(
+        &server,
+        "/v1/responses/compact",
+        EndpointKind::ResponsesCompact,
+        true,
+        &json!({"model": "model-a", "input": "hi"}),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    assert!(mock.requests().is_empty());
+    assert!(cloud.requests().is_empty());
 }
 
 #[tokio::test]
