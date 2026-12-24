@@ -177,7 +177,8 @@ impl Db {
         // Do not prune or infer that another process died merely because this
         // database was opened. Multiple gateways and CLI commands can share this
         // file, including with live peer tasks. The raw expiry sweep and recovery
-        // remain offline operations; online maintenance only prunes safe terminal rows.
+        // remain offline operations; online maintenance only prunes safe terminal
+        // rows, fully-expired conversations and their items, and detached items.
         Ok(Self { pool })
     }
 

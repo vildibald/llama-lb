@@ -157,8 +157,9 @@ impl Routing {
 #[serde(default, deny_unknown_fields)]
 pub struct Retention {
     pub request_log_days: u32,
-    /// Terminal Responses and their items. The Serde name is part of the
-    /// public configuration and admin UI schema.
+    /// Terminal Responses, their conversations and items, and detached
+    /// conversation items; active Responses never expire. The Serde name is
+    /// part of the public configuration and admin UI schema.
     #[serde(rename = "responses_days")]
     pub responses: u32,
     /// Per-minute performance and slot usage.

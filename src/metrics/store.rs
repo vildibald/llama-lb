@@ -97,8 +97,19 @@ pub async fn maintain(app: Arc<App>) {
                 if let Err(error) = app.db.prune(timestamp, log, stats).await {
                     tracing::error!("{error:#}");
                 }
-                if let Err(error) = app.db.prune_expired_responses(timestamp, responses).await {
-                    tracing::error!("{error:#}");
+                match app.db.prune_expired_responses(timestamp, responses).await {
+                    Ok(pruned)
+                        if pruned.responses > 0 || pruned.conversations > 0 || pruned.items > 0 =>
+                    {
+                        tracing::info!(
+                            "pruned {} expired responses, {} conversations, and {} conversation items",
+                            pruned.responses,
+                            pruned.conversations,
+                            pruned.items
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::error!("{error:#}"),
                 }
             }
         }
@@ -115,7 +126,7 @@ mod tests {
     use crate::{
         config::{self, Api},
         db::{
-            DAY_MS, Period,
+            DAY_MS, NewResponse, Period,
             testing::{record, temp_db},
         },
         live::Live,
@@ -251,6 +262,78 @@ mod tests {
         }
         task.abort();
         assert_eq!(app.db.count_requests().await, 1);
+    }
+
+    #[tokio::test]
+    async fn maintain_prunes_expired_responses() {
+        let (app, dir) = test_app().await;
+        let now = now_ms();
+        // The fixture config sets no retention, so the defaults apply:
+        // responses expire after 30 days. Give the expired row an explicit
+        // past deadline instead of relying on its age, and keep the live
+        // row's deadline in the future.
+        let mut expired = NewResponse::new(
+            "laptop",
+            "expired-response",
+            "model-a",
+            serde_json::json!({"input": "expired"}),
+            serde_json::json!([]),
+        );
+        expired.status = "completed".into();
+        expired.response = Some(serde_json::json!({
+            "id": "expired-response",
+            "status": "completed",
+            "output": []
+        }));
+        expired.expires_at = Some(now - 1);
+        app.db.insert_response(&expired).await.unwrap();
+        let mut live = NewResponse::new(
+            "laptop",
+            "live-response",
+            "model-a",
+            serde_json::json!({"input": "live"}),
+            serde_json::json!([]),
+        );
+        live.status = "completed".into();
+        live.response = Some(serde_json::json!({
+            "id": "live-response",
+            "status": "completed",
+            "output": []
+        }));
+        live.expires_at = Some(now + DAY_MS);
+        app.db.insert_response(&live).await.unwrap();
+        // `load_response` hides expired rows, so poll the physical row
+        // through a second connection to the same file.
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("test.sqlite"))
+            .busy_timeout(Duration::from_secs(5));
+        let probe = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        let count_expired = async || -> i64 {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM response_state
+                  WHERE api_key_id = 'laptop' AND id = 'expired-response'",
+            )
+            .fetch_one(&probe)
+            .await
+            .unwrap()
+        };
+        let task = tokio::spawn(maintain(Arc::clone(&app)));
+        for _ in 0..100 {
+            if count_expired().await == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        task.abort();
+        assert_eq!(count_expired().await, 0);
+        assert!(
+            app.db
+                .load_response("laptop", "live-response")
+                .await
+                .unwrap()
+                .is_some(),
+            "the live response should remain"
+        );
     }
 
     #[tokio::test]
