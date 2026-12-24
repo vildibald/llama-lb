@@ -22,17 +22,24 @@ pub enum ApiError {
     Busy,
     /// No target could be reached.
     Unavailable(String),
+    /// A stored response or conversation does not exist for this API key.
+    ResponseNotFound,
+    /// The stored state cannot accept this operation.
+    ResponseConflict(String),
+    /// Saved prompt templates are no longer accepted by the Responses API.
+    SavedPromptsDeprecated,
 }
 
 impl ApiError {
     pub const fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::ModelNotFound(_) => StatusCode::NOT_FOUND,
-            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::ModelNotFound(_) | Self::ResponseNotFound => StatusCode::NOT_FOUND,
+            Self::BadRequest(_) | Self::SavedPromptsDeprecated => StatusCode::BAD_REQUEST,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Busy => StatusCode::TOO_MANY_REQUESTS,
             Self::Unavailable(_) => StatusCode::BAD_GATEWAY,
+            Self::ResponseConflict(_) => StatusCode::CONFLICT,
         }
     }
 
@@ -42,9 +49,15 @@ impl ApiError {
             Self::ModelNotFound(model) => {
                 format!("the model {model:?} does not exist or this API key may not use it")
             }
-            Self::BadRequest(message) | Self::Unavailable(message) => message.clone(),
+            Self::BadRequest(message)
+            | Self::Unavailable(message)
+            | Self::ResponseConflict(message) => message.clone(),
+            Self::SavedPromptsDeprecated => {
+                "saved prompts are deprecated; move the prompt into your application".to_owned()
+            }
             Self::BodyTooLarge => "the request body is too large".to_owned(),
             Self::Busy => "all slots are in use, try again shortly".to_owned(),
+            Self::ResponseNotFound => "the response or conversation was not found".to_owned(),
         }
     }
 
@@ -56,16 +69,24 @@ impl ApiError {
                     Self::Unauthorized => ("invalid_request_error", Some("invalid_api_key")),
                     Self::ModelNotFound(_) => ("invalid_request_error", Some("model_not_found")),
                     Self::BadRequest(_) | Self::BodyTooLarge => ("invalid_request_error", None),
+                    Self::SavedPromptsDeprecated => {
+                        ("invalid_request_error", Some("saved_prompts_deprecated"))
+                    }
                     Self::Busy => ("rate_limit_error", Some("no_free_slot")),
                     Self::Unavailable(_) => ("server_error", None),
+                    Self::ResponseNotFound => ("invalid_request_error", Some("resource_not_found")),
+                    Self::ResponseConflict(_) => ("invalid_request_error", Some("conflict")),
                 };
-                json!({"error": {"message": message, "type": kind, "param": null, "code": code}})
+                let param = matches!(self, Self::SavedPromptsDeprecated).then_some("prompt");
+                json!({"error": {"message": message, "type": kind, "param": param, "code": code}})
             }
             Api::Anthropic => {
                 let kind = match self {
                     Self::Unauthorized => "authentication_error",
-                    Self::ModelNotFound(_) => "not_found_error",
-                    Self::BadRequest(_) => "invalid_request_error",
+                    Self::ModelNotFound(_) | Self::ResponseNotFound => "not_found_error",
+                    Self::BadRequest(_)
+                    | Self::ResponseConflict(_)
+                    | Self::SavedPromptsDeprecated => "invalid_request_error",
                     Self::BodyTooLarge => "request_too_large",
                     Self::Busy => "rate_limit_error",
                     Self::Unavailable(_) => "api_error",
@@ -131,6 +152,24 @@ mod tests {
                 "server_error",
                 "api_error",
             ),
+            (
+                ApiError::ResponseNotFound,
+                404,
+                "invalid_request_error",
+                "not_found_error",
+            ),
+            (
+                ApiError::ResponseConflict("m".into()),
+                409,
+                "invalid_request_error",
+                "invalid_request_error",
+            ),
+            (
+                ApiError::SavedPromptsDeprecated,
+                400,
+                "invalid_request_error",
+                "invalid_request_error",
+            ),
         ] {
             assert_eq!(error.status(), status);
             let body_openai = body(&error, Api::OpenAi).await;
@@ -142,6 +181,13 @@ mod tests {
             assert_eq!(body_anthropic["type"], "error");
             assert_eq!(body_anthropic["error"]["type"], anthropic);
         }
+    }
+
+    #[tokio::test]
+    async fn saved_prompt_errors_identify_the_deprecated_field() {
+        let body = body(&ApiError::SavedPromptsDeprecated, Api::Responses).await;
+        assert_eq!(body["error"]["code"], "saved_prompts_deprecated");
+        assert_eq!(body["error"]["param"], "prompt");
     }
 
     #[test]
