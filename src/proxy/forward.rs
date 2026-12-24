@@ -95,18 +95,21 @@ pub async fn handle(
     if *app.shutdown.borrow() {
         return shutdown_error().response(endpoint.api);
     }
-    let mut shutdown = app.shutdown.subscribe();
-    tokio::select! {
-        () = async { let _ = shutdown.wait_for(|stop| *stop).await; } => {
-            shutdown_error().response(endpoint.api)
-        }
-        result = forward(app, endpoint, headers, body) => {
-            match result {
-                Ok(response) => response,
-                Err(error) => error.response(endpoint.api),
-            }
-        }
+    // No shutdown race here: graceful shutdown must let stateless requests
+    // finish. Stored requests race shutdown only after they own a row, so
+    // the drain can claim them promptly (see `forward`).
+    match forward(app, endpoint, headers, body).await {
+        Ok(response) => response,
+        Err(error) => error.response(endpoint.api),
     }
+}
+
+/// Waits until shutdown starts. Only stored requests use this: their rows
+/// must be claimed by the drain before the database pool closes, while
+/// stateless requests are allowed to finish.
+async fn shutdown_wait(app: &App) {
+    let mut shutdown = app.shutdown.subscribe();
+    let _ = shutdown.wait_for(|stop| *stop).await;
 }
 
 fn shutdown_error() -> ApiError {
@@ -164,17 +167,22 @@ async fn forward(
             .filter(|state| state.background && state.store)
             .cloned()
     {
-        return start_background(
-            app,
-            &caller,
-            endpoint,
-            headers,
-            body,
-            recording,
-            state,
-            preparation,
-        )
-        .await;
+        // Admission may wait for a slot; a shutdown during that wait must not
+        // create a row, but already-registered background work is the drain's
+        // concern, not this handler's.
+        return tokio::select! {
+            () = shutdown_wait(app) => Err(shutdown_error()),
+            result = start_background(
+                app,
+                &caller,
+                endpoint,
+                headers,
+                body,
+                recording,
+                state,
+                preparation,
+            ) => result,
+        };
     }
     // Foreground stored responses need their active row before generate(), not
     // after the upstream answer. This is the single-flight reservation for
@@ -191,38 +199,52 @@ async fn forward(
     // siblings. Non-persisting continuations do not need a process-wide lock
     // while they generate or stream. Release it before any upstream I/O.
     drop(preparation);
-    let result = match generate(
-        app,
-        &caller,
-        endpoint,
-        headers,
-        body,
-        &mut recording,
-        stateful.as_ref(),
-        None,
-    )
-    .await
-    {
-        Ok((upstream, slot, hide_usage)) => {
-            if compact {
-                normalize_operation_response(upstream, endpoint.kind)
-                    .await
-                    .map(|upstream| (upstream, slot, hide_usage, None))
-            } else {
-                match stateful {
-                    Some(state) if state.store && state.streaming => state
-                        .stream(app, &caller, upstream, &recording, &mut pending_cleanup)
+    let stored = pending_cleanup.is_some();
+    let work = async {
+        match generate(
+            app,
+            &caller,
+            endpoint,
+            headers,
+            body,
+            &mut recording,
+            stateful.as_ref(),
+            None,
+        )
+        .await
+        {
+            Ok((upstream, slot, hide_usage)) => {
+                if compact {
+                    normalize_operation_response(upstream, endpoint.kind)
                         .await
-                        .map(|(upstream, capture)| (upstream, slot, hide_usage, capture)),
-                    Some(state) if state.store => state
-                        .persist(app, &caller, upstream, &mut recording)
-                        .await
-                        .map(|upstream| (upstream, slot, hide_usage, None)),
-                    Some(_) | None => Ok((upstream, slot, hide_usage, None)),
+                        .map(|upstream| (upstream, slot, hide_usage, None))
+                } else {
+                    match stateful {
+                        Some(state) if state.store && state.streaming => state
+                            .stream(app, &caller, upstream, &recording, &mut pending_cleanup)
+                            .await
+                            .map(|(upstream, capture)| (upstream, slot, hide_usage, capture)),
+                        Some(state) if state.store => state
+                            .persist(app, &caller, upstream, &mut recording)
+                            .await
+                            .map(|upstream| (upstream, slot, hide_usage, None)),
+                        Some(_) | None => Ok((upstream, slot, hide_usage, None)),
+                    }
                 }
             }
+            Err(error) => Err(error),
         }
-        Err(error) => Err(error),
+    };
+    // Only a request that owns a stored row races shutdown: dropping it lets
+    // the drain claim the row before the pool closes. Stateless requests
+    // finish normally during graceful shutdown.
+    let result = if stored {
+        tokio::select! {
+            () = shutdown_wait(app) => Err(shutdown_error()),
+            result = work => result,
+        }
+    } else {
+        work.await
     };
     match result {
         Ok((upstream, slot, hide_usage, capture)) => {

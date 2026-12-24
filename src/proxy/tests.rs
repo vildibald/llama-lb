@@ -1510,6 +1510,38 @@ async fn shutdown_drains_only_local_response_owners() {
 }
 
 #[tokio::test]
+async fn a_stateless_request_still_finishes_after_shutdown_starts() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(move |c| {
+        for backend in &mut c.backends {
+            backend.base_url = url.clone();
+        }
+    })
+    .await;
+    let client = server.http.clone();
+    let url = server.url("/v1/chat/completions");
+    let request = tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(KEY)
+            .json(&chat("model-a", false))
+            .send()
+            .await
+            .unwrap()
+    });
+    eventually(|| server.in_flight() == 1).await;
+    // Shutdown must not abort a stateless request that is already running;
+    // only requests owning a stored row race shutdown.
+    server.app.shutdown.send_replace(true);
+    mock.hold(false);
+    let response = request.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json::<Value>().await.unwrap();
+}
+
+#[tokio::test]
 async fn registration_rejected_during_shutdown_does_not_leak_a_pending_owner() {
     let server = TestServer::start(|_| {}).await;
     let responses = &server.app.responses;
@@ -2395,7 +2427,9 @@ async fn assert_conversation_continuation_single_flight(stream: bool) {
     .await
     .expect("both continuations waited for upstream instead of single-flighting");
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(upstream.requests().len(), 1);
+    // The loser can be rejected by the reservation before the winner reaches
+    // the gated upstream, so wait for the single upstream request.
+    eventually(|| upstream.requests().len() == 1).await;
 
     upstream.release();
     let winner = if loser == 0 {
