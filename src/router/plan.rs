@@ -74,6 +74,13 @@ impl<'a> Plan<'a> {
         self
     }
 
+    /// Lets a pinned plan wait for its backend as long as a session does, for callers which would
+    /// otherwise leave it.
+    pub fn waiting_like_a_session(mut self) -> Self {
+        self.deadline = self.deadline.max(self.home_deadline);
+        self
+    }
+
     /// Takes a slot on the session's own backend or else on the best one, waiting for one to become
     /// free if that is configured.
     pub async fn next(&self) -> Option<Choice<'a>> {
@@ -389,6 +396,20 @@ mod tests {
         .with_pinned_backend("a1");
         assert!(plan.next().await.is_none());
         drop(guards);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pinned_plan_can_wait_like_a_session() {
+        let snapshot = snapshot(|c| {
+            c.routing.affinity_wait_ms = 5000;
+            c.backends[0].slots = 1;
+        });
+        let first = pinned(&snapshot, "model-a", "a1").next().await.unwrap();
+        let started = Instant::now();
+        let waiting = pinned(&snapshot, "model-a", "a1").waiting_like_a_session();
+        assert!(waiting.next().await.is_none());
+        assert_eq!(started.elapsed().as_secs(), 5);
+        drop(first);
     }
 
     #[test]
