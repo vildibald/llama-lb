@@ -1,0 +1,44 @@
+# Responses API
+
+## Stateful emulation
+
+The gateway can emulate stateful Responses for engines that only implement stateless `POST /v1/responses`. With `store: true`, `previous_response_id`, or `conversation`, it persists input and output items in SQLite, reconstructs the effective input for the next stateless request, and pins the continuation to the original backend and upstream model. Whole responses and SSE streams are supported. SQLite also retains the original request and reconstructed input needed for replay, so prompt content is stored with the response until the retention sweep removes it, subject to the history safeguards below.
+
+Stored responses and conversations are isolated by API key. Response and conversation items have stable ordering and cursor pagination. Pagination uses bounded-size row reads rather than one unbounded item-set read. Conversation pages capture the parent generation and version before reading rows and recheck both afterward; response-input pages recheck the complete response state. A concurrent change returns a conflict instead of returning rows from a different conversation or response instance. Conversation `after` lookup may scan the collection in bounded offset chunks until a keyset database API is available. Response input reads only the selected input window on the normal path. If legacy rows are incomplete, it may use the old full-row compatibility read and discard output rows before falling back to the stored input JSON; this legacy path is not bounded. Response input cursor IDs are nonempty and unique even when items have missing, empty, duplicate, or fallback-colliding IDs. Conversation continuation reservation is atomic in SQLite, including the captured revision and generation checks, so peer gateway processes cannot both start the same turn and deleting/recreating a conversation ID cannot validate stale history.
+
+Management response retrieval reapplies the current parent-response and conversation relationships to saved snapshots and completed bodies. Selectors removed by an unlink are omitted, while unrelated response and conversation metadata is preserved. Active foreground responses cannot be deleted underneath their upstream request, and conversations with active responses cannot be deleted. Terminal response deletion also refuses to unlink an active child response. Background execution and cancellation are process-local and do not resume after a restart.
+
+## Retention and maintenance
+
+`retention.responses_days` (default 30) sets the deadline for terminal responses (`completed`, `failed`, `incomplete`, and `cancelled`). The deadline is assigned atomically with the terminal update, using its `updated_at`; active responses do not receive a retention deadline. Hourly maintenance removes only expired terminal responses, including legacy rows with no explicit deadline when their retention cutoff has passed. It never removes active rows, parents with active children, or a conversation-attached response without a newer usable response that preserves its history and backend pin. In particular, once a conversation's latest response expires, its rows are retained fail-closed: continuations conflict instead of replaying hidden history, and the rows are not removed until a newer usable response exists. Conversations and their items are not pruned by this response-only sweep.
+
+Checked management appends, item deletion, and metadata updates return a conflict while an attached response is active; the internal terminal response batch can still complete. Offline recovery remains a separate command requiring `--confirm-offline` after every gateway instance is stopped, and recovered failed rows receive the same retention deadline.
+
+## Routes
+
+- `POST /v1/responses`
+- `POST /v1/responses/input_tokens`
+- `POST /v1/responses/compact`
+- `GET|DELETE /v1/responses/{response_id}`
+- `GET /v1/responses/{response_id}/input_items`
+- `POST /v1/responses/{response_id}/cancel`
+- `POST /v1/conversations`
+- `GET|POST|DELETE /v1/conversations/{conversation_id}`
+- `POST|GET /v1/conversations/{conversation_id}/items`
+- `GET|DELETE /v1/conversations/{conversation_id}/items/{item_id}`
+
+## Conversation contracts
+
+`POST /v1/conversations` accepts `metadata` as an object or null, `safety_identifier` as a string (up to 128 characters) or null, and `items` as an array or null (at most 20 items). The official `ConversationResource` does not expose `safety_identifier`; this gateway validates the request field but does not persist or return it. Null metadata is represented as an empty object in the conversation resource. Initial items use deep `ConversationInputItem` validation and easy-message normalization, retain supported item JSON without lossy conversion, receive stable nonempty IDs, and are committed atomically with the conversation. Malformed known items and unknown item types are rejected.
+
+`POST /v1/conversations/{conversation_id}/items` requires an `items` array (at most 20 items), appends the batch atomically, and returns a `ConversationItemList`: `object: "list"`, `data`, `first_id`, `last_id`, and `has_more`. IDs must be nonempty and unique within the conversation. The legacy singular `item` shape is accepted only as a compatibility path, undergoes the same deep validation and normalization as batch items, and is never stored as the wrapper.
+
+Deleting a conversation returns `object: "conversation.deleted"` and `deleted: true`. Its items are retained but detached from the deleted conversation and any response links, so they cannot reappear if another conversation with the same ID is created. Deleting a response returns `object: "response.deleted"`; deleting one conversation item returns the updated conversation resource.
+
+## Saved prompts
+
+Non-null saved `prompt` objects are deprecated. The gateway rejects them with HTTP 400, `error.code` set to `saved_prompts_deprecated`, and `error.param` set to `prompt`. Clients should move the prompt template into application code and send explicit `model` and `input` values. A `prompt: null` is removed before forwarding.
+
+## Remaining full-spec work
+
+The Responses WebSocket transport is not implemented yet. Conversation-list `before`, `item_type`, and `include` parameters are rejected rather than silently ignored until their semantics are implemented. The token-counting and compaction routes require corresponding engine support. `incomplete` responses can be retrieved but not continued. Response-generated conversation items are kept in replayable input form, so assistant text appears as `input_text` rather than the engine's original `output_text` representation. Background tasks and cancellation are process-local; automatic owner-lease recovery and peer-instance cancellation are not implemented. Orphaned active rows require the documented offline recovery command after all gateway instances are stopped. A single atomic pagination snapshot and efficient keyset lookup still require DB support: owner-scoped conversation pages need expected generation/version, cursor item ID or position, order, and `limit + 1`; response-input pages need a response generation/snapshot token and an input-only position range. The current route-side bounded offset scans and generation/version checks are not a substitute for a response generation token when a response ID is recreated with identical state.

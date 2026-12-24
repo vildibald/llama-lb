@@ -83,8 +83,16 @@ pub async fn maintain(app: Arc<App>) {
             }
             _ = prune.tick() => {
                 let retention = app.live.snapshot().config().retention.clone();
-                let (log, stats) = (retention.request_log_days, retention.stats_days);
-                if let Err(error) = app.db.prune(now_ms(), log, stats).await {
+                let (log, stats, responses) = (
+                    retention.request_log_days,
+                    retention.stats_days,
+                    retention.responses,
+                );
+                let timestamp = now_ms();
+                if let Err(error) = app.db.prune(timestamp, log, stats).await {
+                    tracing::error!("{error:#}");
+                }
+                if let Err(error) = app.db.prune_expired_responses(timestamp, responses).await {
                     tracing::error!("{error:#}");
                 }
             }

@@ -23,6 +23,8 @@ pub struct Plan<'a> {
     /// When to stop waiting for a slot.
     pub deadline: Instant,
     session: Option<Session>,
+    /// A stateful continuation must stay on the backend that owns its history.
+    pinned: Option<String>,
     /// When to stop waiting for a slot on the session's own backend.
     home_deadline: Instant,
 }
@@ -60,13 +62,24 @@ impl<'a> Plan<'a> {
             tried: Vec::new(),
             deadline: now + routing.queue_wait(),
             session,
+            pinned: None,
             home_deadline: now + routing.affinity_wait(),
         }
+    }
+
+    /// Restricts this plan to one backend, without model fallback or session affinity.
+    pub fn with_pinned_backend(mut self, backend_id: impl Into<String>) -> Self {
+        self.pinned = Some(backend_id.into());
+        self.session = None;
+        self
     }
 
     /// Takes a slot on the session's own backend or else on the best one, waiting for one to become
     /// free if that is configured.
     pub async fn next(&self) -> Option<Choice<'a>> {
+        if let Some(backend_id) = &self.pinned {
+            return self.at_pinned(backend_id).await;
+        }
         if let Some(session) = &self.session
             && let Some(choice) = self.at_home(session).await
         {
@@ -83,6 +96,35 @@ impl<'a> Plan<'a> {
             if !self.is_only_full() || timeout_at(self.deadline, wake).await.is_err() {
                 return None;
             }
+        }
+    }
+
+    /// Takes a slot on a stateful response's owning backend, waiting while it is full.
+    async fn at_pinned(&self, backend_id: &str) -> Option<Choice<'a>> {
+        let pools = self.snapshot.pools();
+        loop {
+            let mut wake = pin!(pools.released.notified());
+            wake.as_mut().enable();
+            let (backend, pool) = self
+                .usable()
+                .find(|(backend, _)| backend.id == backend_id)?;
+            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name) {
+                return Some(Choice {
+                    backend,
+                    slot,
+                    route: RouteKind::Primary,
+                });
+            }
+            if !self.is_only_full() {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= self.deadline {
+                return None;
+            }
+            // Health changes do not release slots, so poll while a pinned backend is full.
+            let until = self.deadline.min(now + HOME_CHECK_INTERVAL);
+            let _ = timeout_at(until, wake).await;
         }
     }
 
@@ -120,6 +162,7 @@ impl<'a> Plan<'a> {
             self.endpoint,
             &self.tried,
         )
+        .filter(|(backend, _)| self.pinned.as_deref().is_none_or(|id| backend.id == id))
     }
 
     fn choose(&self) -> Option<Choice<'a>> {
@@ -156,6 +199,9 @@ impl<'a> Plan<'a> {
 
     /// Whether some backend could serve the request once it has a free slot.
     pub fn is_only_full(&self) -> bool {
+        if self.pinned.is_some() {
+            return self.usable().next().is_some();
+        }
         self.models().iter().any(|(name, _)| {
             !candidates(self.snapshot, name, self.api, self.endpoint, &self.tried).is_empty()
         })
@@ -163,6 +209,9 @@ impl<'a> Plan<'a> {
 
     /// The models that may serve the request, best first.
     fn models(&self) -> Vec<(&'a str, RouteKind)> {
+        if self.pinned.is_some() {
+            return vec![(self.model.name.as_str(), RouteKind::Primary)];
+        }
         let config = self.snapshot.config();
         let mut models = vec![(self.model.name.as_str(), RouteKind::Primary)];
         if !config.routing.model_fallback || !self.key.allow_model_fallback {
@@ -260,6 +309,76 @@ mod tests {
 
     fn to(id: &str, route: RouteKind) -> (String, RouteKind) {
         (id.to_owned(), route)
+    }
+
+    #[tokio::test]
+    async fn a_pinned_plan_does_not_fall_back_when_its_backend_is_unavailable() {
+        let snapshot = snapshot(|config| config.routing.model_fallback = true);
+        let key = &snapshot.config().api_keys[0];
+        let model = snapshot.model("model-a").unwrap();
+        let missing = Plan::new(
+            &snapshot,
+            key,
+            model,
+            Api::OpenAi,
+            EndpointKind::ChatCompletions,
+            None,
+        )
+        .with_pinned_backend("missing");
+        assert!(missing.next().await.is_none());
+
+        let pools = snapshot.pools().sync(snapshot.config());
+        pools[0].health.set(&Err("down".into()));
+        let down = Plan::new(
+            &snapshot,
+            key,
+            model,
+            Api::OpenAi,
+            EndpointKind::ChatCompletions,
+            None,
+        )
+        .with_pinned_backend("a1");
+        assert!(down.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_full_pinned_backend_does_not_fall_back() {
+        let snapshot = snapshot(|config| config.routing.model_fallback = true);
+        let key = &snapshot.config().api_keys[0];
+        let model = snapshot.model("model-a").unwrap();
+        let pools = snapshot.pools().sync(snapshot.config());
+        let guards: Vec<_> = (0..pools[0].capacity())
+            .map(|_| pools[0].try_acquire(&key.id, &model.name).unwrap())
+            .collect();
+        let plan = Plan::new(
+            &snapshot,
+            key,
+            model,
+            Api::OpenAi,
+            EndpointKind::ChatCompletions,
+            None,
+        )
+        .with_pinned_backend("a1");
+        assert!(plan.next().await.is_none());
+        drop(guards);
+    }
+
+    #[test]
+    fn a_pinned_plan_excludes_other_backends_and_models() {
+        let snapshot = snapshot(|config| config.routing.model_fallback = true);
+        let key = &snapshot.config().api_keys[0];
+        let model = snapshot.model("model-a").unwrap();
+        let plan = Plan::new(
+            &snapshot,
+            key,
+            model,
+            Api::OpenAi,
+            EndpointKind::ChatCompletions,
+            None,
+        )
+        .with_pinned_backend("a1");
+        assert!(plan.usable().all(|(backend, _)| backend.id == "a1"));
+        assert_eq!(plan.models(), [("model-a", RouteKind::Primary)]);
     }
 
     #[tokio::test]
