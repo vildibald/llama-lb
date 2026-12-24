@@ -30,7 +30,7 @@ const sections = (accounts) => [
     title: "History",
     fields: [
       { name: "request_log_days", label: "Days to keep the request log", type: "number", min: 1 },
-      { name: "responses_days", label: "Days to keep terminal Responses", type: "number", min: 1, hint: "Active Responses are kept until they finish or fail." },
+      { name: "responses_days", label: "Days to keep Responses and conversations", type: "number", min: 1, hint: "Also deletes whole conversations and their items, including conversations that never had a response. Active Responses are kept until they finish or fail." },
       { name: "stats_days", label: "Days to keep performance and slot usage", type: "number", min: 1 },
     ],
   },

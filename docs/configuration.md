@@ -41,7 +41,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `routing.model_fallback` | true | use other local models when the requested one is full |
 | `routing.openrouter_fallback` | true | use OpenRouter when no local slot is free |
 | `retention.request_log_days` | 14 | |
-| `retention.responses_days` | 30 | terminal Responses; active Responses never expire |
+| `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
 
 **Models** have a `name`, optional `aliases` and an optional `fallback_order`. Names and aliases must all be different.
