@@ -77,6 +77,13 @@ impl Pictures {
         true
     }
 
+    /// Adds a picture, in place of one of the same API key and id.
+    pub fn replace(&self, id: &str, api_key_id: &str, picture: Picture, now: i64) {
+        self.lock()
+            .retain(|entry| entry.id != id || entry.api_key_id != api_key_id);
+        self.add(id, api_key_id, picture, now);
+    }
+
     /// A picture of an API key.
     pub fn get(&self, id: &str, api_key_id: &str, now: i64) -> Option<Picture> {
         self.lock()

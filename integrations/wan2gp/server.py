@@ -131,7 +131,8 @@ class Handler(BaseHTTPRequestHandler):
             case ["models", *name] if name:
                 model_type = "/".join(name)
                 capabilities = jobs.engine.model(model_type)["capabilities"]
-                self._json(200, {"id": model_type, "capabilities": capabilities})
+                loras = jobs.engine.loras(model_type)
+                self._json(200, {"id": model_type, "capabilities": capabilities, "loras": loras})
             case ["jobs", id]:
                 job = jobs.get(id)
                 if job is None:

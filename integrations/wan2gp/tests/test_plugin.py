@@ -93,14 +93,16 @@ class PluginTest(unittest.TestCase):
         self.assertTrue(video["video_generation"] and video["first_frame"] and video["last_frame"])
         self.assertEqual((video["fps"], video["default_size"]), (24, "832x480"))
         self.assertEqual(self.ask("GET", "/models/nope")[0], 404)
+        self.assertIn("style.safetensors", self.ask("GET", "/models/ltx2")[1]["loras"])
+        self.assertEqual(self.ask("GET", "/models/wan_t2v")[1]["loras"], [])
 
     def test_a_video_from_a_picture(self):
         self.upload("in1")
-        status, job = self.submit("j1", files={"image_start": ["in1"]}, video_length="2.5s", seed=2**60)
+        status, job = self.submit("j1", files={"image_start": ["in1"]}, video_length="2.5s", seed=2**60 + 5)
         self.assertEqual((status, job["status"] in ("queued", "in_progress")), (202, True))
         task = self.running(1)
         settings = task.settings
-        self.assertEqual((settings["video_length"], settings["seed"]), ("2.500s", 2**60))
+        self.assertEqual((settings["video_length"], settings["seed"]), ("2.500s", 5))
         self.assertEqual((settings["image_mode"], settings["num_inference_steps"]), (0, 8))
         self.assertEqual(settings["multi_prompts_gen_type"], "FG")
         with open(settings["image_start"], "rb") as file:
@@ -230,6 +232,13 @@ class PluginTest(unittest.TestCase):
         settings = self.running(2).settings
         self.assertEqual((settings["video_prompt_type"], settings["denoising_strength"]), ("VG", 0.6))
         self.assertEqual(len(self.state("plain")["files"]), 3)
+
+    def test_large_seeds_are_reduced(self):
+        for id, seed, expected in (("a", 2**32 - 1, 2**32 - 1), ("b", 2**32 + 7, 7), ("c", -1, -1)):
+            self.submit(id, seed=seed)
+            job = self.running("abc".index(id) + 1)
+            self.assertEqual(job.settings["seed"], expected)
+            job.end(self.wangp.save(id))
 
     def test_loras_have_a_scale(self):
         loras = [{"name": "style.safetensors", "scale": 0.8}, {"name": "sub/fast.safetensors"}]

@@ -446,7 +446,7 @@ fn failure(status: StatusCode, message: &str) -> Response {
     answer(status, &json!({"error": error}))
 }
 
-fn answer(status: StatusCode, body: &Value) -> Response {
+pub fn answer(status: StatusCode, body: &Value) -> Response {
     response(status, "application/json", body.to_string())
 }
 

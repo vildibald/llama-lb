@@ -21,7 +21,7 @@ The connection is not encrypted. Use it in a trusted network, or put a reverse p
 | Request | |
 |---|---|
 | `GET /health` | 200 when WanGP is ready |
-| `GET /models/{model_type}` | what a model can do |
+| `GET /models/{model_type}` | what a model can do, and its LoRAs |
 | `PUT /files/{id}` | an input picture as the body: PNG, JPEG or WebP, up to 64 MB |
 | `PUT /jobs/{id}` | queues `{"model": "ltx2_22B_distilled", "kind": "video", "settings": {"prompt": "…"}, "files": {"image_start": ["<file id>"]}}` |
 | `GET /jobs/{id}` | `status` (`queued`, `in_progress`, `completed`, `failed`, `cancelled`), `progress`, `error` and `files` |

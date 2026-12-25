@@ -127,7 +127,7 @@ async fn model(Path(name): Path<String>) -> Json<Value> {
         "fps": 24,
         "default_steps": 8,
         "default_size": "832x480",
-    }}))
+    }, "loras": ["style.safetensors"]}))
 }
 
 async fn add_file(State(shared): Mock, Path(id): Path<String>, body: Bytes) -> Json<Value> {
