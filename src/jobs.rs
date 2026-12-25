@@ -1,0 +1,223 @@
+//! Follows jobs that a backend works on after it has answered, and holds their slots meanwhile.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use anyhow::Result;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, sleep},
+};
+
+use crate::{
+    config::Api,
+    db::{MediaJob, now_ms},
+    metrics::Recording,
+    router::{RouteKind, SlotGuard},
+    state::App,
+};
+
+const POLL_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(2)
+};
+const POLL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a backend may be out of reach before its jobs count as lost.
+const LOST_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_mins(5)
+};
+
+/// The jobs being followed.
+#[derive(Debug, Default)]
+pub struct Jobs(Mutex<HashMap<String, Running>>);
+
+#[derive(Debug)]
+struct Running {
+    /// The job as the backend last described it.
+    latest: Value,
+    /// Ends the tracking when dropped.
+    _stop: oneshot::Sender<()>,
+}
+
+impl Jobs {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The current state of a running job.
+    pub fn latest(&self, id: &str) -> Option<Value> {
+        self.lock().get(id).map(|job| job.latest.clone())
+    }
+
+    fn update(&self, id: &str, latest: Value) {
+        if let Some(job) = self.lock().get_mut(id) {
+            job.latest = latest;
+        }
+    }
+
+    /// Stops following a job and gives back its slot.
+    pub fn stop(&self, id: &str) {
+        self.lock().remove(id);
+    }
+}
+
+/// A request about a job, to the backend that has it.
+pub fn upstream(app: &App, job: &MediaJob, method: Method, path: &str) -> reqwest::RequestBuilder {
+    let url = format!("{}{path}", job.backend_base_url.trim_end_matches('/'));
+    let request = app.http.request(method, url);
+    let snapshot = app.live.snapshot();
+    // The key is not sent to a machine it was not configured for.
+    let key = snapshot
+        .config()
+        .backends
+        .iter()
+        .find(|backend| backend.id == job.backend_id && backend.base_url == job.backend_base_url)
+        .and_then(|backend| backend.api_key.as_ref());
+    match key {
+        Some(key) => request.bearer_auth(key.expose()),
+        None => request,
+    }
+}
+
+/// Follows a job until it ends. The slot is held and the request counts as running until then.
+pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: Recording) {
+    let (stop, stopped) = oneshot::channel();
+    let running = Running {
+        latest: job.job.0.clone(),
+        _stop: stop,
+    };
+    app.jobs.lock().insert(job.id.clone(), running);
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let mut shutdown = app.shutdown.subscribe();
+        tokio::select! {
+            end = follow(&app, &job) => {
+                drop(slot);
+                finish(&app, &job, end, recording).await;
+            }
+            _ = stopped => {
+                drop(slot);
+                // Recorded like a client that did not wait for its answer.
+                drop(recording);
+            }
+            // The job goes on, and is followed again after the restart.
+            () = async { let _ = shutdown.wait_for(|stop| *stop).await; } => recording.discard(),
+        }
+    });
+}
+
+/// Continues with the jobs that were running when the server stopped. Call it before new requests
+/// can take the slots.
+pub async fn resume(app: &Arc<App>) -> Result<()> {
+    let snapshot = app.live.snapshot();
+    for job in app.db.unfinished_media_jobs().await? {
+        let slot = snapshot
+            .backends()
+            .find(|(backend, _)| backend.id == job.backend_id)
+            .and_then(|(backend, pool)| pool.try_acquire(&job.api_key_id, &backend.model, None));
+        let mut recording = Recording::new(&app.metrics, &job.api_key_id, Api::Videos);
+        recording.requested_model(&job.requested_model);
+        recording.sent_to(&job.backend_id, &job.requested_model, RouteKind::Primary);
+        recording.record.status = StatusCode::OK.as_u16();
+        recording.started_at(job.created_at);
+        tracing::info!(
+            id = job.id,
+            backend = job.backend_id,
+            "following a job again"
+        );
+        track(app, job, slot, recording);
+    }
+    Ok(())
+}
+
+/// Asks the backend until the job has ended, and returns its last state.
+async fn follow(app: &App, job: &MediaJob) -> Value {
+    let path = format!("/v1/videos/{}", job.id);
+    let mut last_contact = Instant::now();
+    loop {
+        let request = upstream(app, job, Method::GET, &path).timeout(POLL_TIMEOUT);
+        match request.send().await {
+            Ok(response) if response.status() == StatusCode::NOT_FOUND => {
+                return lost(app, job, "the backend no longer knows this video");
+            }
+            Ok(response) if response.status().is_success() => {
+                if let Ok(mut state) = response.json::<Value>().await {
+                    last_contact = Instant::now();
+                    for_client(&mut state, job);
+                    if has_ended(&state) {
+                        return state;
+                    }
+                    app.jobs.update(&job.id, state);
+                }
+            }
+            Ok(response) => {
+                tracing::debug!(id = job.id, "job status answered {}", response.status());
+            }
+            Err(error) => {
+                tracing::debug!(id = job.id, "job status: {}", error.without_url());
+            }
+        }
+        if last_contact.elapsed() >= LOST_AFTER {
+            return lost(app, job, "the backend of this video cannot be reached");
+        }
+        sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Shows a job under the name of the model the client asked for.
+fn for_client(state: &mut Value, job: &MediaJob) {
+    if let Some(state) = state.as_object_mut() {
+        state.insert("model".to_owned(), job.requested_model.clone().into());
+    }
+}
+
+/// Whether the backend will not work on the job any more.
+pub fn has_ended(state: &Value) -> bool {
+    matches!(
+        state["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    )
+}
+
+/// The state of a job that will never report its end.
+fn lost(app: &App, job: &MediaJob, message: &str) -> Value {
+    let mut state = app
+        .jobs
+        .latest(&job.id)
+        .unwrap_or_else(|| job.job.0.clone());
+    state["status"] = "failed".into();
+    state["completed_at"] = (now_ms() / 1000).into();
+    state["error"] = json!({"code": "backend_lost", "message": message});
+    state
+}
+
+async fn finish(app: &App, job: &MediaJob, end: Value, mut recording: Recording) {
+    let error = (end["status"] != "completed").then(|| {
+        let message = end["error"]["message"].as_str();
+        message.unwrap_or("the job failed").to_owned()
+    });
+    if let Some(error) = &error {
+        tracing::warn!(id = job.id, backend = job.backend_id, "job failed: {error}");
+        // The client was told that the job was accepted, but the log is about how it ended.
+        recording.record.status = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
+    }
+    recording.finish(error);
+    // Shown from memory until it is saved.
+    app.jobs.update(&job.id, end.clone());
+    while let Err(error) = app.db.finish_media_job(&job.id, &end, now_ms()).await {
+        tracing::error!("{error:#}");
+        if *app.shutdown.borrow() {
+            break;
+        }
+        sleep(POLL_INTERVAL).await;
+    }
+    app.jobs.stop(&job.id);
+}

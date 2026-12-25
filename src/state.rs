@@ -16,6 +16,7 @@ use crate::{
     config::ApiKey,
     db::{Db, NewResponse},
     error::ApiError,
+    jobs::Jobs,
     live::{Live, Snapshot},
     metrics::Metrics,
     proxy::effort::Refusals,
@@ -468,6 +469,8 @@ pub struct App {
     pub key_logins: Limiter,
     /// Reasoning efforts that models rejected.
     pub refusals: Refusals,
+    /// Media jobs that backends are working on.
+    pub jobs: Jobs,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -496,6 +499,7 @@ impl App {
             logins: Limiter::default(),
             key_logins: Limiter::default(),
             refusals: Refusals::default(),
+            jobs: Jobs::default(),
             live,
             db: db.clone(),
             http,

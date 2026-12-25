@@ -223,6 +223,8 @@ pub enum Api {
     Responses,
     /// Image generation: `/v1/images/*`.
     Images,
+    /// Video generation: `/v1/videos`.
+    Videos,
 }
 
 impl Api {
@@ -232,12 +234,13 @@ impl Api {
             Self::Anthropic => "anthropic",
             Self::Responses => "responses",
             Self::Images => "images",
+            Self::Videos => "videos",
         }
     }
 
-    /// Whether this format carries pictures rather than text. Models are not interchangeable there.
+    /// Whether this format carries media rather than text. Models are not interchangeable there.
     pub const fn is_media(self) -> bool {
-        matches!(self, Self::Images)
+        matches!(self, Self::Images | Self::Videos)
     }
 }
 
