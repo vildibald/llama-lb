@@ -156,6 +156,8 @@ mod tests {
         ("/admin/api/keys/{id}", &["patch", "delete"]),
         ("/admin/api/keys/{id}/reset", &["post"]),
         ("/admin/api/users", &["get", "post"]),
+        ("/admin/api/users/sync", &["post"]),
+        ("/admin/api/users/import", &["post"]),
         ("/admin/api/users/{id}", &["patch", "delete"]),
         ("/admin/api/users/{id}/password", &["post"]),
         ("/admin/api/my/keys", &["get", "post"]),

@@ -74,7 +74,7 @@ pub struct ApiKeyRow {
     #[sqlx(json)]
     pub patch: Patch,
     pub deleted: bool,
-    /// The user who issued the key. Saving a row that exists does not change it.
+    /// The user who issued the key, or whom an admin gave it to.
     pub user_id: Option<i64>,
     /// Read only: saving a row does not change it.
     pub last_used_at: Option<i64>,
@@ -156,7 +156,7 @@ impl Change {
                 "INSERT INTO api_keys (id, key_sha256, key_prefix, patch, deleted, created_at, user_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
-                     key_sha256 = ?2, key_prefix = ?3, patch = ?4, deleted = ?5",
+                     key_sha256 = ?2, key_prefix = ?3, patch = ?4, deleted = ?5, user_id = ?7",
             )
             .bind(&row.id)
             .bind(&row.key_sha256)

@@ -12,12 +12,14 @@ use crate::{
 /// Creates a key and returns its id and the key itself, which is not stored.
 ///
 /// Here and below, `user` is the id of the user who may only work with their own keys and within
-/// their limits. Without one, an admin works with any key.
+/// their limits. Without one, an admin works with any key, and can give it to a user with the field
+/// `user`, the username, or take it away with null.
 pub async fn create(
     live: &Live,
     user: Option<i64>,
-    fields: Patch,
+    mut fields: Patch,
 ) -> Result<(String, String), ChangeError> {
+    let assigned = take_owner(user, &mut fields);
     let name = match fields.get("name").and_then(Value::as_str).map(str::trim) {
         None | Some("") => {
             return Err(ChangeError::BadRequest("the key needs a name".to_owned()));
@@ -32,6 +34,10 @@ pub async fn create(
         if let Some(owner) = &owner {
             check_own(owner, &fields)?;
         }
+        let user_id = match &assigned {
+            Some(name) => owner_id(stored, name)?,
+            None => user,
+        };
         // Tells the keys of different users apart, for example in the request log.
         let name = owner.map_or_else(
             || name.clone(),
@@ -47,7 +53,7 @@ pub async fn create(
             key_sha256: Some(api_key::hash(&key)),
             key_prefix: Some(api_key::display_prefix(&key)),
             patch: fields,
-            user_id: user,
+            user_id,
             ..ApiKeyRow::default()
         })])
     })
@@ -59,13 +65,23 @@ pub async fn update(
     live: &Live,
     user: Option<i64>,
     id: &str,
-    fields: Patch,
+    mut fields: Patch,
 ) -> Result<(), ChangeError> {
+    let assigned = take_owner(user, &mut fields);
     live.change_with(|snapshot, stored| {
         check(snapshot, &fields)?;
         let mut row = row(snapshot, stored, user, id)?;
         if let Some(id) = user {
             check_own(&owner(stored, id)?, &fields)?;
+        }
+        if let Some(name) = &assigned {
+            // Only stored keys have their own hash; the others are in the YAML file.
+            if row.key_sha256.is_none() {
+                return Err(ChangeError::BadRequest(
+                    "a key of the YAML file cannot belong to a user".to_owned(),
+                ));
+            }
+            row.user_id = owner_id(stored, name)?;
         }
         row.patch.extend(fields);
         Ok(vec![Change::PutKey(row)])
@@ -134,6 +150,25 @@ fn row(
         id: id.to_owned(),
         ..ApiKeyRow::default()
     }))
+}
+
+/// The owner that an admin sets, which is not a setting of the key like the other fields.
+fn take_owner(user: Option<i64>, fields: &mut Patch) -> Option<Value> {
+    if user.is_some() {
+        return None;
+    }
+    fields.shift_remove("user")
+}
+
+fn owner_id(stored: &Stored, name: &Value) -> Result<Option<i64>, ChangeError> {
+    if name.is_null() {
+        return Ok(None);
+    }
+    let mut users = stored.users.iter();
+    let found = users.find(|user| name.as_str() == Some(&user.username));
+    found
+        .map(|user| Some(user.id))
+        .ok_or_else(|| ChangeError::NotFound(format!("user {name}")))
 }
 
 fn check(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {

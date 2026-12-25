@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::{
     AdminError,
     session::{SSO_ONLY, Session},
+    sso,
 };
 use crate::{
     auth::password,
@@ -26,6 +27,8 @@ use crate::{
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/", get(list).post(create))
+        .route("/sync", post(sso::sync))
+        .route("/import", post(sso::import))
         .route("/{id}", axum::routing::patch(update).delete(delete))
         .route("/{id}/password", post(set_password))
 }
@@ -64,6 +67,8 @@ struct Create {
     password: String,
     #[serde(default)]
     role: Role,
+    /// Creates the account at Rauthy too, where the user then logs in.
+    email: Option<String>,
     #[serde(flatten)]
     limits: Patch,
 }
@@ -75,15 +80,32 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>), AdminError> {
     let username = new.username;
     check_username(&username).map_err(|error| AdminError::bad_request(error.to_string()))?;
-    let password_hash = hash(new.password).await?;
+    let email = new.email.as_deref().map(str::trim);
+    let account = match email.filter(|email| !email.is_empty()) {
+        Some(email) => {
+            // Checked before there is an account that would have to be taken back.
+            check_models(&app.live.snapshot(), &new.limits)?;
+            if app.db.user_by_name(&username).await?.is_some() {
+                return Err(ChangeError::Exists(username).into());
+            }
+            let account = sso::new_account(&app, &username, email, new.role, &new.password);
+            Some(account.await?)
+        }
+        None => None,
+    };
+    // Without a password here, the user logs in at the provider only.
+    let password_hash = match account {
+        Some(_) => String::new(),
+        None => hash(new.password).await?,
+    };
     let user = NewUser {
         username: username.clone(),
         password_hash,
         role: new.role,
         limits: new.limits,
-        account: None,
+        account: account.clone(),
     };
-    let snapshot = app
+    let added = app
         .live
         .change_with(|snapshot, stored| {
             check_admin(stored, &session)?;
@@ -93,7 +115,16 @@ async fn create(
             }
             Ok(vec![Change::AddUser(user)])
         })
-        .await?;
+        .await;
+    let snapshot = match added {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            if let Some(account) = &account {
+                sso::delete_account(&app, &account.sub).await;
+            }
+            return Err(error.into());
+        }
+    };
     let mut users = snapshot.config().users.iter();
     let id = users.find(|user| user.username == username).map(|u| u.id);
     Ok((

@@ -3312,6 +3312,10 @@
                     "can_move": {
                       "type": "boolean",
                       "description": "Whether POST /admin/api/move is possible."
+                    },
+                    "rauthy": {
+                      "type": "boolean",
+                      "description": "Whether users can be created and synced at Rauthy."
                     }
                   }
                 }
@@ -4333,7 +4337,7 @@
           "Admin"
         ],
         "summary": "Create an API key",
-        "description": "The answer contains the only copy of the key.",
+        "description": "The answer contains the only copy of the key. The field `user`, a username or null, gives the key to a user or takes it away; keys of the YAML file cannot belong to one.",
         "security": [
           {
             "AdminBearer": []
@@ -4434,7 +4438,8 @@
           "422": {
             "$ref": "#/components/responses/Unprocessable"
           }
-        }
+        },
+        "description": "The field `user`, a username or null, gives the key to a user or takes it away; keys of the YAML file cannot belong to one."
       },
       "delete": {
         "tags": [
@@ -4631,6 +4636,13 @@
                     ],
                     "minimum": 1,
                     "description": "How many local slots all keys of the user may hold together; null means no limit."
+                  },
+                  "email": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Creates the account at Rauthy too, with this email; the user then logs in there. Needs oidc.rauthy_api_key."
                   }
                 }
               }
@@ -4673,6 +4685,164 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/admin/api/users/sync": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Sync users with Rauthy",
+        "description": "Takes over the roles of the linked users, except your own, and lists the accounts that have no user here. Needs oidc.rauthy_api_key.",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "username": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "role": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "admin",
+                              "standard",
+                              null
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "updated": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "problems": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/users/import": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Add the user of a Rauthy account",
+        "description": "Gives the account the role in Rauthy and adds its user here. Needs oidc.rauthy_api_key.",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "admin",
+                      "standard"
+                    ],
+                    "default": "standard"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "username": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
