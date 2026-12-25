@@ -2818,13 +2818,12 @@ impl<'a> Target<'a> {
             return None;
         }
         let (config, key) = (caller.snapshot.config(), &caller.key);
-        if !config.routing.openrouter_fallback || !key.openrouter_fallback {
+        if !config.routing.openrouter_fallback || !key.may_use_openrouter() {
             return None;
         }
         let openrouter = &config.openrouter;
         let id = key
-            .openrouter_account
-            .as_ref()
+            .openrouter_account()
             .or(openrouter.default_account.as_ref())?;
         let account = openrouter.accounts.iter().find(|a| a.id == *id)?;
         // The configured URL already ends with the version.
@@ -2833,10 +2832,7 @@ impl<'a> Target<'a> {
             name: format!("{OPENROUTER_PREFIX}{id}"),
             url: format!("{}{path}", openrouter.base_url.trim_end_matches('/')),
             api_key: account.api_key.as_ref(),
-            model: key
-                .openrouter_model
-                .as_ref()
-                .unwrap_or(&account.default_model),
+            model: key.openrouter_model().unwrap_or(&account.default_model),
             engine: None,
         })
     }

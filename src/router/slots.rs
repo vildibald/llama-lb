@@ -4,7 +4,9 @@
 //! asked.
 
 use std::{
+    borrow::Borrow,
     collections::HashMap,
+    hash::Hash,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU32, AtomicUsize, Ordering},
@@ -15,29 +17,88 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use super::{Affinity, Holder, Usage, health::HealthCell};
-use crate::{config::Config, db::now_ms};
+use crate::{
+    config::{ApiKey, Config, User},
+    db::now_ms,
+};
 
-/// How many slots each API key holds, across all backends.
+/// Who asks for a slot, and how many slots they may hold.
+#[derive(Debug, Clone, Copy)]
+pub struct Claim<'a> {
+    pub api_key_id: &'a str,
+    pub max_slots: Option<u32>,
+    /// The id of the user who issued the key, and the limit for all their keys together.
+    pub user: Option<(i64, Option<u32>)>,
+}
+
+impl<'a> From<&'a ApiKey> for Claim<'a> {
+    fn from(key: &'a ApiKey) -> Self {
+        let limit = |user: &User| user.limits().and_then(|limits| limits.max_slots);
+        Self {
+            api_key_id: &key.id,
+            max_slots: key.max_slots,
+            user: key.user.as_ref().map(|user| (user.id, limit(user))),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
-pub struct KeyCounts(Mutex<HashMap<String, u32>>);
+struct Counts {
+    keys: HashMap<String, u32>,
+    users: HashMap<i64, u32>,
+}
+
+/// How many slots each API key and each user holds, across all backends.
+#[derive(Debug, Default)]
+pub struct KeyCounts(Mutex<Counts>);
+
+impl Counts {
+    /// Counts one more slot, unless a limit is reached.
+    fn take(&mut self, claim: &Claim<'_>) -> bool {
+        let is_full = |held: Option<&u32>, limit: Option<u32>| {
+            limit.is_some_and(|limit| held.copied().unwrap_or_default() >= limit)
+        };
+        if is_full(self.keys.get(claim.api_key_id), claim.max_slots)
+            || claim
+                .user
+                .is_some_and(|(id, limit)| is_full(self.users.get(&id), limit))
+        {
+            return false;
+        }
+        *self.keys.entry(claim.api_key_id.to_owned()).or_default() += 1;
+        if let Some((id, _)) = claim.user {
+            *self.users.entry(id).or_default() += 1;
+        }
+        true
+    }
+
+    fn release(&mut self, api_key_id: &str, user: Option<i64>) {
+        decrement(&mut self.keys, api_key_id);
+        if let Some(id) = user {
+            decrement(&mut self.users, &id);
+        }
+    }
+}
+
+fn decrement<K: Hash + Eq + Borrow<Q>, Q: Hash + Eq + ?Sized>(
+    counts: &mut HashMap<K, u32>,
+    holder: &Q,
+) {
+    if let Some(held) = counts.get_mut(holder) {
+        *held = held.saturating_sub(1);
+        if *held == 0 {
+            counts.remove(holder);
+        }
+    }
+}
 
 impl KeyCounts {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, u32>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Counts> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn decrement(counts: &mut HashMap<String, u32>, api_key_id: &str) {
-        if let Some(held) = counts.get_mut(api_key_id) {
-            *held = held.saturating_sub(1);
-            if *held == 0 {
-                counts.remove(api_key_id);
-            }
-        }
-    }
-
-    fn release(&self, api_key_id: &str) {
-        let mut counts = self.lock();
-        Self::decrement(&mut counts, api_key_id);
+    fn release(&self, api_key_id: &str, user: Option<i64>) {
+        self.lock().release(api_key_id, user);
     }
 }
 
@@ -108,24 +169,17 @@ impl Pool {
         self.usage.live_slots()
     }
 
-    /// Takes a slot for an API key if one is free and the key is below `max_slots`.
+    /// Takes a slot for an API key if one is free and neither the key nor its user is at a limit.
     /// It is released when the guard is dropped.
-    pub fn try_acquire(
-        self: &Arc<Self>,
-        api_key_id: &str,
-        model: &str,
-        max_slots: Option<u32>,
-    ) -> Option<SlotGuard> {
+    pub fn try_acquire(self: &Arc<Self>, claim: Claim<'_>, model: &str) -> Option<SlotGuard> {
+        let owner = claim.user.map(|(id, _)| id);
         // The key count and the pool count are changed under the same lock,
         // so a request that finds the pool full never briefly holds a key
         // slot another request could have used.
         let mut counts = self.key_counts.lock();
-        if let Some(limit) = max_slots
-            && counts.get(api_key_id).copied().unwrap_or_default() >= limit
-        {
+        if !counts.take(&claim) {
             return None;
         }
-        *counts.entry(api_key_id.to_owned()).or_default() += 1;
         let mut used = self.in_flight();
         while used < self.capacity() {
             match self.in_flight.compare_exchange_weak(
@@ -136,7 +190,7 @@ impl Pool {
             ) {
                 Ok(_) => {
                     let holder = Holder {
-                        api_key_id: api_key_id.to_owned(),
+                        api_key_id: claim.api_key_id.to_owned(),
                         backend_id: self.id.clone(),
                         model: model.to_owned(),
                     };
@@ -145,13 +199,14 @@ impl Pool {
                     return Some(SlotGuard {
                         pool: Arc::clone(self),
                         holder,
+                        user: owner,
                         id,
                     });
                 }
                 Err(now) => used = now,
             }
         }
-        KeyCounts::decrement(&mut counts, api_key_id);
+        counts.release(claim.api_key_id, owner);
         None
     }
 }
@@ -161,6 +216,7 @@ impl Pool {
 pub struct SlotGuard {
     pool: Arc<Pool>,
     holder: Holder,
+    user: Option<i64>,
     id: u64,
 }
 
@@ -178,7 +234,9 @@ impl SlotGuard {
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         self.pool.usage.release(&self.holder, self.id, now_ms());
-        self.pool.key_counts.release(&self.holder.api_key_id);
+        self.pool
+            .key_counts
+            .release(&self.holder.api_key_id, self.user);
         self.pool.in_flight.fetch_sub(1, Ordering::AcqRel);
         self.pool.released.notify_waiters();
     }
@@ -226,17 +284,70 @@ impl Pools {
     }
 }
 
+/// The claim of a key without a user.
+#[cfg(test)]
+pub const fn claim(api_key_id: &str, max_slots: Option<u32>) -> Claim<'_> {
+    Claim {
+        api_key_id,
+        max_slots,
+        user: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::testing::config;
 
     #[test]
+    fn a_user_limit_is_shared_by_all_their_keys_on_all_backends() {
+        let shared = Pools::default();
+        let pools = shared.sync(&config());
+        let of = |api_key_id, user| Claim {
+            api_key_id,
+            max_slots: None,
+            user: Some((user, Some(2))),
+        };
+        let first = pools[0].try_acquire(of("a", 1), "model-a").unwrap();
+        let second = pools[1].try_acquire(of("b", 1), "model-a").unwrap();
+        for key in ["a", "b", "c"] {
+            assert!(pools[0].try_acquire(of(key, 1), "model-a").is_none());
+        }
+        // Someone else is not concerned.
+        drop(pools[0].try_acquire(of("d", 2), "model-a").unwrap());
+        drop(first);
+        let third = pools[0].try_acquire(of("c", 1), "model-a").unwrap();
+        drop((second, third));
+        let counts = shared.key_counts.lock();
+        assert!(counts.keys.is_empty() && counts.users.is_empty());
+        drop(counts);
+    }
+
+    #[test]
+    fn a_full_pool_or_key_does_not_use_up_the_user_limit() {
+        let pools = Pools::default().sync(&config());
+        let of = |api_key_id, max_slots| Claim {
+            api_key_id,
+            max_slots,
+            user: Some((1, Some(2))),
+        };
+        let full: Vec<_> = (0..pools[1].capacity())
+            .map(|_| pools[1].try_acquire(claim("x", None), "model-a").unwrap())
+            .collect();
+        assert!(pools[1].try_acquire(of("a", None), "model-a").is_none());
+        let first = pools[0].try_acquire(of("a", Some(1)), "model-a").unwrap();
+        assert!(pools[0].try_acquire(of("a", Some(1)), "model-a").is_none());
+        let second = pools[0].try_acquire(of("b", None), "model-a").unwrap();
+        assert!(pools[0].try_acquire(of("b", None), "model-a").is_none());
+        drop((full, first, second));
+    }
+
+    #[test]
     fn a_slot_is_free_again_after_the_guard_is_dropped() {
         let pool = Arc::clone(&Pools::default().sync(&config())[1]);
-        let first = pool.try_acquire("laptop", "model-a", None).unwrap();
-        let second = pool.try_acquire("laptop", "model-a", None).unwrap();
-        assert!(pool.try_acquire("laptop", "model-a", None).is_none());
+        let first = pool.try_acquire(claim("laptop", None), "model-a").unwrap();
+        let second = pool.try_acquire(claim("laptop", None), "model-a").unwrap();
+        assert!(pool.try_acquire(claim("laptop", None), "model-a").is_none());
         assert_eq!((pool.in_flight(), pool.capacity()), (2, 2));
         drop(first);
         assert_eq!(pool.in_flight(), 1);
@@ -248,25 +359,47 @@ mod tests {
     #[test]
     fn a_key_limit_blocks_only_that_key_and_frees_on_drop() {
         let pool = Arc::clone(&Pools::default().sync(&config())[0]);
-        let first = pool.try_acquire("laptop", "model-a", Some(1)).unwrap();
-        assert!(pool.try_acquire("laptop", "model-a", Some(1)).is_none());
+        let first = pool
+            .try_acquire(claim("laptop", Some(1)), "model-a")
+            .unwrap();
+        assert!(
+            pool.try_acquire(claim("laptop", Some(1)), "model-a")
+                .is_none()
+        );
         // Another key is not limited by laptop's slot.
-        let other = pool.try_acquire("phone", "model-a", None).unwrap();
+        let other = pool.try_acquire(claim("phone", None), "model-a").unwrap();
         assert_eq!(pool.in_flight(), 2);
         drop(first);
-        assert!(pool.try_acquire("laptop", "model-a", Some(1)).is_some());
+        assert!(
+            pool.try_acquire(claim("laptop", Some(1)), "model-a")
+                .is_some()
+        );
         drop(other);
     }
 
     #[test]
     fn a_key_limit_spans_all_backends() {
         let pools = Pools::default().sync(&config());
-        let first = pools[0].try_acquire("laptop", "model-a", Some(1)).unwrap();
+        let first = pools[0]
+            .try_acquire(claim("laptop", Some(1)), "model-a")
+            .unwrap();
         // The second backend is free, but the key already holds its slot.
-        assert!(pools[1].try_acquire("laptop", "model-a", Some(1)).is_none());
-        assert!(pools[1].try_acquire("phone", "model-a", None).is_some());
+        assert!(
+            pools[1]
+                .try_acquire(claim("laptop", Some(1)), "model-a")
+                .is_none()
+        );
+        assert!(
+            pools[1]
+                .try_acquire(claim("phone", None), "model-a")
+                .is_some()
+        );
         drop(first);
-        assert!(pools[1].try_acquire("laptop", "model-a", Some(1)).is_some());
+        assert!(
+            pools[1]
+                .try_acquire(claim("laptop", Some(1)), "model-a")
+                .is_some()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -278,7 +411,9 @@ mod tests {
                 let (pools, running) = (Arc::clone(&pools), Arc::clone(&running));
                 tokio::spawn(async move {
                     for _ in 0..100 {
-                        if let Some(guard) = pools[0].try_acquire("laptop", "model-a", Some(2)) {
+                        if let Some(guard) =
+                            pools[0].try_acquire(claim("laptop", Some(2)), "model-a")
+                        {
                             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                             assert!(now <= 2, "{now} slots for a key limited to 2");
                             tokio::task::yield_now().await;
@@ -305,19 +440,19 @@ mod tests {
         let guards: Vec<_> = (0..pools_synced[0].capacity())
             .map(|_| {
                 pools_synced[0]
-                    .try_acquire("phone", "model-a", None)
+                    .try_acquire(claim("phone", None), "model-a")
                     .unwrap()
             })
             .collect();
         assert!(
             pools_synced[0]
-                .try_acquire("laptop", "model-a", Some(1))
+                .try_acquire(claim("laptop", Some(1)), "model-a")
                 .is_none()
         );
         drop(guards);
         assert!(
             pools_synced[0]
-                .try_acquire("laptop", "model-a", Some(1))
+                .try_acquire(claim("laptop", Some(1)), "model-a")
                 .is_some()
         );
     }
@@ -328,14 +463,22 @@ mod tests {
         let mut config = config();
         let before = pools.sync(&config);
         let guards: Vec<_> = (0..3)
-            .map(|_| before[0].try_acquire("laptop", "model-a", None).unwrap())
+            .map(|_| {
+                before[0]
+                    .try_acquire(claim("laptop", None), "model-a")
+                    .unwrap()
+            })
             .collect();
 
         config.backends[0].slots = 2;
         let after = pools.sync(&config);
         assert!(Arc::ptr_eq(&before[0], &after[0]));
         assert_eq!((after[0].in_flight(), after[0].capacity()), (3, 2));
-        assert!(after[0].try_acquire("laptop", "model-a", None).is_none());
+        assert!(
+            after[0]
+                .try_acquire(claim("laptop", None), "model-a")
+                .is_none()
+        );
 
         // Removed and added again while requests run.
         let backend = config.backends.remove(0);
@@ -356,7 +499,7 @@ mod tests {
                 let (pool, running, served) = (pool.clone(), running.clone(), served.clone());
                 tokio::spawn(async move {
                     for _ in 0..200 {
-                        if let Some(guard) = pool.try_acquire("laptop", "model-a", None) {
+                        if let Some(guard) = pool.try_acquire(claim("laptop", None), "model-a") {
                             let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                             assert!(now <= 4, "{now} requests in 4 slots");
                             tokio::task::yield_now().await;

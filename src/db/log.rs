@@ -25,6 +25,14 @@ struct Outcome {
     tg_tps: Option<f64>,
 }
 
+/// Whose requests to read.
+#[derive(Debug, Clone, Copy)]
+pub enum RequestsOf<'a> {
+    Key(&'a str),
+    /// Of all keys the user ever had.
+    User(i64),
+}
+
 impl Db {
     /// Saves several requests in one transaction, which costs about as much as saving one.
     pub async fn add_requests(&self, records: &[Record]) -> Result<()> {
@@ -174,17 +182,29 @@ impl Db {
         .context("reading the request log")
     }
 
-    /// The successful requests of an API key that finished in `from..to`.
-    pub async fn own_requests(&self, key: &str, from: i64, to: i64) -> Result<Vec<OwnRequest>> {
+    /// The successful requests of a key or a user that finished in `from..to`.
+    pub async fn own_requests(
+        &self,
+        of: RequestsOf<'_>,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<OwnRequest>> {
+        let (key, user) = match of {
+            RequestsOf::Key(id) => (Some(id), None),
+            RequestsOf::User(id) => (None, Some(id)),
+        };
         sqlx::query_as(
             "SELECT finished_at, served_model AS model, route = 'openrouter' AS is_openrouter,
                  prompt_tokens, completion_tokens, CAST(ttft_ms AS REAL) AS ttft_ms, prefill_tps,
                  tg_tps
              FROM request_log
-             WHERE api_key_id = ? AND finished_at >= ? AND finished_at < ? AND status < 400
+             WHERE api_key_id IN (SELECT ?1 WHERE ?1 IS NOT NULL
+                                  UNION ALL SELECT id FROM api_keys WHERE user_id = ?2)
+                 AND finished_at >= ?3 AND finished_at < ?4 AND status < 400
                  AND served_model IS NOT NULL AND route IS NOT NULL",
         )
         .bind(key)
+        .bind(user)
         .bind(from)
         .bind(to)
         .fetch_all(&self.pool)

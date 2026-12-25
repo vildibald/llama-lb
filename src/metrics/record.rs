@@ -459,7 +459,9 @@ mod tests {
         use serde_json::json;
         let (metrics, _log) = Metrics::new();
         let pool = std::sync::Arc::clone(&Pools::default().sync(&config())[0]);
-        let guard = pool.try_acquire("laptop", "model-a", None).unwrap();
+        let guard = pool
+            .try_acquire(crate::router::claim("laptop", None), "model-a")
+            .unwrap();
         let mut recording = Recording::new(&metrics, "laptop", Api::Anthropic);
         recording.track_slot(&guard);
         recording.event(&json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 0}}}));
@@ -476,7 +478,9 @@ mod tests {
         use serde_json::json;
         let (metrics, _log) = Metrics::new();
         let pools = Pools::default().sync(&config());
-        let first = pools[0].try_acquire("laptop", "model-a", None).unwrap();
+        let first = pools[0]
+            .try_acquire(crate::router::claim("laptop", None), "model-a")
+            .unwrap();
         let mut recording = Recording::new(&metrics, "laptop", Api::Anthropic);
         recording.track_slot(&first);
         let message_start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 1234, "output_tokens": 0}}});
@@ -485,7 +489,9 @@ mod tests {
         // The first attempt dies; the retry goes to a second backend.
         drop(first);
         recording.sent_to("a2", "model-a", crate::router::RouteKind::Primary);
-        let second = pools[1].try_acquire("laptop", "model-a", None).unwrap();
+        let second = pools[1]
+            .try_acquire(crate::router::claim("laptop", None), "model-a")
+            .unwrap();
         recording.track_slot(&second);
         recording.event(&message_start);
         assert_eq!(pools[1].live_slots()[0].numbers.prompt_tokens, Some(1234));

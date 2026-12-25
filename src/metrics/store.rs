@@ -203,7 +203,10 @@ mod tests {
     async fn saves_the_running_minute_only_when_asked() {
         let (app, _dir) = test_app().await;
         let pool = app.live.snapshot().backends().next().unwrap().1.clone();
-        drop(pool.try_acquire("laptop", "model-a", None).unwrap());
+        drop(
+            pool.try_acquire(crate::router::claim("laptop", None), "model-a")
+                .unwrap(),
+        );
         save_slot_usage(&app, false).await;
         assert_eq!(app.db.slot_minutes(0, i64::MAX).await.unwrap(), []);
         save_slot_usage(&app, true).await;
@@ -229,7 +232,10 @@ mod tests {
     async fn slot_minutes_that_cannot_be_saved_are_put_back() {
         let (app, _dir) = test_app().await;
         let pool = app.live.snapshot().backends().next().unwrap().1.clone();
-        drop(pool.try_acquire("laptop", "model-a", None).unwrap());
+        drop(
+            pool.try_acquire(crate::router::claim("laptop", None), "model-a")
+                .unwrap(),
+        );
         app.db.close().await;
         save_slot_usage(&app, true).await;
         let snapshot = app.live.snapshot();

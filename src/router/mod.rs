@@ -12,7 +12,9 @@ pub use affinity::{Affinity, Session};
 pub use health::{Health, State};
 pub use plan::{Choice, Needs, Plan};
 pub use select::{candidates, pick, usable};
-pub use slots::{Card, Pool, Pools, SlotGuard};
+#[cfg(test)]
+pub use slots::claim;
+pub use slots::{Card, Claim, Pool, Pools, SlotGuard};
 pub use usage::{Holder, SlotNumbers, Usage};
 
 /// The client endpoint being routed.

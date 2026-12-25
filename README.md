@@ -12,7 +12,7 @@ A slot-aware load balancer and API gateway for self-hosted LLM engines, written 
 - API keys with allowed models and their own OpenRouter account
 - Prefill speed, generation speed and time to first token of every request
 - Slot usage per API key, live and over time
-- Admin UI, and a usage page for API key holders
+- Web UI for admins, and for users who issue their own API keys
 - One binary, one YAML file, one SQLite database
 
 ## Install

@@ -18,7 +18,7 @@ use crate::{
     config::{Api, Engine},
     db::{COMFYUI, MediaJob, now_ms},
     metrics::Recording,
-    router::{RouteKind, SlotGuard},
+    router::{Claim, RouteKind, SlotGuard},
     state::App,
 };
 
@@ -174,10 +174,18 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
 pub async fn resume(app: &Arc<App>) -> Result<()> {
     let snapshot = app.live.snapshot();
     for job in app.db.unfinished_media_jobs().await? {
+        let mut keys = snapshot.config().api_keys.iter();
+        let key = keys.find(|key| key.id == job.api_key_id);
+        // It has its slot already, so no limit can refuse it.
+        let claim = Claim {
+            api_key_id: &job.api_key_id,
+            max_slots: None,
+            user: key.and_then(|key| Some((key.user.as_ref()?.id, None))),
+        };
         let slot = snapshot
             .backends()
             .find(|(backend, _)| backend.id == job.backend_id)
-            .and_then(|(backend, pool)| pool.try_acquire(&job.api_key_id, &backend.model, None));
+            .and_then(|(backend, pool)| pool.try_acquire(claim, &backend.model));
         let api = if job.kind == COMFYUI {
             Api::ComfyUi
         } else {

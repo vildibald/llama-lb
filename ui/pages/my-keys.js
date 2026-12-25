@@ -1,0 +1,38 @@
+import { h, time } from "../dom.js";
+import { entries } from "../entries.js";
+import { created, modelsCell, stateCell } from "./keys.js";
+import { api } from "../api.js";
+
+/** The user's own keys. The answer also has what the user may choose from. */
+export function myKeys(main, context) {
+  main.append(h("p", { class: "muted" }, "Keys for your own programs. All of them together stay within the limits of your account."));
+  return entries(main, context, {
+    path: "my/keys",
+    id: "id",
+    noun: "API key",
+    ownOnly: true,
+    load: (signal) => api("my/keys", { signal }),
+    columns: [
+      { title: "Name", cell: (k) => k.name || k.id },
+      { title: "Key", cell: (k) => (k.key_prefix ? `${k.key_prefix}…` : "–") },
+      { title: "Models", cell: modelsCell },
+      { title: "Last used", cell: (k) => time(k.last_used_at) },
+      { title: "State", cell: stateCell },
+    ],
+    fields: (mine, item) => [
+      { name: "name", label: "Name", type: "text", required: true, hint: "What uses the key." },
+      {
+        name: "models", label: "Models", type: "several", initial: ["*"], any: "All models you may use, also new ones",
+        // A model that is gone or not allowed any more stays, so that it can be unchecked.
+        options: [...new Set([...mine.models, ...(item?.models ?? []).filter((name) => name !== "*")])],
+      },
+      {
+        name: "max_slots", label: "Maximum slots", type: "number", min: 1, required: false,
+        hint: `How many local slots the key may hold at once. ${mine.max_slots ? `Empty: up to the ${mine.max_slots} that all your keys share.` : "Empty: no limit."}`,
+      },
+      mine.allow_model_fallback && { name: "allow_model_fallback", label: "Model fallback", type: "check", text: "Another local model may answer when the requested one is busy", initial: true },
+      mine.openrouter_fallback && { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
+    ].filter(Boolean),
+    created,
+  });
+}

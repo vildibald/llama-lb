@@ -157,7 +157,7 @@ fn check(app: &App, token: &str) -> Result<(Link, Caller), ApiError> {
     let snapshot = app.live.snapshot();
     let mut keys = snapshot.config().api_keys.iter();
     let key = keys
-        .find(|key| key.id == link.api_key_id && key.enabled)
+        .find(|key| key.id == link.api_key_id && key.is_enabled())
         .cloned()
         .ok_or_else(refused)?;
     Ok((link, Caller { snapshot, key }))

@@ -4,12 +4,20 @@ use serde_json::{Value, json};
 
 use crate::{
     auth::api_key,
+    config::{ApiKey, User},
     db::{ApiKeyRow, Change, Patch, Stored},
     live::{ChangeError, Live, Snapshot},
 };
 
 /// Creates a key and returns its id and the key itself, which is not stored.
-pub async fn create(live: &Live, fields: Patch) -> Result<(String, String), ChangeError> {
+///
+/// Here and below, `user` is the id of the user who may only work with their own keys and within
+/// their limits. Without one, an admin works with any key.
+pub async fn create(
+    live: &Live,
+    user: Option<i64>,
+    fields: Patch,
+) -> Result<(String, String), ChangeError> {
     let name = match fields.get("name").and_then(Value::as_str).map(str::trim) {
         None | Some("") => {
             return Err(ChangeError::BadRequest("the key needs a name".to_owned()));
@@ -20,6 +28,15 @@ pub async fn create(live: &Live, fields: Patch) -> Result<(String, String), Chan
     let mut id = String::new();
     live.change_with(|snapshot, stored| {
         check(snapshot, &fields)?;
+        let owner = user.map(|id| owner(stored, id)).transpose()?;
+        if let Some(owner) = &owner {
+            check_own(owner, &fields)?;
+        }
+        // Tells the keys of different users apart, for example in the request log.
+        let name = owner.map_or_else(
+            || name.clone(),
+            |owner| format!("{} {name}", owner.username),
+        );
         // Not the id of a deleted key either, whose history would seem to belong to the new one.
         id = new_id(&name, |id| {
             stored.api_keys.iter().any(|row| row.id == id)
@@ -30,6 +47,7 @@ pub async fn create(live: &Live, fields: Patch) -> Result<(String, String), Chan
             key_sha256: Some(api_key::hash(&key)),
             key_prefix: Some(api_key::display_prefix(&key)),
             patch: fields,
+            user_id: user,
             ..ApiKeyRow::default()
         })])
     })
@@ -37,10 +55,18 @@ pub async fn create(live: &Live, fields: Patch) -> Result<(String, String), Chan
     Ok((id, key))
 }
 
-pub async fn update(live: &Live, id: &str, fields: Patch) -> Result<(), ChangeError> {
+pub async fn update(
+    live: &Live,
+    user: Option<i64>,
+    id: &str,
+    fields: Patch,
+) -> Result<(), ChangeError> {
     live.change_with(|snapshot, stored| {
         check(snapshot, &fields)?;
-        let mut row = row(snapshot, stored, id)?;
+        let mut row = row(snapshot, stored, user, id)?;
+        if let Some(id) = user {
+            check_own(&owner(stored, id)?, &fields)?;
+        }
         row.patch.extend(fields);
         Ok(vec![Change::PutKey(row)])
     })
@@ -51,13 +77,13 @@ pub async fn update(live: &Live, id: &str, fields: Patch) -> Result<(), ChangeEr
 /// Disables a key, which can be undone.
 pub async fn revoke(live: &Live, id: &str) -> Result<(), ChangeError> {
     let fields = [("enabled".to_owned(), json!(false))];
-    update(live, id, fields.into_iter().collect()).await
+    update(live, None, id, fields.into_iter().collect()).await
 }
 
 /// Deletes a key for good. The row stays, because the history refers to the key by its id.
-pub async fn delete(live: &Live, id: &str) -> Result<(), ChangeError> {
+pub async fn delete(live: &Live, user: Option<i64>, id: &str) -> Result<(), ChangeError> {
     live.change_with(|snapshot, stored| {
-        let mut row = row(snapshot, stored, id)?;
+        let mut row = row(snapshot, stored, user, id)?;
         row.deleted = true;
         Ok(vec![Change::PutKey(row)])
     })
@@ -92,8 +118,15 @@ pub async fn reset(live: &Live, id: &str, field: Option<&str>) -> Result<(), Cha
 }
 
 /// The stored row of an existing key, or an empty one if it is only in the YAML file so far.
-fn row(snapshot: &Snapshot, stored: &Stored, id: &str) -> Result<ApiKeyRow, ChangeError> {
-    if !snapshot.config().api_keys.iter().any(|key| key.id == id) {
+fn row(
+    snapshot: &Snapshot,
+    stored: &Stored,
+    user: Option<i64>,
+    id: &str,
+) -> Result<ApiKeyRow, ChangeError> {
+    let is_theirs = |key: &ApiKey| user.is_none() || key.user.as_ref().map(|user| user.id) == user;
+    let mut keys = snapshot.config().api_keys.iter();
+    if !keys.any(|key| key.id == id && is_theirs(key)) {
         return Err(ChangeError::NotFound(format!("API key {id}")));
     }
     let row = stored.api_keys.iter().find(|row| row.id == id);
@@ -109,11 +142,58 @@ fn check(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
             return Err(ChangeError::BadRequest(format!("{field} cannot be set")));
         }
     }
+    check_models(snapshot, fields)
+}
+
+/// Refuses names of models that do not exist.
+pub fn check_models(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
     let models = fields.get("models").and_then(Value::as_array);
     for model in models.into_iter().flatten().filter_map(Value::as_str) {
         if model != "*" && !snapshot.config().models.iter().any(|m| m.name == model) {
             return Err(ChangeError::NotFound(format!("model {model}")));
         }
+    }
+    Ok(())
+}
+
+fn owner(stored: &Stored, id: i64) -> Result<User, ChangeError> {
+    let mut users = stored.users.iter();
+    let row = users
+        .find(|user| user.id == id)
+        .ok_or_else(|| ChangeError::NotFound("the user".to_owned()))?;
+    Ok(User::try_from(row).map_err(anyhow::Error::from)?)
+}
+
+/// What users may set for their own keys. The rest, which decides about costs, is up to admins.
+const OWN_FIELDS: [&str; 6] = [
+    "name",
+    "models",
+    "max_slots",
+    "allow_model_fallback",
+    "openrouter_fallback",
+    "enabled",
+];
+
+/// Refuses what the limits would not let the key do anyway, so that nobody is surprised later.
+fn check_own(user: &User, fields: &Patch) -> Result<(), ChangeError> {
+    let refuse = |why: String| Err(ChangeError::BadRequest(why));
+    let Some(limits) = user.limits() else {
+        return Ok(());
+    };
+    if let Some(field) = fields.keys().find(|f| !OWN_FIELDS.contains(&f.as_str())) {
+        return refuse(format!("{field} cannot be set"));
+    }
+    let models = fields.get("models").and_then(Value::as_array);
+    for model in models.into_iter().flatten().filter_map(Value::as_str) {
+        if model != "*" && !limits.allows(model) {
+            return refuse(format!("you may not use the model {model}"));
+        }
+    }
+    let slots = fields.get("max_slots").and_then(Value::as_u64);
+    if let (Some(slots), Some(limit)) = (slots, limits.max_slots)
+        && slots > u64::from(limit)
+    {
+        return refuse(format!("you may use at most {limit} slots"));
     }
     Ok(())
 }

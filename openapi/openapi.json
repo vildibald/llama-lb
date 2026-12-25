@@ -33,8 +33,12 @@
       "description": "Conversation objects that stateful responses can be attached to."
     },
     {
+      "name": "Account",
+      "description": "For every user of the web UI: login, own API keys and own usage. Authenticated like the admin API."
+    },
+    {
       "name": "Admin",
-      "description": "Admin API. Authenticated with the session cookie from POST /admin/api/login or a Bearer token. Writes sent with a cookie need the header X-Requested-With: llama-lb."
+      "description": "For admins only. Admin API. Authenticated with the session cookie from POST /admin/api/login or a Bearer token. Writes sent with a cookie need the header X-Requested-With: llama-lb."
     },
     {
       "name": "Monitoring",
@@ -326,6 +330,16 @@
             }
           }
         }
+      },
+      "Forbidden": {
+        "description": "The user is not an admin.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AdminError"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -453,7 +467,12 @@
             "description": "What requests may contain.",
             "items": {
               "type": "string",
-              "enum": ["text", "image", "audio", "video"]
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video"
+              ]
             }
           },
           "output": {
@@ -461,7 +480,12 @@
             "description": "What answers may contain.",
             "items": {
               "type": "string",
-              "enum": ["text", "image", "audio", "video"]
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video"
+              ]
             }
           },
           "engine": {
@@ -498,7 +522,12 @@
             "description": "What requests may contain, for backends without their own `input`. Empty: the preset of the engine.",
             "items": {
               "type": "string",
-              "enum": ["text", "image", "audio", "video"]
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video"
+              ]
             }
           },
           "output": {
@@ -506,7 +535,12 @@
             "description": "What answers may contain, for backends without their own `output`. Empty: the preset of the engine.",
             "items": {
               "type": "string",
-              "enum": ["text", "image", "audio", "video"]
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video"
+              ]
             }
           },
           "enabled": {
@@ -614,6 +648,13 @@
           },
           "origin": {
             "$ref": "#/components/schemas/Origin"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the user who issued the key. The limits of a standard user apply on top of the fields of the key."
           }
         }
       },
@@ -957,6 +998,118 @@
               "number",
               "null"
             ]
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "description": "A user. The limits apply to all keys of a standard user, and not to admins.",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "standard"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "keys": {
+            "type": "integer",
+            "description": "Number of API keys."
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix milliseconds."
+          },
+          "last_login_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix milliseconds."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ]
+          },
+          "openrouter_account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "allow_model_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots all keys of the user may hold together; null means no limit."
+          }
+        }
+      },
+      "OwnApiKey": {
+        "type": "object",
+        "description": "What users may set for their own API keys.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ]
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots the key may hold at once; null means no limit."
+          },
+          "allow_model_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "openrouter_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
           }
         }
       }
@@ -2929,10 +3082,10 @@
     "/admin/api/login": {
       "post": {
         "tags": [
-          "Admin"
+          "Account"
         ],
         "summary": "Log in",
-        "description": "Returns a Bearer token in the body and sets the session cookie for browsers.",
+        "description": "Returns a Bearer token in the body and sets the session cookie for browsers. With the name of an API key and the key as the password, returns only `redirect`, the relative address of the usage page.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2966,8 +3119,18 @@
                     "username": {
                       "type": "string"
                     },
+                    "redirect": {
+                      "type": "string"
+                    },
                     "token": {
                       "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "standard"
+                      ]
                     }
                   }
                 }
@@ -2986,9 +3149,9 @@
     "/admin/api/me": {
       "get": {
         "tags": [
-          "Admin"
+          "Account"
         ],
-        "summary": "The logged-in admin",
+        "summary": "The logged-in user",
         "security": [
           {
             "AdminBearer": []
@@ -2999,7 +3162,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The admin.",
+            "description": "The user.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3013,6 +3176,16 @@
                         "integer",
                         "null"
                       ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "standard"
+                      ]
+                    },
+                    "id": {
+                      "type": "integer"
                     }
                   }
                 }
@@ -3028,9 +3201,9 @@
     "/admin/api/password": {
       "post": {
         "tags": [
-          "Admin"
+          "Account"
         ],
-        "summary": "Change the admin password (ends other sessions)",
+        "summary": "Change one's own password (ends other sessions)",
         "security": [
           {
             "AdminBearer": []
@@ -3074,6 +3247,13 @@
                     },
                     "token": {
                       "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "standard"
+                      ]
                     }
                   }
                 }
@@ -3092,7 +3272,7 @@
     "/admin/api/logout": {
       "post": {
         "tags": [
-          "Admin"
+          "Account"
         ],
         "summary": "Log out (ends the session)",
         "security": [
@@ -3154,6 +3334,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -3202,6 +3385,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -3247,6 +3433,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -3279,6 +3468,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3323,6 +3515,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -3361,6 +3556,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3409,6 +3607,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -3457,6 +3658,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -3502,6 +3706,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -3534,6 +3741,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3576,6 +3786,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3624,6 +3837,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -3672,6 +3888,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -3717,6 +3936,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -3749,6 +3971,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3792,6 +4017,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -3830,6 +4058,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -3878,6 +4109,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -3930,6 +4164,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
@@ -3975,6 +4212,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -4007,6 +4247,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -4050,8 +4293,671 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/users": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "List users",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The users.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/User"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Create a user",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 12
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "admin",
+                      "standard"
+                    ],
+                    "default": "standard"
+                  },
+                  "models": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "default": [
+                      "*"
+                    ]
+                  },
+                  "openrouter_account": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "openrouter_model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "openrouter_fallback": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "allow_model_fallback": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "max_slots": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "description": "How many local slots all keys of the user may hold together; null means no limit."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "username": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/admin/api/users/{id}": {
+      "patch": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Change the role, limits or state of a user",
+        "description": "Another role, or disabling, ends the sessions of the user. The API keys of a disabled user are refused. Admins cannot lock themselves out.",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "admin",
+                      "standard"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "models": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "default": [
+                      "*"
+                    ]
+                  },
+                  "openrouter_account": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "openrouter_model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "openrouter_fallback": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "allow_model_fallback": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "max_slots": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "description": "How many local slots all keys of the user may hold together; null means no limit."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Delete a user and their API keys",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/users/{id}/password": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Set the password of another user (ends their sessions)",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "minLength": 12
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/my/keys": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "List one's own API keys",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keys, and what may be chosen for a key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "allOf": [
+                          {
+                            "$ref": "#/components/schemas/OwnApiKey"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "key_prefix": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "last_used_at": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "max_slots": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "allow_model_fallback": {
+                      "type": "boolean"
+                    },
+                    "openrouter_fallback": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Issue an API key",
+        "description": "The answer contains the only copy of the key. The key can do at most what the user may do.",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnApiKey"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/admin/api/my/keys/{id}": {
+      "patch": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Change one of one's own API keys",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnApiKey"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Delete one of one's own API keys",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/my/usage/models": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Models and how busy they are",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The models.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/admin/api/my/usage/performance": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Speeds of the requests made with one's own keys",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The speeds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -4083,6 +4989,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -4119,6 +5028,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
           }
@@ -4145,6 +5057,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4176,6 +5091,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4251,6 +5169,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4282,6 +5203,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4314,6 +5238,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4396,6 +5323,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4552,6 +5482,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4644,6 +5577,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4695,6 +5631,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4813,6 +5752,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4901,6 +5843,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4959,6 +5904,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }

@@ -1,14 +1,17 @@
 //! Puts the stored changes on top of the YAML file.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{ApiKey, Backend, Config, Model, OpenRouterAccount, Secret};
+use super::{ApiKey, Backend, Config, Model, OpenRouterAccount, Secret, User};
 use crate::{
     crypto::Keys,
-    db::{ApiKeyRow, Kind, Override, Patch, Stored},
+    db::{ApiKeyRow, Kind, Override, Patch, Stored, UserRow},
 };
 
 /// Where an entity's values come from.
@@ -51,7 +54,8 @@ pub fn merge(file: &Config, stored: &Stored, keys: &Keys) -> Result<Merged, Vec<
     // Accounts are entities of their own, so the section's patch never contains them.
     merger.section("openrouter", &mut config.openrouter);
     config.openrouter.accounts = merger.entities(&file.openrouter.accounts);
-    config.api_keys = merger.api_keys(&file.api_keys, &stored.api_keys);
+    config.users = merger.users(&stored.users);
+    config.api_keys = merger.api_keys(&file.api_keys, &stored.api_keys, &config.users);
 
     let Merger {
         origins,
@@ -225,10 +229,32 @@ impl Merger<'_> {
         Some(entity)
     }
 
-    fn api_keys(&mut self, file: &[ApiKey], rows: &[ApiKeyRow]) -> Vec<ApiKey> {
+    fn users(&mut self, rows: &[UserRow]) -> Vec<Arc<User>> {
+        rows.iter()
+            .filter_map(|row| {
+                User::try_from(row)
+                    .map_err(|error| {
+                        self.problems
+                            .push(format!("user {}: {error}", row.username));
+                    })
+                    .ok()
+                    .map(Arc::new)
+            })
+            .collect()
+    }
+
+    fn api_keys(
+        &mut self,
+        file: &[ApiKey],
+        rows: &[ApiKeyRow],
+        users: &[Arc<User>],
+    ) -> Vec<ApiKey> {
         let mut out = Vec::new();
         for base in file {
-            let row = rows.iter().find(|row| row.id == base.id);
+            // A user's key of the same id must not change this one.
+            let row = rows
+                .iter()
+                .find(|row| row.id == base.id && row.user_id.is_none());
             if row.is_some_and(|row| row.deleted) {
                 self.origins.deleted_api_keys.push(base.id.clone());
                 continue;
@@ -240,9 +266,21 @@ impl Merger<'_> {
             if row.deleted || file.iter().any(|base| base.id == row.id) {
                 continue;
             }
-            if let Some(hash) = &row.key_sha256 {
-                out.extend(self.api_key(None, &row.id, hash, &row.patch));
+            let Some(hash) = &row.key_sha256 else {
+                continue;
+            };
+            let user = row
+                .user_id
+                .map(|id| users.iter().find(|user| user.id == id));
+            // Without its user, nobody would know the limits of the key.
+            if user == Some(None) {
+                continue;
             }
+            let key = self.api_key(None, &row.id, hash, &row.patch);
+            out.extend(key.map(|key| ApiKey {
+                user: user.flatten().cloned(),
+                ..key
+            }));
         }
         out
     }

@@ -4,7 +4,10 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 use sqlx::{FromRow, SqliteConnection};
 
-use super::{Db, now_ms};
+use super::{
+    Db, now_ms,
+    users::{self, NewUser, UserRow},
+};
 
 pub type Patch = Map<String, Value>;
 
@@ -71,6 +74,8 @@ pub struct ApiKeyRow {
     #[sqlx(json)]
     pub patch: Patch,
     pub deleted: bool,
+    /// The user who issued the key. Saving a row that exists does not change it.
+    pub user_id: Option<i64>,
     /// Read only: saving a row does not change it.
     pub last_used_at: Option<i64>,
 }
@@ -82,6 +87,10 @@ pub enum Change {
     /// Forget the stored changes, which brings back the YAML values or removes a new entity.
     Reset(Kind, String),
     PutKey(ApiKeyRow),
+    AddUser(NewUser),
+    PutUser(UserRow),
+    /// Also deletes the keys of the user.
+    RemoveUser(UserRow),
 }
 
 /// Everything stored, at one point in time.
@@ -90,6 +99,7 @@ pub struct Stored {
     pub version: i64,
     pub overrides: Vec<Override>,
     pub api_keys: Vec<ApiKeyRow>,
+    pub users: Vec<UserRow>,
 }
 
 impl Stored {
@@ -104,11 +114,12 @@ impl Stored {
             .await
             .context("reading config overrides")?,
             api_keys: sqlx::query_as(
-                "SELECT id, key_sha256, key_prefix, patch, deleted, last_used_at FROM api_keys ORDER BY id",
+                "SELECT id, key_sha256, key_prefix, patch, deleted, user_id, last_used_at FROM api_keys ORDER BY id",
             )
             .fetch_all(&mut *db)
             .await
             .context("reading API keys")?,
+            users: users::rows(&mut *db).await?,
         })
     }
 }
@@ -142,8 +153,8 @@ impl Change {
                 .bind(id)
                 .execute(db),
             Self::PutKey(row) => sqlx::query(
-                "INSERT INTO api_keys (id, key_sha256, key_prefix, patch, deleted, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO api_keys (id, key_sha256, key_prefix, patch, deleted, created_at, user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET
                      key_sha256 = ?2, key_prefix = ?3, patch = ?4, deleted = ?5",
             )
@@ -153,7 +164,11 @@ impl Change {
             .bind(serde_json::to_string(&row.patch)?)
             .bind(row.deleted)
             .bind(now_ms())
+            .bind(row.user_id)
             .execute(db),
+            Self::AddUser(user) => return users::add(db, user).await,
+            Self::PutUser(user) => return users::put(db, user).await,
+            Self::RemoveUser(user) => return users::remove(db, user).await,
         }
         .await
         .context("saving the config")?;

@@ -4,21 +4,30 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 
 use super::{table, time};
-use crate::{auth::password, db::Db};
+use crate::{
+    auth::password,
+    db::{Db, Role},
+};
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Add an admin; asks for the password, or reads it from a pipe
-    Add { username: String },
+    /// Add a user; asks for the password, or reads it from a pipe
+    Add {
+        username: String,
+        #[arg(long, value_enum, default_value_t = Role::Admin)]
+        role: Role,
+    },
+    /// Change the role of a user and log them out everywhere
+    Role { username: String, role: Role },
     /// Change a password and log the user out everywhere
     Passwd { username: String },
-    /// Lock a user out
+    /// Lock a user out and stop their API keys
     Disable { username: String },
     /// Let a disabled user in again
     Enable { username: String },
-    /// Delete a user
+    /// Delete a user and their API keys
     Remove { username: String },
-    /// List all admins
+    /// List all users
     List,
 }
 
@@ -34,44 +43,53 @@ impl Command {
         read_password: impl Fn() -> Result<String>,
     ) -> Result<()> {
         match self {
-            Self::Add { username } => {
+            Self::Add { username, role } => {
                 let hash = password::hash(read_password()?).await?;
-                db.add_admin(&username, &hash).await?;
+                db.add_user(&username, &hash, role).await?;
                 writeln!(out, "added {username}")?;
             }
             Self::Passwd { username } => {
                 let hash = password::hash(read_password()?).await?;
-                db.set_admin_password(&username, &hash).await?;
+                db.set_password(&username, &hash).await?;
                 writeln!(out, "changed the password of {username}")?;
             }
+            Self::Role { username, role } => {
+                db.set_user_role(&username, role).await?;
+                writeln!(out, "{username} is {role} now")?;
+            }
             Self::Disable { username } => {
-                db.set_admin_disabled(&username, true).await?;
+                db.set_user_disabled(&username, true).await?;
                 writeln!(out, "disabled {username}")?;
             }
             Self::Enable { username } => {
-                db.set_admin_disabled(&username, false).await?;
+                db.set_user_disabled(&username, false).await?;
                 writeln!(out, "enabled {username}")?;
             }
             Self::Remove { username } => {
-                db.remove_admin(&username).await?;
+                db.remove_user(&username).await?;
                 writeln!(out, "removed {username}")?;
             }
             Self::List => {
                 let rows: Vec<_> = db
-                    .admins()
+                    .users()
                     .await?
                     .into_iter()
-                    .map(|admin| {
-                        let status = if admin.disabled { "disabled" } else { "active" };
+                    .map(|user| {
+                        let status = if user.disabled { "disabled" } else { "active" };
                         [
-                            admin.username,
+                            user.username,
+                            user.role.to_string(),
                             status.to_owned(),
-                            time(Some(admin.created_at)),
-                            time(admin.last_login_at),
+                            time(Some(user.created_at)),
+                            time(user.last_login_at),
                         ]
                     })
                     .collect();
-                table(out, ["USERNAME", "STATUS", "CREATED", "LAST LOGIN"], &rows)?;
+                table(
+                    out,
+                    ["USERNAME", "ROLE", "STATUS", "CREATED", "LAST LOGIN"],
+                    &rows,
+                )?;
             }
         }
         Ok(())
@@ -95,7 +113,7 @@ fn read_password() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Admin, testing::temp_db};
+    use crate::db::{User, testing::temp_db};
 
     const PASSWORD: &str = "a long password";
 
@@ -107,8 +125,8 @@ mod tests {
         Ok(String::from_utf8(out)?)
     }
 
-    async fn only_admin(db: &Db) -> Admin {
-        let mut admins = db.admins().await.unwrap();
+    async fn only_admin(db: &Db) -> User {
+        let mut admins = db.users().await.unwrap();
         assert_eq!(admins.len(), 1);
         admins.remove(0)
     }
@@ -121,6 +139,7 @@ mod tests {
             &db,
             Command::Add {
                 username: username(),
+                role: Role::Admin,
             },
         )
         .await
@@ -173,6 +192,7 @@ mod tests {
             &db,
             Command::Add {
                 username: username(),
+                role: Role::Admin,
             },
         )
         .await
@@ -181,16 +201,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changes_the_role_and_ends_the_sessions() {
+        let (db, _dir) = temp_db().await;
+        let username = || "bob".to_owned();
+        let add = Command::Add {
+            username: username(),
+            role: Role::Standard,
+        };
+        run(&db, add).await.unwrap();
+        assert!(run(&db, Command::List).await.unwrap().contains("standard"));
+        let command = Command::Role {
+            username: username(),
+            role: Role::Admin,
+        };
+        run(&db, command).await.unwrap();
+        let user = only_admin(&db).await;
+        assert_eq!((user.role, user.token_version), (Role::Admin, 1));
+    }
+
+    #[tokio::test]
     async fn refuses_duplicates_unknown_users_and_bad_names() {
         let (db, _dir) = temp_db().await;
         for username in ["", "two words"] {
             let username = username.to_owned();
-            assert!(run(&db, Command::Add { username }).await.is_err());
+            assert!(
+                run(
+                    &db,
+                    Command::Add {
+                        username,
+                        role: Role::Admin
+                    }
+                )
+                .await
+                .is_err()
+            );
         }
         run(
             &db,
             Command::Add {
                 username: "a".into(),
+                role: Role::Admin,
             },
         )
         .await
@@ -199,7 +249,8 @@ mod tests {
             run(
                 &db,
                 Command::Add {
-                    username: "a".into()
+                    username: "a".into(),
+                    role: Role::Admin
                 }
             )
             .await
@@ -217,7 +268,7 @@ mod tests {
             },
         ] {
             let error = run(&db, command).await.unwrap_err();
-            assert_eq!(error.to_string(), "there is no admin user b");
+            assert_eq!(error.to_string(), "there is no user b");
         }
     }
 }

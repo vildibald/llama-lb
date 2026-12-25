@@ -1,4 +1,4 @@
-//! Admin passwords.
+//! Passwords of users.
 
 use anyhow::{Result, anyhow, ensure};
 use argon2::{Argon2, PasswordHasher, PasswordVerifier, password_hash::phc::PasswordHash};

@@ -2,6 +2,7 @@ use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,6 +10,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 use super::Secret;
+use crate::db::{Role, UserRow};
 
 /// The whole configuration, in the shape of the YAML file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,9 @@ pub struct Config {
     pub comfyui: ComfyUi,
     #[serde(default)]
     pub api_keys: Vec<ApiKey>,
+    /// Only in the database.
+    #[serde(skip)]
+    pub users: Vec<Arc<User>>,
 }
 
 impl Config {
@@ -479,12 +484,113 @@ pub struct ApiKey {
     pub max_slots: Option<u32>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Who issued the key. It can never do more than this user may, whatever its own fields say.
+    #[serde(skip)]
+    pub user: Option<Arc<User>>,
 }
 
+/// What a key may do. The fields alone do not tell, because the limits of its user apply too.
 impl ApiKey {
-    pub fn allows(&self, model: &str) -> bool {
-        self.models.iter().any(|m| m == "*" || m == model)
+    pub fn is_enabled(&self) -> bool {
+        self.enabled && self.user.as_ref().is_none_or(|user| user.enabled)
     }
+
+    pub fn allows(&self, model: &str) -> bool {
+        any_or_named(&self.models, model) && self.limits().is_none_or(|limits| limits.allows(model))
+    }
+
+    pub fn may_fall_back(&self) -> bool {
+        self.allow_model_fallback
+            && self
+                .limits()
+                .is_none_or(|limits| limits.allow_model_fallback)
+    }
+
+    pub fn may_use_openrouter(&self) -> bool {
+        self.openrouter_fallback
+            && self
+                .limits()
+                .is_none_or(|limits| limits.openrouter_fallback)
+    }
+
+    pub fn openrouter_account(&self) -> Option<&String> {
+        self.limits()
+            .map_or(&self.openrouter_account, |limits| {
+                &limits.openrouter_account
+            })
+            .as_ref()
+    }
+
+    pub fn openrouter_model(&self) -> Option<&String> {
+        self.limits()
+            .map_or(&self.openrouter_model, |limits| &limits.openrouter_model)
+            .as_ref()
+    }
+
+    fn limits(&self) -> Option<&Limits> {
+        self.user.as_ref()?.limits()
+    }
+}
+
+/// A user of the web UI, as far as their API keys are concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub role: Role,
+    pub enabled: bool,
+    pub limits: Limits,
+}
+
+impl User {
+    /// The limits that apply; there are none for an admin.
+    pub fn limits(&self) -> Option<&Limits> {
+        (self.role == Role::Standard).then_some(&self.limits)
+    }
+}
+
+impl TryFrom<&UserRow> for User {
+    type Error = serde_json::Error;
+
+    fn try_from(row: &UserRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: row.id,
+            username: row.username.clone(),
+            role: row.role,
+            enabled: !row.disabled,
+            limits: serde_json::from_value(row.limits.clone().into())?,
+        })
+    }
+}
+
+/// What the keys of a standard user may do at most.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Names of models; `*` allows all.
+    #[serde(default = "any_model")]
+    pub models: Vec<String>,
+    /// How many local slots all keys of the user may hold together; unset means no limit.
+    #[serde(default)]
+    pub max_slots: Option<u32>,
+    #[serde(default = "yes")]
+    pub allow_model_fallback: bool,
+    #[serde(default = "yes")]
+    pub openrouter_fallback: bool,
+    #[serde(default)]
+    pub openrouter_account: Option<String>,
+    #[serde(default)]
+    pub openrouter_model: Option<String>,
+}
+
+impl Limits {
+    pub fn allows(&self, model: &str) -> bool {
+        any_or_named(&self.models, model)
+    }
+}
+
+fn any_or_named(models: &[String], model: &str) -> bool {
+    models.iter().any(|m| m == "*" || m == model)
 }
 
 fn any_model() -> Vec<String> {

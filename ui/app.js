@@ -8,11 +8,15 @@ import { login } from "./pages/login.js";
 import { logs } from "./pages/logs.js";
 import { models } from "./pages/models.js";
 import { openrouter } from "./pages/openrouter.js";
+import { myKeys } from "./pages/my-keys.js";
 import { performance } from "./pages/performance.js";
 import { settings } from "./pages/settings.js";
 import { slotUsage } from "./pages/slots.js";
+import { usage } from "./pages/usage.js";
+import { users } from "./pages/users.js";
 
-/** Pages by the first part of the URL's hash. The rest of it are their parameters. */
+/** Pages by the first part of the URL's hash. The rest of it are their parameters.
+ * They are for admins, unless `roles` says otherwise. */
 const PAGES = {
   dashboard: { title: "Dashboard", render: dashboard },
   performance: { title: "Performance", render: performance },
@@ -20,20 +24,27 @@ const PAGES = {
   backends: { title: "Backends", render: backends },
   models: { title: "Models", render: models },
   keys: { title: "API keys", render: keys },
+  users: { title: "Users", render: users },
+  "my-keys": { title: "My keys", render: myKeys, roles: ["admin", "standard"] },
+  usage: { title: "Usage", render: usage, roles: ["standard"] },
   openrouter: { title: "OpenRouter", render: openrouter },
   logs: { title: "Request log", render: logs },
   settings: { title: "Settings", render: settings },
-  account: { title: "Account", render: account },
+  account: { title: "Account", render: account, roles: ["admin", "standard"] },
 };
 
 const root = document.getElementById("app");
 let user = null;
 let leave = new AbortController();
 
+/** The pages of the user's role. The first one is where they start. */
+const pages = () => Object.entries(PAGES).filter(([, { roles = ["admin"] }]) => roles.includes(user.role));
+
 /** The page and its parameters, from a hash such as `#logs?status=error`. */
 function location_() {
   const [name, params] = location.hash.slice(1).split("?");
-  return { name: PAGES[name] ? name : "dashboard", params: new URLSearchParams(params) };
+  const allowed = pages().map(([id]) => id);
+  return { name: allowed.includes(name) ? name : allowed[0], params: new URLSearchParams(params) };
 }
 
 /** Everything a page started ends through its signal when another page opens. */
@@ -50,11 +61,11 @@ function show() {
   const signal = nextPage();
   document.title = `${page.title} · llama-lb`;
   const main = h("main", { id: "main", tabindex: "-1" }, h("h1", {}, page.title));
-  const links = Object.entries(PAGES).map(([id, { title }]) =>
+  const links = pages().map(([id, { title }]) =>
     h("a", { href: `#${id}`, "aria-current": id === name ? "page" : null }, title));
   root.replaceChildren(
     h("header", {},
-      h("a", { class: "brand", href: "#dashboard" }, "llama-lb"),
+      h("a", { class: "brand", href: `#${pages()[0][0]}` }, "llama-lb"),
       h("nav", { "aria-label": "Pages" }, links),
       h("span", { class: "user" }, user.username)),
     main,
