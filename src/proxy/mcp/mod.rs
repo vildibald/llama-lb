@@ -559,7 +559,7 @@ fn models(caller: &Caller) -> impl Iterator<Item = (&Model, Vec<Api>)> {
                     b.enabled
                         && b.model == model.name
                         && b.serves(*api)
-                        && b.outputs().contains(&made)
+                        && config.outputs(b).contains(&made)
                 })
             };
             let apis: Vec<_> = [Api::Images, Api::Videos].into_iter().filter(has).collect();

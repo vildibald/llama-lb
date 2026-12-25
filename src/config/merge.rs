@@ -76,7 +76,7 @@ pub trait Entity: Serialize + DeserializeOwned + Clone {
     fn api_key(&mut self) -> Option<&mut Option<Secret>>;
 
     /// The fields as the admin API shows them.
-    fn described(&self) -> Value {
+    fn described(&self, _config: &Config) -> Value {
         serde_json::to_value(self).unwrap_or_default()
     }
 
@@ -113,11 +113,11 @@ impl Entity for Backend {
     }
 
     /// With the formats and tags that apply, so that nobody has to know the defaults.
-    fn described(&self) -> Value {
+    fn described(&self, config: &Config) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or_default();
         value["api"] = serde_json::json!(self.formats().collect::<Vec<_>>());
-        value["input"] = serde_json::json!(self.inputs());
-        value["output"] = serde_json::json!(self.outputs());
+        value["input"] = serde_json::json!(config.inputs(self));
+        value["output"] = serde_json::json!(config.outputs(self));
         value
     }
 

@@ -127,6 +127,31 @@ async fn backend_tags_are_shown_with_their_defaults_and_can_be_set() {
 }
 
 #[tokio::test]
+async fn tags_of_a_model_are_the_defaults_of_its_backends() {
+    let admin = Admin::start().await;
+    let own = json!({"input": ["text"]});
+    assert_eq!(admin.patch("/backends/a2", own).await, 204);
+    let tags = json!({"input": ["text", "audio"], "output": ["audio"]});
+    assert_eq!(admin.patch("/models/model-a", tags).await, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["input"], json!(["text", "audio"]));
+    assert_eq!(backend["output"], json!(["audio"]));
+    assert_eq!(backend["origin"]["overridden"], json!([]));
+    let backend = admin.item("/backends", "a2").await;
+    assert_eq!(backend["input"], json!(["text"]));
+    assert_eq!(backend["output"], json!(["audio"]));
+
+    let patch = json!({"input": ["smell"]});
+    assert_eq!(admin.patch("/models/model-a", patch).await, 422);
+
+    let (status, _) = admin.post("/models/model-a/reset", Value::Null).await;
+    assert_eq!(status, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["input"], json!(["text", "image"]));
+    assert_eq!(backend["output"], json!(["text"]));
+}
+
+#[tokio::test]
 async fn items_are_created_and_deleted() {
     let admin = Admin::start().await;
     let backend = json!({"id": "c1", "model": "model-c", "base_url": "http://c", "slots": 1});

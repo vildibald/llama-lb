@@ -10,7 +10,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
 use crate::{
-    config::{Api, ApiKey, Backend, Modality, Model},
+    config::{Api, ApiKey, Backend, Config, Modality, Model},
     error::ApiError,
     live::Snapshot,
 };
@@ -28,10 +28,10 @@ pub struct Needs {
 }
 
 impl Needs {
-    fn met_by(&self, backend: &Backend) -> bool {
+    fn met_by(&self, config: &Config, backend: &Backend) -> bool {
         !(self.is_edit && backend.makes_stills())
-            && self.input.is_subset(&backend.inputs())
-            && self.output.is_subset(&backend.outputs())
+            && self.input.is_subset(&config.inputs(backend))
+            && self.output.is_subset(&config.outputs(backend))
     }
 }
 
@@ -98,10 +98,11 @@ impl<'a> Plan<'a> {
 
     /// Leaves out the backends whose tags do not meet the needs of the request.
     pub fn requiring(mut self, needs: Needs) -> Self {
+        let config = self.snapshot.config();
         self.incapable = self
             .snapshot
             .backends()
-            .filter(|(backend, _)| !needs.met_by(backend))
+            .filter(|(backend, _)| !needs.met_by(config, backend))
             .map(|(backend, _)| backend.id.clone())
             .collect();
         self.needs = needs;
@@ -110,7 +111,7 @@ impl<'a> Plan<'a> {
 
     /// Why no backend could ever serve the request, if its tags are the reason.
     pub fn unsupported(&self) -> Option<ApiError> {
-        let models = self.models();
+        let (config, models) = (self.snapshot.config(), self.models());
         let serving: Vec<_> = self
             .snapshot
             .backends()
@@ -122,19 +123,19 @@ impl<'a> Plan<'a> {
                     && self.pinned.as_deref().is_none_or(|id| backend.id == id)
             })
             .collect();
-        if serving.is_empty() || serving.iter().any(|backend| self.needs.met_by(backend)) {
+        if serving.is_empty() || serving.iter().any(|b| self.needs.met_by(config, b)) {
             return None;
         }
         let input = self
             .needs
             .input
             .iter()
-            .find(|m| !serving.iter().any(|b| b.inputs().contains(m)));
+            .find(|m| !serving.iter().any(|b| config.inputs(b).contains(m)));
         let output = self
             .needs
             .output
             .iter()
-            .find(|m| !serving.iter().any(|b| b.outputs().contains(m)));
+            .find(|m| !serving.iter().any(|b| config.outputs(b).contains(m)));
         let only_videos = self.needs.is_edit && serving.iter().all(|b| b.makes_stills());
         let what = match (input, output) {
             _ if only_videos => "edits pictures".to_owned(),

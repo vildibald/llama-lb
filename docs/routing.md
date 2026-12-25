@@ -22,7 +22,7 @@ Initial Responses requests with omitted or null `store` retain the legacy statel
 
 ## Input and output
 
-Every backend is tagged with what requests to it may contain (`input`) and what its answers may contain (`output`): `text`, `image`, `audio` and `video`. Set them in the YAML file or the admin UI. Without them, the preset of the `engine` applies:
+Every backend is tagged with what requests to it may contain (`input`) and what its answers may contain (`output`): `text`, `image`, `audio` and `video`. Set them in the YAML file or the admin UI. A backend without `input` or `output` has that of its model, and if the model has none either, the preset of the `engine`:
 
 | `engine` | `input` | `output` |
 |---|---|---|
@@ -30,7 +30,9 @@ Every backend is tagged with what requests to it may contain (`input`) and what 
 | `radiance` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
 | `comfyui`, `wan2gp` | text, image | image, video |
 
-A request only goes to a backend, also of a fallback model, whose tags fit it: pictures, audio and video in messages, tool results and saved history need that input, `modalities` needs that output, and image and video requests need their files as input. So **tag a backend for audio or video to send it any**. Text input is not checked, and neither are token counting and ComfyUI's own API.
+The tags of a backend replace those of its model. So with `input: [text, image]` on the model and `input: [text]` on the one backend that runs without the vision part, pictures go to the others.
+
+A request only goes to a backend, also of a fallback model, whose tags fit it: pictures, audio and video in messages, tool results and saved history need that input, `modalities` needs that output, and image and video requests need their files as input. So **tag a backend or its model for audio or video to send it any**. Text input is not checked, and neither are token counting and ComfyUI's own API.
 
 When no backend of the model fits, the request goes to OpenRouter if the key may use it, and otherwise gets a 400. `/v1/models` lists `input_modalities` and `output_modalities` of the enabled backends together.
 
