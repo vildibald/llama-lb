@@ -37,6 +37,36 @@ pub struct Config {
     pub api_keys: Vec<ApiKey>,
 }
 
+impl Config {
+    /// What requests to the backend may contain: its own tags, or else its model's, or else the
+    /// engine's.
+    pub fn inputs(&self, backend: &Backend) -> BTreeSet<Modality> {
+        self.tags(backend, &backend.input, |model| &model.input)
+            .unwrap_or_else(Backend::preset_inputs)
+    }
+
+    /// What answers of the backend may contain, found like [`Self::inputs`].
+    pub fn outputs(&self, backend: &Backend) -> BTreeSet<Modality> {
+        self.tags(backend, &backend.output, |model| &model.output)
+            .unwrap_or_else(|| backend.preset_outputs())
+    }
+
+    /// The backend's own tags or else its model's, if either has any.
+    fn tags(
+        &self,
+        backend: &Backend,
+        own: &BTreeSet<Modality>,
+        of_model: impl Fn(&Model) -> &BTreeSet<Modality>,
+    ) -> Option<BTreeSet<Modality>> {
+        let model = self.models.iter().find(|m| m.name == backend.model);
+        [Some(own), model.map(of_model)]
+            .into_iter()
+            .flatten()
+            .find(|tags| !tags.is_empty())
+            .cloned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
@@ -192,6 +222,12 @@ pub struct Model {
     /// Models to fall back to, in order. Empty: any other model, most free slots first.
     #[serde(default)]
     pub fallback_order: Vec<String>,
+    /// What requests to its backends may contain, for those without tags of their own.
+    #[serde(default)]
+    pub input: BTreeSet<Modality>,
+    /// What answers of its backends may contain, for those without tags of their own.
+    #[serde(default)]
+    pub output: BTreeSet<Modality>,
     /// A disabled model is not offered to clients. Its names are free for other models.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -208,10 +244,10 @@ pub struct Backend {
     pub upstream_model: Option<String>,
     #[serde(default = "all_apis")]
     pub api: Vec<Api>,
-    /// What requests may contain; empty means the default for the formats.
+    /// What requests may contain; empty means the default, see [`Config::inputs`].
     #[serde(default)]
     pub input: BTreeSet<Modality>,
-    /// What answers may contain; empty means the default for the formats.
+    /// What answers may contain; empty means the default, see [`Config::outputs`].
     #[serde(default)]
     pub output: BTreeSet<Modality>,
     pub slots: u32,
@@ -310,21 +346,13 @@ impl Backend {
         self.engine.has_comfyui_api() || self.formats().any(Api::is_media)
     }
 
-    /// The set input tags, or else the engine's.
-    pub fn inputs(&self) -> BTreeSet<Modality> {
-        if self.input.is_empty() {
-            BTreeSet::from([Modality::Text, Modality::Image])
-        } else {
-            self.input.clone()
-        }
+    /// The input tags of every engine.
+    fn preset_inputs() -> BTreeSet<Modality> {
+        BTreeSet::from([Modality::Text, Modality::Image])
     }
 
-    /// The set output tags, or else the engine's. Engines that serve several kinds of models go by
-    /// the formats.
-    pub fn outputs(&self) -> BTreeSet<Modality> {
-        if !self.output.is_empty() {
-            return self.output.clone();
-        }
+    /// The output tags of the engine. Engines that serve several kinds of models go by the formats.
+    fn preset_outputs(&self) -> BTreeSet<Modality> {
         if self.engine.has_comfyui_api() {
             return BTreeSet::from([Modality::Image, Modality::Video]);
         }
@@ -471,7 +499,8 @@ mod tests {
     #[test]
     fn the_engine_brings_the_comfyui_api_and_presets_the_tags() {
         use Modality::{Image, Text, Video};
-        let mut backend = config().backends.remove(0);
+        let config = config();
+        let mut backend = config.backends[0].clone();
         for (engine, api, serves_comfyui, outputs) in [
             (Engine::Generic, Api::OpenAi, false, vec![Text]),
             (Engine::Strata, Api::OpenAi, false, vec![Text]),
@@ -491,9 +520,9 @@ mod tests {
             assert_eq!(serde_json::json!(engine), engine.as_str());
             assert_eq!(backend.serves(Api::ComfyUi), serves_comfyui, "{engine:?}");
             assert_eq!(backend.serves(api), engine != Engine::ComfyUi, "{engine:?}");
-            assert_eq!(backend.inputs(), [Text, Image].into(), "{engine:?}");
+            assert_eq!(config.inputs(&backend), [Text, Image].into(), "{engine:?}");
             assert_eq!(
-                backend.outputs(),
+                config.outputs(&backend),
                 outputs.into_iter().collect(),
                 "{engine:?}"
             );
@@ -501,6 +530,30 @@ mod tests {
             let formats = usize::from(engine != Engine::ComfyUi);
             assert_eq!(backend.formats().count(), formats, "{engine:?}");
         }
+    }
+
+    #[test]
+    fn tags_come_from_the_backend_then_the_model_then_the_engine() {
+        use Modality::{Audio, Image, Text};
+        let mut config = config();
+        config.models[0].input = [Text, Audio].into();
+        let backend = config.backends[0].clone();
+        assert_eq!(backend.model, config.models[0].name);
+        assert_eq!(config.inputs(&backend), [Text, Audio].into());
+        // Each of the two is looked up on its own.
+        assert_eq!(config.outputs(&backend), [Text].into());
+
+        config.models[0].output = [Text, Audio].into();
+        let mut tagged = backend.clone();
+        tagged.input = [Image].into();
+        assert_eq!(config.inputs(&tagged), [Image].into());
+        assert_eq!(config.outputs(&tagged), [Text, Audio].into());
+
+        // Other models keep their engine's.
+        let mut other = backend;
+        other.model.clone_from(&config.models[1].name);
+        assert_eq!(config.inputs(&other), [Text, Image].into());
+        assert_eq!(config.outputs(&other), [Text].into());
     }
 
     #[test]

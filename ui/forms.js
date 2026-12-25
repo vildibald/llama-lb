@@ -2,6 +2,9 @@
 
 import { h, message } from "./dom.js";
 
+/** What requests and answers may contain. */
+export const MODALITIES = ["text", "image", "audio", "video"];
+
 let ids = 0;
 
 /** The controls by field type. `get` returns the value to send, or undefined to leave it alone. */

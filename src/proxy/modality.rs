@@ -101,14 +101,15 @@ fn of_content_type(content_type: &str) -> Option<Modality> {
 
 /// What the enabled backends of a model take and make together.
 pub fn of_model(snapshot: &Snapshot, model: &Model) -> (BTreeSet<Modality>, BTreeSet<Modality>) {
+    let config = snapshot.config();
     let backends = snapshot
         .backends()
         .map(|(backend, _)| backend)
         .filter(|backend| backend.enabled && backend.model == model.name);
     let (mut input, mut output) = (BTreeSet::new(), BTreeSet::new());
     for backend in backends {
-        input.extend(backend.inputs());
-        output.extend(backend.outputs());
+        input.extend(config.inputs(backend));
+        output.extend(config.outputs(backend));
     }
     (input, output)
 }

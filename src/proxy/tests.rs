@@ -6097,6 +6097,47 @@ async fn requests_go_only_to_backends_tagged_for_their_content() {
 }
 
 #[tokio::test]
+async fn backends_without_tags_have_those_of_their_model() {
+    let (first, second) = (Mock::start().await, Mock::start().await);
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        c.models[0].input = [Modality::Text, Modality::Image, Modality::Audio].into();
+        c.backends[0].base_url = first.url();
+        c.backends[0].input = [Modality::Text].into();
+        c.backends[1].base_url = second.url();
+    })
+    .await;
+    for body in [picture_chat("model-a"), sound_chat("model-a")] {
+        for _ in 0..3 {
+            let response = server.post("/v1/chat/completions", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+        }
+    }
+    assert!(first.requests().is_empty());
+    let response = server
+        .post("/v1/chat/completions", &sound_chat("model-b"))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn lists_the_tags_of_the_backends_and_not_the_defaults_of_the_model() {
+    let server = TestServer::start(|c| {
+        c.models[0].input = [Modality::Text, Modality::Video].into();
+        c.backends[0].input = [Modality::Text].into();
+        c.backends[1].input = [Modality::Audio].into();
+    })
+    .await;
+    let body: Value = server.get("/v1/models").await.json().await.unwrap();
+    assert_eq!(
+        body["data"][0]["input_modalities"],
+        json!(["text", "audio"])
+    );
+}
+
+#[tokio::test]
 async fn lists_what_the_backends_of_a_model_take_and_make() {
     let server = TestServer::start(|c| {
         c.backends[1].input = [Modality::Audio].into();

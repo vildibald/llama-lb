@@ -50,7 +50,10 @@ async fn list<T: Entity>(State(app): State<Arc<App>>) -> Json<Value> {
         .iter()
         .map(|item| {
             let key = (T::KIND, item.id().to_owned());
-            describe(&item.described(), origins.entities.get(&key))
+            describe(
+                &item.described(snapshot.config()),
+                origins.entities.get(&key),
+            )
         })
         .collect();
     let deleted: Vec<_> = origins

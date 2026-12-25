@@ -493,6 +493,22 @@
               "type": "string"
             }
           },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain, for backends without their own `input`. Empty: the preset of the engine.",
+            "items": {
+              "type": "string",
+              "enum": ["text", "image", "audio", "video"]
+            }
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain, for backends without their own `output`. Empty: the preset of the engine.",
+            "items": {
+              "type": "string",
+              "enum": ["text", "image", "audio", "video"]
+            }
+          },
           "enabled": {
             "type": "boolean",
             "default": true,

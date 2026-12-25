@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { status } from "../dom.js";
 import { entries } from "../entries.js";
+import { MODALITIES } from "../forms.js";
 
 export function models(main, context) {
   return entries(main, context, {
@@ -28,6 +29,8 @@ export function models(main, context) {
         empty: "Any other model, the one with the most free slots first.",
         hint: "Tried in this order when all slots of this model are in use. Drag to sort, or use the arrows.",
       },
+      { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain, for backends without a setting of their own. Nothing checked: the preset of each backend's engine." },
+      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain, for backends without a setting of their own. Nothing checked: the preset of each backend's engine." },
       { name: "enabled", label: "Enabled", type: "check", text: "Offered to clients", initial: true },
     ],
   });

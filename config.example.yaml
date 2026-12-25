@@ -41,6 +41,7 @@ models:
   - name: model-a                  # the name clients send in "model"
     aliases: [qwen, default]
     fallback_order: [model-b]      # default: any other model, most free slots first
+    input: [text, image]           # for backends without their own input; output works the same
   - name: model-b
 
 backends:
@@ -51,7 +52,7 @@ backends:
     api: [openai, anthropic]       # formats the engine accepts; add responses only if it supports /v1/responses,
                                    # and use [images] or [videos] for such models; comfyui needs none, see docs/media.md and docs/wan2gp.md
     input: [text, image]           # what requests may contain: text, image, audio, video
-    output: [text]                 # what answers may contain; default for both: the engine's preset
+    output: [text]                 # what answers may contain; default for both: the model's, or else the engine's preset
     slots: 4
     api_key: ${A1_KEY:-none}       # only if the engine needs one
     health_path: /health

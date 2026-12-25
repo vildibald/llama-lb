@@ -1,10 +1,10 @@
 import { api } from "../api.js";
 import { h, status, time } from "../dom.js";
 import { entries } from "../entries.js";
+import { MODALITIES } from "../forms.js";
 import { onOverview } from "../live.js";
 import { state } from "./dashboard.js";
 
-const MODALITIES = ["text", "image", "audio", "video"];
 const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"], ["comfyui", "ComfyUI"], ["wan2gp", "WanGP"], ["llamacpp", "llama.cpp"], ["vllm", "vLLM"], ["sglang", "SGLang"]];
 
 export function backends(main, context) {
@@ -46,8 +46,8 @@ export function backends(main, context) {
       { name: "slots", label: "Slots", type: "number", min: 1, initial: 1, hint: "How many requests it handles at the same time." },
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
       { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"], hint: "ComfyUI servers need none. ComfyUI and WanGP serve ComfyUI's API by themselves." },
-      { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain. Nothing checked: the preset of the engine, text and image." },
-      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: the preset of the engine. ComfyUI and WanGP make image and video, the others what their formats say. Video models of Radiance make images too, as frames." },
+      { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain. Nothing checked: what the model says, or else the preset of the engine, text and image." },
+      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: what the model says, or else the preset of the engine. ComfyUI and WanGP make image and video, the others what their formats say. Video models of Radiance make images too, as frames." },
       { name: "upstream_model", label: "Model name on the backend", type: "text", hint: "Only if it differs from the model's name here." },
       { name: "api_key", label: "Key of the backend", type: "secret" },
       { name: "health_path", label: "Path of the health check", type: "text", initial: "/health", required: true },
