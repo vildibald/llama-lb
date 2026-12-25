@@ -11,6 +11,7 @@ use std::{
     },
 };
 
+use serde_json::Value;
 use tokio::sync::Notify;
 
 use super::{Affinity, Holder, Usage, health::HealthCell};
@@ -40,6 +41,15 @@ impl KeyCounts {
     }
 }
 
+/// What an engine says about the model of a media backend.
+#[derive(Debug)]
+pub struct Card {
+    /// Where it was read. The backend can be pointed at another engine or model later.
+    pub url: String,
+    /// Sizes, steps and features, which clients need to build a request.
+    pub capabilities: Value,
+}
+
 /// The slots of one backend.
 #[derive(Debug)]
 pub struct Pool {
@@ -50,6 +60,7 @@ pub struct Pool {
     usage: Arc<Usage>,
     key_counts: Arc<KeyCounts>,
     pub health: HealthCell,
+    card: Mutex<Option<Arc<Card>>>,
 }
 
 impl Pool {
@@ -67,6 +78,7 @@ impl Pool {
             usage: Arc::clone(usage),
             key_counts: Arc::clone(key_counts),
             health: HealthCell::default(),
+            card: Mutex::default(),
         }
     }
 
@@ -76,6 +88,19 @@ impl Pool {
 
     pub fn in_flight(&self) -> u32 {
         self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// The card last read by a health check, if it still describes the backend.
+    pub fn card(&self, url: &str) -> Option<Arc<Card>> {
+        self.card
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|card| card.url == url)
+    }
+
+    pub fn set_card(&self, card: Card) {
+        *self.card.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(card));
     }
 
     #[cfg(test)]

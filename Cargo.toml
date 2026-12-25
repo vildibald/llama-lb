@@ -39,8 +39,10 @@ jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_r
 rust-embed = "8.14"
 # API keys and nonces.
 rand = "0.10"
+# Pictures and other files in client requests.
+multer = "3"
 # Requests to backends and OpenRouter. stream: bodies are passed on as they arrive.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "multipart", "query"] }
 # Password prompts without echo.
 rpassword = "7"
 # Config model and JSON bodies.

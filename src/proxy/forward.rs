@@ -112,7 +112,7 @@ async fn shutdown_wait(app: &App) {
     let _ = shutdown.wait_for(|stop| *stop).await;
 }
 
-fn shutdown_error() -> ApiError {
+pub(super) fn shutdown_error() -> ApiError {
     ApiError::Unavailable("the server is shutting down".to_owned())
 }
 
@@ -2728,7 +2728,7 @@ fn response_parts(response: &Value) -> Result<(Vec<Value>, String), ApiError> {
     Ok((output, status))
 }
 
-fn unavailable(model: &Model) -> ApiError {
+pub(super) fn unavailable(model: &Model) -> ApiError {
     ApiError::Unavailable(format!("no backend for {} is available", model.name))
 }
 
@@ -2737,10 +2737,15 @@ fn requested_model<'a>(
     caller: &'a Caller,
     body: &Map<String, Value>,
 ) -> Result<&'a Model, ApiError> {
-    let name = body
-        .get("model")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::BadRequest("\"model\" is missing".to_owned()))?;
+    model_named(caller, body.get("model").and_then(Value::as_str))
+}
+
+/// The model a request names, if the key may use it.
+pub(super) fn model_named<'a>(
+    caller: &'a Caller,
+    name: Option<&str>,
+) -> Result<&'a Model, ApiError> {
+    let name = name.ok_or_else(|| ApiError::BadRequest("\"model\" is missing".to_owned()))?;
     caller
         .snapshot
         .model(name)
@@ -2750,7 +2755,7 @@ fn requested_model<'a>(
 
 /// Why an attempt failed before anything reached the client.
 #[derive(Debug, thiserror::Error)]
-enum SendError {
+pub(super) enum SendError {
     #[error("cannot connect: {0}")]
     Connect(String),
     #[error("no answer in time")]
@@ -2763,7 +2768,7 @@ enum SendError {
 
 impl SendError {
     /// Says nothing about the backend, since not every client should know the machines.
-    fn for_client(&self, model: &Model) -> ApiError {
+    pub(super) fn for_client(&self, model: &Model) -> ApiError {
         match self {
             Self::TimedOut => ApiError::Unavailable(format!(
                 "the backend for {} did not answer in time",
@@ -2775,19 +2780,19 @@ impl SendError {
 }
 
 /// Where a request is sent.
-struct Target<'a> {
+pub(super) struct Target<'a> {
     /// The backend's id, or `openrouter:` and the account.
-    name: String,
-    url: String,
+    pub(super) name: String,
+    pub(super) url: String,
     api_key: Option<&'a Secret>,
     /// The name of the model there.
-    model: &'a str,
+    pub(super) model: &'a str,
     /// The local engine, if any. OpenRouter has none, so engine-specific options stay local.
     engine: Option<Engine>,
 }
 
 impl<'a> Target<'a> {
-    fn local(backend: &'a Backend, endpoint: Endpoint) -> Self {
+    pub(super) fn local(backend: &'a Backend, endpoint: Endpoint) -> Self {
         Self {
             name: backend.id.clone(),
             url: format!(
@@ -3031,7 +3036,15 @@ async fn try_send(
     headers: &HeaderMap,
     body: &Map<String, Value>,
 ) -> Result<reqwest::Response, SendError> {
-    let mut request = app.http.post(&target.url).json(body);
+    send_request(app.http.post(&target.url).json(body), target, headers).await
+}
+
+/// Sends a prepared request with the headers and the key every request to a target gets.
+pub(super) async fn send_request(
+    mut request: reqwest::RequestBuilder,
+    target: &Target<'_>,
+    headers: &HeaderMap,
+) -> Result<reqwest::Response, SendError> {
     for name in &FORWARDED_HEADERS {
         if let Some(value) = headers.get(name) {
             request = request.header(name, value);
@@ -3106,7 +3119,7 @@ fn respond(
 }
 
 /// Status and headers of the answer, with an empty body.
-fn head(upstream: &reqwest::Response, target: &str, route: RouteKind) -> Response {
+pub(super) fn head(upstream: &reqwest::Response, target: &str, route: RouteKind) -> Response {
     let mut headers = upstream.headers().clone();
     for name in &HOP_HEADERS {
         headers.remove(name);

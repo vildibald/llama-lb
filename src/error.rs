@@ -64,7 +64,7 @@ impl ApiError {
     pub fn response(&self, api: Api) -> Response {
         let message = self.message();
         let body = match api {
-            Api::OpenAi | Api::Responses => {
+            Api::OpenAi | Api::Responses | Api::Images => {
                 let (kind, code) = match self {
                     Self::Unauthorized => ("invalid_request_error", Some("invalid_api_key")),
                     Self::ModelNotFound(_) => ("invalid_request_error", Some("model_not_found")),
