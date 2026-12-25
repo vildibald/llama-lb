@@ -205,6 +205,8 @@ pub async fn me(State(app): State<Arc<App>>, Extension(session): Extension<Sessi
         // What a user with a password can do to log in at the provider from now on.
         "can_connect": provider.is_some(),
         "can_move": provider.is_some_and(|provider| provider.rauthy.is_some()),
+        // Whether an admin can create and list accounts at the provider.
+        "rauthy": app.oidc.as_ref().is_some_and(|provider| provider.rauthy.is_some()),
     }))
     .into_response()
 }

@@ -1,8 +1,8 @@
-//! The part of Rauthy's own API that moves users there. Everything else is OIDC.
+//! The part of Rauthy's own API that manages accounts. Everything else is OIDC.
 
 use anyhow::{Context, Result, anyhow};
 use reqwest::{Method, StatusCode, header};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::form_urlencoded::byte_serialize;
 
@@ -20,6 +20,32 @@ pub struct Rauthy {
 pub struct RauthyUser {
     pub id: String,
     pub roles: Vec<String>,
+}
+
+/// An account with what is needed to add its user here.
+#[derive(Debug, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub email: String,
+    pub roles: Vec<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub user_values: Option<UserValues>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserValues {
+    pub preferred_username: Option<String>,
+}
+
+impl Profile {
+    /// The name a login of this account would have here.
+    pub fn username(&self) -> &str {
+        let values = self.user_values.as_ref();
+        values
+            .and_then(|values| values.preferred_username.as_deref())
+            .unwrap_or(&self.email)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -100,9 +126,61 @@ impl Rauthy {
         )
     }
 
+    /// The ids of all accounts. Rauthy answers in pages when there are many.
+    pub async fn ids(&self) -> Result<Vec<String>, RauthyError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            id: String,
+        }
+        let mut ids = Vec::new();
+        let mut path = "users".to_owned();
+        loop {
+            let response = self.request(Method::GET, &path).send().await;
+            let response = response.context("asking Rauthy")?;
+            let status = response.status();
+            let next = response.headers().get("x-continuation-token");
+            let next = next.and_then(|token| token.to_str().ok()).map(encode);
+            let body = response.bytes().await.context("asking Rauthy")?;
+            if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
+                return Err(anyhow!("Rauthy answered {status} to the list of accounts").into());
+            }
+            let page: Vec<Listed> =
+                serde_json::from_slice(&body).context("reading the answer of Rauthy")?;
+            let is_empty = page.is_empty();
+            ids.extend(page.into_iter().map(|user| user.id));
+            match next {
+                Some(token) if status == StatusCode::PARTIAL_CONTENT && !is_empty => {
+                    path = format!("users?continuation_token={token}");
+                }
+                _ => return Ok(ids),
+            }
+        }
+    }
+
+    pub async fn profile(&self, id: &str) -> Result<Profile, RauthyError> {
+        let path = format!("users/{}", encode(id));
+        parse(self.send(Method::GET, &path, None).await?)
+    }
+
+    /// Replaces the roles of an account, and nothing else.
+    pub async fn set_roles(&self, id: &str, roles: &[String]) -> Result<(), RauthyError> {
+        let path = format!("users/{}", encode(id));
+        let patch = json!({"put": [{"key": "roles", "value": roles}], "del": []});
+        let answer = self.send(Method::PATCH, &path, Some(&patch)).await?;
+        parse::<RauthyUser>(answer).map(drop)
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), RauthyError> {
+        let path = format!("users/{}", encode(id));
+        let (status, _) = self.send(Method::DELETE, &path, None).await?;
+        if status.is_success() {
+            return Ok(());
+        }
+        Err(anyhow!("Rauthy answered {status} to deleting an account").into())
+    }
+
     async fn has_email(&self, email: &str) -> Result<bool, RauthyError> {
-        let email: String = byte_serialize(email.as_bytes()).collect();
-        let path = format!("users/email/{email}");
+        let path = format!("users/email/{}", encode(email));
         let (status, _) = self.send(Method::GET, &path, None).await?;
         Ok(status == StatusCode::OK)
     }
@@ -113,13 +191,7 @@ impl Rauthy {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(StatusCode, Vec<u8>), RauthyError> {
-        let mut request = self
-            .http
-            .request(method, format!("{}/{path}", self.base))
-            .header(
-                header::AUTHORIZATION,
-                format!("API-Key {}", self.api_key.expose()),
-            );
+        let mut request = self.request(method, path);
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -128,9 +200,22 @@ impl Rauthy {
         let body = response.bytes().await.context("asking Rauthy")?;
         Ok((status, body.to_vec()))
     }
+
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}/{path}", self.base))
+            .header(
+                header::AUTHORIZATION,
+                format!("API-Key {}", self.api_key.expose()),
+            )
+    }
 }
 
-fn parse((status, body): (StatusCode, Vec<u8>)) -> Result<RauthyUser, RauthyError> {
+fn encode(part: &str) -> String {
+    byte_serialize(part.as_bytes()).collect()
+}
+
+fn parse<T: DeserializeOwned>((status, body): (StatusCode, Vec<u8>)) -> Result<T, RauthyError> {
     if status == StatusCode::OK {
         let user = serde_json::from_slice(&body).context("reading the answer of Rauthy")?;
         return Ok(user);

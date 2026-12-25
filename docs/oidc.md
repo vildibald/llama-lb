@@ -38,6 +38,17 @@ The provider decides about the role, with `llama-lb:admin` or `llama-lb:standard
 
 A user who does not exist in llama-lb yet is added at the first login. If the name is taken by a user with a password, the login is refused, because a name proves nothing. That user can connect the account as described below.
 
+## Managing accounts from llama-lb
+
+With `rauthy_api_key` set, the Users page can also:
+
+- **create a user in Rauthy too**: give an email in the form of a new user. The account gets the password and the role, and the user logs in with "Single sign-on".
+- **Sync with Rauthy**: takes over changed roles of the users here, except your own, and lists the accounts that have no user yet. Adding one gives the account the chosen role in Rauthy. Accounts that are disabled or gone there are only reported.
+
+For this the API key `llama-lb` in Rauthy needs the rights to read, create, update and delete `Users`. Deleting is only used to take back an account whose user could not be added. `setup.sh` leaves that right out, so add it in the Rauthy admin UI.
+
+To give a user API keys, choose the user in the form of a key on the API keys page.
+
 ## Moving users
 
 Users go on logging in with their old password. After that, llama-lb offers to move them:
@@ -50,11 +61,11 @@ If Rauthy does not work at that moment, the old password still does, and the mov
 
 Who has an account in Rauthy already, like its first admin, uses "Connect it" instead. The account needs one of the two roles first.
 
-`llama-lb admin list` shows who still logs in with a password. When everyone has moved, delete the API key `llama-lb` in Rauthy and remove `rauthy_api_key`.
+`llama-lb admin list` shows who still logs in with a password. When everyone has moved and you do not manage accounts from llama-lb, delete the API key `llama-lb` in Rauthy and remove `rauthy_api_key`.
 
 ## Good to know
 
-- **The API key for Rauthy is powerful.** It can set any password and any role there, also for the admins of Rauthy. This is why it should go when it is not needed any more.
+- **The API key for Rauthy is powerful.** It can set any password and any role there, also for the admins of Rauthy. This is why it should go if you do not need it.
 - **To block someone at once, disable the user in llama-lb.** Disabling the account in Rauthy, or taking its role away, only prevents new logins: API keys go on working, and a session lasts up to `security.jwt_ttl_hours`.
 - Logging out of llama-lb does not log out of the provider.
 - When the provider does not work, `llama-lb admin unlink NAME` asks for a new password and lets the user log in with it again. The user keeps the role from the last login.

@@ -1,6 +1,6 @@
 //! Single sign-on: login at the OIDC provider, and moving users there.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     Extension, Json,
@@ -20,7 +20,7 @@ use crate::{
     auth::{
         oidc::{Callback, Identity, LOGIN_SECS, Pending, Provider},
         password,
-        rauthy::RauthyError,
+        rauthy::{Profile, Rauthy, RauthyError, RauthyUser},
     },
     db::{Account, Change, NewUser, Patch, Role, User, check_username},
     live::ChangeError,
@@ -347,17 +347,229 @@ async fn create_account(app: &App, user: &User, request: Move) -> Result<(), Adm
         }
         Err(error) => return Err(refusal(error)),
     };
-    // Rauthy leaves out roles that it does not know.
-    if !account.roles.iter().any(|name| name == role) {
-        tracing::error!("Rauthy has no role {role:?}");
-        return Err(AdminError::new(
-            StatusCode::BAD_GATEWAY,
-            format!("the single sign-on provider has no role {role:?}, an admin has to create it"),
-        ));
-    }
+    check_role(&account, role)?;
     app.db.finish_move(user.id).await?;
     tracing::info!(username = user.username, "moved to single sign-on");
     Ok(())
+}
+
+/// Rauthy leaves out roles that it does not know.
+fn check_role(account: &RauthyUser, role: &str) -> Result<(), AdminError> {
+    if account.roles.iter().any(|name| name == role) {
+        return Ok(());
+    }
+    tracing::error!("Rauthy has no role {role:?}");
+    Err(AdminError::new(
+        StatusCode::BAD_GATEWAY,
+        format!("the single sign-on provider has no role {role:?}, an admin has to create it"),
+    ))
+}
+
+/// The provider with its API, if this server has a key for it.
+fn rauthy_api(app: &App) -> Result<(&Provider, &Rauthy), AdminError> {
+    app.oidc
+        .as_ref()
+        .and_then(|provider| Some((provider, provider.rauthy.as_ref()?)))
+        .ok_or_else(|| AdminError::not_found("the API of Rauthy"))
+}
+
+async fn issuer_of(provider: &Provider) -> Result<String, AdminError> {
+    let issuer = provider.issuer().await;
+    issuer.map_err(|error| refusal(RauthyError::Other(error)))
+}
+
+/// Creates an account with a password for a user that an admin adds.
+pub(super) async fn new_account(
+    app: &App,
+    username: &str,
+    email: &str,
+    role: Role,
+    password: &str,
+) -> Result<Account, AdminError> {
+    let (provider, rauthy) = rauthy_api(app)?;
+    let role = provider.config.role_name(role);
+    let issuer = issuer_of(provider).await?;
+    let created = rauthy.create(email, username, role).await;
+    let id = match created {
+        Ok(account) => account.id,
+        Err(RauthyError::Exists) => {
+            return Err(AdminError::new(
+                StatusCode::CONFLICT,
+                "there is an account with this email already; add it with \"Sync with Rauthy\"",
+            ));
+        }
+        Err(error) => return Err(refusal(error)),
+    };
+    let account = rauthy
+        .set_password(&id, email, username, role, password)
+        .await;
+    let checked = match account {
+        Ok(account) => check_role(&account, role),
+        Err(error) => Err(refusal(error)),
+    };
+    if let Err(error) = checked {
+        delete_account(app, &id).await;
+        return Err(error);
+    }
+    Ok(Account { issuer, sub: id })
+}
+
+/// Takes back an account that has just been created, after its user could not be added.
+pub(super) async fn delete_account(app: &App, id: &str) {
+    let Ok((_, rauthy)) = rauthy_api(app) else {
+        return;
+    };
+    if let Err(error) = rauthy.delete(id).await {
+        tracing::error!("the new account {id} stays in Rauthy: {error}");
+    }
+}
+
+/// Takes over the roles of the linked users, and lists the accounts that have no user here.
+pub async fn sync(
+    State(app): State<Arc<App>>,
+    Extension(session): Extension<Session>,
+) -> Result<Json<Value>, AdminError> {
+    let (provider, rauthy) = rauthy_api(&app)?;
+    let issuer = issuer_of(provider).await?;
+    let ids = rauthy.ids().await.map_err(refusal)?;
+    let users = app.db.users().await?;
+
+    let mut updated = Vec::new();
+    let mut problems = Vec::new();
+    let mut linked = HashSet::new();
+    for user in &users {
+        let Some(sub) = user.oidc_sub.as_deref() else {
+            continue;
+        };
+        if user.oidc_issuer.as_deref() != Some(issuer.as_str()) {
+            continue;
+        }
+        linked.insert(sub);
+        // A move that is not finished keeps the role from here.
+        if !user.is_sso() {
+            continue;
+        }
+        let name = &user.username;
+        let profile = match rauthy.profile(sub).await {
+            Ok(profile) => profile,
+            Err(RauthyError::Missing) => {
+                problems.push(format!("{name}: the account is gone from Rauthy"));
+                continue;
+            }
+            Err(error) => return Err(refusal(error)),
+        };
+        if !profile.enabled {
+            problems.push(format!("{name}: the account is disabled in Rauthy"));
+        }
+        match provider.config.role(&profile.roles) {
+            None => problems.push(format!("{name}: no llama-lb role in Rauthy, cannot log in")),
+            // Admins cannot demote themselves.
+            Some(role) if role != user.role && user.id != session.user.id => {
+                set_role(&app, user.id, role).await?;
+                updated.push(name.clone());
+            }
+            Some(_) => {}
+        }
+    }
+
+    let mut accounts = Vec::new();
+    for id in ids.iter().filter(|id| !linked.contains(id.as_str())) {
+        match rauthy.profile(id).await {
+            Ok(profile) => accounts.push(listed(provider, &profile)),
+            // Deleted since the list was read.
+            Err(RauthyError::Missing) => {}
+            Err(error) => return Err(refusal(error)),
+        }
+    }
+    Ok(Json(
+        json!({"accounts": accounts, "updated": updated, "problems": problems}),
+    ))
+}
+
+fn listed(provider: &Provider, profile: &Profile) -> Value {
+    json!({
+        "id": profile.id,
+        "username": profile.username(),
+        "email": profile.email,
+        "enabled": profile.enabled,
+        "role": provider.config.role(&profile.roles),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Import {
+    /// Of the account in Rauthy.
+    id: String,
+    #[serde(default)]
+    role: Role,
+}
+
+/// Adds the user of an account, and gives the account the role.
+pub async fn import(
+    State(app): State<Arc<App>>,
+    Json(request): Json<Import>,
+) -> Result<(StatusCode, Json<Value>), AdminError> {
+    let (provider, rauthy) = rauthy_api(&app)?;
+    let issuer = issuer_of(provider).await?;
+    let profile = match rauthy.profile(&request.id).await {
+        Ok(profile) => profile,
+        Err(RauthyError::Missing) => return Err(AdminError::not_found("the account")),
+        Err(error) => return Err(refusal(error)),
+    };
+    let username = profile.username().to_owned();
+    check_username(&username).map_err(|error| AdminError::bad_request(error.to_string()))?;
+    let account = Account {
+        issuer,
+        sub: profile.id.clone(),
+    };
+    if app.db.user_by_account(&account).await?.is_some() {
+        return Err(AdminError::new(
+            StatusCode::CONFLICT,
+            "the account has a user already",
+        ));
+    }
+    // Checked before the account is changed. A name proves nothing, so a taken one is refused.
+    if app.db.user_by_name(&username).await?.is_some() {
+        return Err(AdminError::new(
+            StatusCode::CONFLICT,
+            format!("the name {username} is taken; that user can connect the account themselves"),
+        ));
+    }
+    let config = &provider.config;
+    let mut roles = profile.roles.clone();
+    roles.retain(|name| *name != config.admin_role && *name != config.standard_role);
+    let role = config.role_name(request.role);
+    roles.push(role.to_owned());
+    rauthy
+        .set_roles(&profile.id, &roles)
+        .await
+        .map_err(refusal)?;
+    let changed = rauthy.profile(&profile.id).await.map_err(refusal)?;
+    check_role(
+        &RauthyUser {
+            id: changed.id,
+            roles: changed.roles,
+        },
+        role,
+    )?;
+
+    let user = NewUser {
+        username: username.clone(),
+        password_hash: String::new(),
+        role: request.role,
+        limits: Patch::new(),
+        account: Some(account),
+    };
+    app.live
+        .change_with(|_, stored| {
+            if stored.users.iter().any(|row| row.username == user.username) {
+                return Err(ChangeError::Exists(user.username));
+            }
+            Ok(vec![Change::AddUser(user)])
+        })
+        .await?;
+    tracing::info!(username, "added from single sign-on");
+    Ok((StatusCode::CREATED, Json(json!({"username": username}))))
 }
 
 fn refusal(error: RauthyError) -> AdminError {

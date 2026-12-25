@@ -16,6 +16,7 @@ import { form, source } from "./forms.js";
  * - `removal(name)`: the question before an entry is deleted
  * - `label(item)`: what to call an entry, if not by its id
  * - `created(answer)`: what to show after an entry was created
+ * - `more(data, tools)`: what to show below the list
  */
 export async function entries(main, { signal }, spec) {
   const { path, id: idField, noun, kind, columns, ownOnly } = spec;
@@ -132,7 +133,7 @@ export async function entries(main, { signal }, spec) {
         h("ul", { class: "plain" }, list.deleted.map((id) => h("li", {}, id, " ",
           h("button", { type: "button", "aria-label": `Bring back ${id}`, onclick: () => reset(id) }, "Bring back"), " ",
           h("button", { type: "button", "aria-label": `Diff ${id}`, onclick: () => showDiff({ kind, id }) }, "Diff"))))) : "",
-      spec.more?.(data) ?? "");
+      spec.more?.(data, tools) ?? "");
     spec.shown?.(content);
   }
 

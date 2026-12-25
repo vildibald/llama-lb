@@ -23,7 +23,7 @@ An admin can limit a standard user: the models, the number of slots, the fallbac
 
 The keys belong to the user. Disabling the user stops them and enabling brings them back. Deleting the user deletes them for good, while the request history stays. To block a user, disable the user and not a key, because users can enable their own keys and issue new ones.
 
-Keys that an admin creates on the API keys page, on the command line or in the YAML file belong to nobody, and these limits do not apply to them.
+Keys that an admin creates belong to nobody, and these limits do not apply to them, unless the admin chooses a user for the key on the API keys page. That also works for existing keys, except those of the YAML file.
 
 ## Usage page for API key holders
 
@@ -62,7 +62,7 @@ The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, s
 
 Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
 
-`/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there.
+`/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there. `users/sync` and `users/import` work with the accounts of [Rauthy](oidc.md), and `keys` takes `user` to give a key to a user.
 
 Standard users can only use `me`, `password`, `move`, `logout` and what is under `/admin/api/my`: `my/keys` for their own API keys, `my/usage/models` and `my/usage/performance` for their usage. Everything else answers 403.
 

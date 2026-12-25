@@ -43,7 +43,10 @@ export function keys(main, context) {
     kind: "api_key",
     id: "id",
     noun: "API key",
-    load: choices,
+    load: async (signal) => {
+      const [data, users] = await Promise.all([choices(signal), api("users", { signal })]);
+      return { ...data, users: users.items.map((u) => u.username) };
+    },
     columns: [
       { title: "Name", cell: (k) => k.name || k.id },
       { title: "User", cell: (k) => k.user ?? "–" },
@@ -54,6 +57,8 @@ export function keys(main, context) {
     ],
     fields: (data, item) => [
       { name: "name", label: "Name", type: "text", required: true, hint: "Who or what uses the key." },
+      // Keys of the YAML file belong to nobody.
+      ...(item?.origin?.in_yaml ? [] : [{ name: "user", label: "User", type: "select", options: [["", "Nobody"], ...data.users.map((u) => [u, u])], hint: "The limits of a standard user apply to the key, and deleting the user deletes it." }]),
       ...limitFields(data, {
         slots: "How many local slots the key may hold at once.",
         who: item?.user && "For the key of a standard user, the account and model set for the user apply.",
