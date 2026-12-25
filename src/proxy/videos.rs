@@ -151,11 +151,12 @@ async fn start(
         job: state.into(),
         created_at: now_ms(),
         finished_at: None,
+        engine: backend.engine.as_str().to_owned(),
     };
     if let Err(error) = app.db.add_media_job(&job).await {
         tracing::error!("{error:#}");
         // Nobody could ask for it.
-        let path = format!("/v1/videos/{}", job.id);
+        let path = path_of(&job);
         let _ = jobs::upstream(&app, &job, Method::DELETE, &path)
             .send()
             .await;
@@ -165,6 +166,16 @@ async fn start(
     *response.body_mut() = Body::from(job.job.0.to_string());
     jobs::track(&app, job, Some(slot), recording);
     Ok(response)
+}
+
+/// Where the backend of a video has it.
+fn path_of(job: &MediaJob) -> String {
+    let kind = if jobs::is_wan2gp(job) {
+        "jobs"
+    } else {
+        "v1/videos"
+    };
+    format!("/{kind}/{}", job.id)
 }
 
 /// Whether an id can be put into a path as it is.
@@ -279,7 +290,7 @@ async fn delete(
 /// Cancels a running job, or deletes a finished video.
 pub async fn remove(app: &App, job: &MediaJob) -> Result<Response, ApiError> {
     let id = &job.id;
-    let path = format!("/v1/videos/{id}");
+    let path = path_of(job);
     let request = jobs::upstream(app, job, Method::DELETE, &path);
     let upstream = request.send().await.map_err(unreachable)?;
     // The backend forgets finished videos by itself.
@@ -318,7 +329,11 @@ pub async fn download(
     job: &MediaJob,
     variant: Option<&str>,
 ) -> Result<Response, ApiError> {
-    let path = format!("/v1/videos/{}/content", job.id);
+    let is_wan2gp = jobs::is_wan2gp(job);
+    let file = if is_wan2gp { "files/0" } else { "content" };
+    let path = format!("{}/{file}", path_of(job));
+    // The name of the video itself.
+    let variant = variant.filter(|variant| !is_wan2gp || *variant != "video");
     let mut request = jobs::upstream(app, job, Method::GET, &path);
     if let Some(variant) = variant {
         request = request.query(&[("variant", variant)]);

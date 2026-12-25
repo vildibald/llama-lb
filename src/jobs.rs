@@ -15,21 +15,21 @@ use tokio::{
 };
 
 use crate::{
-    config::Api,
+    config::{Api, Engine},
     db::{COMFYUI, MediaJob, now_ms},
     metrics::Recording,
     router::{RouteKind, SlotGuard},
     state::App,
 };
 
-const POLL_INTERVAL: Duration = if cfg!(test) {
+pub const POLL_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(20)
 } else {
     Duration::from_secs(2)
 };
-const POLL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const POLL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a backend may be out of reach before its jobs count as lost.
-const LOST_AFTER: Duration = if cfg!(test) {
+pub const LOST_AFTER: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
     Duration::from_mins(5)
@@ -160,7 +160,9 @@ pub async fn resume(app: &Arc<App>) -> Result<()> {
 
 /// Asks the backend until the job has ended, and returns its last state.
 async fn follow(app: &App, job: &MediaJob) -> Value {
-    let path = if job.kind == COMFYUI {
+    let path = if is_wan2gp(job) {
+        format!("/jobs/{}", job.id)
+    } else if job.kind == COMFYUI {
         format!("/api/jobs/{}", job.id)
     } else {
         format!("/v1/videos/{}", job.id)
@@ -199,8 +201,29 @@ async fn follow(app: &App, job: &MediaJob) -> Value {
     }
 }
 
+/// Whether the backend of a job is `WanGP`, which speaks none of the formats of the clients.
+pub fn is_wan2gp(job: &MediaJob) -> bool {
+    job.engine == Engine::Wan2gp.as_str()
+}
+
 /// Shows a job under the name of the model the client asked for.
 fn for_client(state: &mut Value, job: &MediaJob) {
+    if is_wan2gp(job) {
+        let news = std::mem::replace(state, job.job.0.clone());
+        for field in ["status", "progress", "phase"] {
+            state[field] = news[field].clone();
+        }
+        if job.kind == COMFYUI {
+            state["files"] = news["files"].clone();
+        }
+        if has_ended(state) {
+            state["completed_at"] = (now_ms() / 1000).into();
+        }
+        if let Some(message) = news["error"]["message"].as_str() {
+            state["error"] = json!({"code": "generation_failed", "message": message});
+        }
+        return;
+    }
     if job.kind == COMFYUI {
         // Clients read it from ComfyUI, and with the whole workflow it is large.
         let message = &state["execution_error"]["exception_message"];

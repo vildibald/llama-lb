@@ -659,8 +659,8 @@ mod tests {
     use super::*;
     use crate::{
         auth::api_key,
-        config::Config,
-        testing::{KEY, Mock, PICTURE, TestServer, eventually},
+        config::{Config, Engine},
+        testing::{KEY, Mock, PICTURE, TestServer, Wan2gpMock, eventually},
     };
 
     const OTHER: &str = "other";
@@ -929,5 +929,39 @@ mod tests {
         }
         assert_eq!(server.in_flight(), 1);
         eventually(|| server.in_flight() == 0).await;
+    }
+
+    #[tokio::test]
+    async fn the_tools_work_with_wangp() {
+        let wan = Wan2gpMock::start().await;
+        wan.automatic(true);
+        let mock = Mock::start().await;
+        let server = server(&mock, |c| {
+            c.backends[0].base_url = wan.url();
+            c.backends[0].engine = Engine::Wan2gp;
+            c.backends[0].api = vec![Api::Images, Api::Videos];
+            c.backends[1].enabled = false;
+            c.backends[2].enabled = false;
+        })
+        .await;
+        let id = upload(&server, KEY).await;
+        let arguments = json!({"prompt": "x", "images": [id], "extra": {"seed": 7}});
+        let result = call(&server, KEY, "edit_image", arguments).await;
+        assert!(data(&result)["url"].is_string(), "{result}");
+        let arguments = json!({"prompt": "x", "images": [id], "mask": id});
+        let refused = call(&server, KEY, "edit_image", arguments).await;
+        assert!(failure(&refused).contains("no masks"), "{refused}");
+
+        let arguments = json!({"prompt": "waves", "seconds": 5, "first_frame": id});
+        let video = data(&call(&server, KEY, "generate_video", arguments).await);
+        let job = wan.jobs().pop().unwrap();
+        assert_eq!(video["id"], job.id);
+        assert_eq!(job.body["settings"]["video_length"], "5s");
+        assert_eq!(wan.input(&job, "image_start", 0), PNG);
+        let done = data(&call(&server, KEY, "get_video", json!({"id": job.id})).await);
+        assert_eq!(done["status"], "completed");
+        let file = server.http.get(done["url"].as_str().unwrap());
+        let file = file.send().await.unwrap().text().await.unwrap();
+        assert_eq!(file, "0?");
     }
 }

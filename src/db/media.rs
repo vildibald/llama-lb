@@ -26,6 +26,8 @@ pub struct MediaJob {
     pub job: Json<Value>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// The engine of the backend when the job was started.
+    pub engine: String,
 }
 
 /// A page of jobs.
@@ -41,8 +43,8 @@ impl Db {
     pub async fn add_media_job(&self, job: &MediaJob) -> Result<()> {
         sqlx::query(
             "INSERT INTO media_job (id, kind, api_key_id, backend_id, backend_base_url,
-                 requested_model, session, job_json, created_at, finished_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 requested_model, session, job_json, created_at, finished_at, engine)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&job.id)
         .bind(&job.kind)
@@ -54,6 +56,7 @@ impl Db {
         .bind(&job.job)
         .bind(job.created_at)
         .bind(job.finished_at)
+        .bind(&job.engine)
         .execute(&self.pool)
         .await
         .context("saving a media job")?;
@@ -201,6 +204,7 @@ mod tests {
             job: Json(json!({"id": id})),
             created_at,
             finished_at: None,
+            engine: "radiance".into(),
         }
     }
 
