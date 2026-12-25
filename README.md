@@ -31,7 +31,8 @@ Or from source with `make release`, see [docs/building.md](docs/building.md).
 - [Configuration](docs/configuration.md): every setting
 - [Routing](docs/routing.md): how a backend is chosen
 - [Responses API](docs/responses.md): stateful Responses and Conversations
-- [Images and videos](docs/media.md): media generation, and ComfyUI as a client
+- [Images and videos](docs/media.md): media generation, and ComfyUI as a client and as a backend
+- [MCP server](docs/mcp.md): images and videos for Claude Code and other agents
 - [Administration](docs/admin.md): admin UI, usage page, command line, admin API
 - [Building](docs/building.md): build, test and release
 
