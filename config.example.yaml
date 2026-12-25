@@ -55,7 +55,7 @@ backends:
     slots: 4
     api_key: ${A1_KEY:-none}       # only if the engine needs one
     health_path: /health
-    engine: radiance               # radiance | basalt | strata | comfyui | wan2gp | generic
+    engine: radiance               # radiance | basalt | strata | llamacpp | vllm | sglang | comfyui | wan2gp | generic
   - id: a2
     model: model-a
     base_url: http://10.0.0.12:8000

@@ -2904,7 +2904,7 @@ fn ask_for_progress(
     ) || body.get("stream") != Some(&Value::Bool(true))
         || !matches!(
             target.engine,
-            Some(Engine::Radiance | Engine::Basalt | Engine::Strata)
+            Some(Engine::Radiance | Engine::Basalt | Engine::Strata | Engine::LlamaCpp)
         )
     {
         return None;

@@ -5,7 +5,7 @@ import { onOverview } from "../live.js";
 import { state } from "./dashboard.js";
 
 const MODALITIES = ["text", "image", "audio", "video"];
-const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"], ["comfyui", "ComfyUI"], ["wan2gp", "WanGP"]];
+const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"], ["comfyui", "ComfyUI"], ["wan2gp", "WanGP"], ["llamacpp", "llama.cpp"], ["vllm", "vLLM"], ["sglang", "SGLang"]];
 
 export function backends(main, context) {
   let overview = null;
