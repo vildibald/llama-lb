@@ -10,7 +10,7 @@ mod usage;
 pub use affinity::{Affinity, Session};
 #[cfg(test)]
 pub use health::{Health, State};
-pub use plan::{Needs, Plan};
+pub use plan::{Choice, Needs, Plan};
 pub use select::{candidates, pick, usable};
 pub use slots::{Card, Pool, Pools, SlotGuard};
 pub use usage::{Holder, SlotNumbers, Usage};

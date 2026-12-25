@@ -20,6 +20,8 @@ KINDS = ("image", "video")
 MAX_REFERENCES = 16
 # WanGP passes seeds on to numpy, which takes no larger ones. ComfyUI's have 64 bits.
 SEEDS = 1 << 32
+# Pictures out of one video, if the model cannot make a video of a single frame.
+STILLS = 5
 
 
 class Invalid(Exception):
@@ -122,6 +124,13 @@ class Engine:
             capabilities["max_images"] = max(1, int(definition.get("image_batch_size_max", 16)))
             capabilities["max_reference_images"] = references
             capabilities["image_to_image"] = flags is not None
+        # Without pictures of its own, a model can still make a short video, whose frames are pictures.
+        shortest = 0
+        if makes == ["video"] and can.get("text_to_video"):
+            shortest = max(1, int(definition.get("frames_minimum") or 5))
+            capabilities["max_images"] = min(STILLS, shortest)
+            capabilities["max_reference_images"] = 0
+        capabilities["image_from_video"] = shortest > 0
         if "video" in makes:
             capabilities["text_to_video"] = bool(can.get("text_to_video"))
             capabilities["first_frame"] = bool(image.get("start"))
@@ -131,16 +140,18 @@ class Engine:
         for name in ("max_width", "max_height", "resolution_budget", "allowed_resolutions"):
             if metadata.get(name):
                 capabilities[name] = metadata[name]
-        return {"capabilities": capabilities, "makes": makes, "guide_flags": flags}
+        return {"capabilities": capabilities, "makes": makes, "guide_flags": flags, "shortest": shortest}
 
     def prepare(self, model_type, kind, settings, files):
-        """Checks a request, and returns the settings for WanGP. `files` has a list of paths per input."""
+        """Checks a request, and returns the settings for WanGP, and how many pictures to take out of the
+        video, if any. `files` has a list of paths per input."""
         if not isinstance(settings, dict):
             raise Invalid('"settings" must be an object')
         model = self.model(model_type)
-        if kind not in model["makes"]:
+        from_video = kind == "image" and model["shortest"] > 0
+        if kind not in model["makes"] and not from_video:
             raise Invalid(f"this model does not make a {kind}")
-        task = {"model_type": model_type, "image_mode": 1 if kind == "image" else 0}
+        task = {"model_type": model_type, "image_mode": 1 if kind == "image" and not from_video else 0}
         for name, value in settings.items():
             if name in TEXTS:
                 if not isinstance(value, str):
@@ -167,6 +178,10 @@ class Engine:
         self._add_length(task, kind, settings)
         self._add_loras(task, model, settings.get("loras"))
         self._add_files(task, model, kind, files)
+        stills = 0
+        if from_video:
+            stills = task.pop("batch_size", model["capabilities"]["max_images"])
+            task["video_length"] = model["shortest"]
         try:
             merged = self.session().merge_settings_with_defaults(task)
         except ValueError as error:
@@ -175,7 +190,7 @@ class Engine:
             # Some models expect reference pictures by default, and fail without any.
             flags = str(merged.get("video_prompt_type") or "")
             merged["video_prompt_type"] = "".join(flag for flag in flags if flag not in "IKF")
-        return merged
+        return merged, stills
 
     @staticmethod
     def _add_length(task, kind, settings):

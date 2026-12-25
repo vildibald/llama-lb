@@ -9,6 +9,7 @@ import time
 from collections import deque
 
 from .engine import Invalid
+from .frames import extract
 
 # How long results and unused inputs can be asked for.
 KEEP_SECONDS = 60 * 60
@@ -23,10 +24,13 @@ def is_id(value):
 
 
 class Job:
-    def __init__(self, id, settings, inputs):
+    def __init__(self, id, settings, inputs, stills=0):
         self.id = id
         self.settings = settings
         self.inputs = inputs
+        # How many pictures to take out of the video, and those that were taken.
+        self.stills = stills
+        self.taken = []
         self.status = "queued"
         self.progress = 0
         self.phase = None
@@ -49,9 +53,10 @@ class Job:
 class Jobs:
     """Runs one job after the other, so the results of two can never be mixed up."""
 
-    def __init__(self, engine, clock=time.monotonic):
+    def __init__(self, engine, clock=time.monotonic, extract=extract):
         self.engine = engine
         self._clock = clock
+        self._extract = extract
         self._folder = tempfile.mkdtemp(prefix="llama-lb-wan2gp-")
         self._files = {}  # id: (path, time)
         self._jobs = {}
@@ -98,13 +103,13 @@ class Jobs:
                     raise Invalid(f"the file {missing[0]!r} was not uploaded")
                 inputs[name] = [self._files[file][0] for file in ids]
         # Outside of the lock, because it can take a moment.
-        prepared = self.engine.prepare(model_type, kind, settings, inputs)
+        prepared, stills = self.engine.prepare(model_type, kind, settings, inputs)
         with self._changed:
             if id not in self._jobs:
                 for ids in files.values():
                     for file in ids:
                         self._files.pop(file, None)
-                job = Job(id, prepared, [path for paths in inputs.values() for path in paths])
+                job = Job(id, prepared, [path for paths in inputs.values() for path in paths], stills)
                 self._jobs[id] = job
                 self._queue.append(job)
                 self._changed.notify_all()
@@ -132,7 +137,7 @@ class Jobs:
                 return False
             job.cancelled = True
             if job.status in ENDED:
-                del self._jobs[id]
+                self._forget(job)
             elif job in self._queue:
                 self._queue.remove(job)
                 self._end(job, "cancelled")
@@ -141,13 +146,19 @@ class Jobs:
 
     def _forget_old(self):
         limit = self._clock() - KEEP_SECONDS
-        for id, job in list(self._jobs.items()):
+        for job in list(self._jobs.values()):
             if job.finished_at is not None and job.finished_at < limit:
-                del self._jobs[id]
+                self._forget(job)
         for id, (path, added) in list(self._files.items()):
             if added < limit:
                 del self._files[id]
                 _remove(path)
+
+    def _forget(self, job):
+        del self._jobs[job.id]
+        # Results of WanGP belong to its gallery, but not these.
+        for path in job.taken:
+            _remove(path)
 
     def _end(self, job, status, error=None, files=()):
         job.status, job.error, job.files = status, error, list(files)
@@ -190,6 +201,10 @@ class Jobs:
                 time.sleep(0.01)
         result = running.result()
         if result.success and result.generated_files:
+            if job.stills:
+                prefix = os.path.join(self._folder, f"{job.id}_still")
+                job.taken = self._extract(result.generated_files[0], job.stills, prefix)
+                return "completed", None, job.taken
             return "completed", None, result.generated_files
         if job.cancelled or result.cancelled:
             return "cancelled", None

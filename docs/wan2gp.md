@@ -23,7 +23,7 @@ backends:
 ```
 
 - `upstream_model` is the `model_type` in WanGP's settings files. `/v1/models` shows what the model can do.
-- `api` can have `images` and `videos`, whichever the model makes. WanGP does not answer chats.
+- `api` can have `images` and `videos`, whichever the model makes. A model that only makes videos has `[videos]`, and still answers image requests with [frames of a short video](media.md#images-from-video-models). WanGP does not answer chats.
 - WanGP does one job at a time, so `slots` is the length of its queue. Several models of one WanGP are several backends, which wait for each other there. Jobs from WanGP's own interface make them wait too.
 - `server.request_timeout_secs` does not limit the wait for a picture, but clients and reverse proxies may have limits of their own.
 
@@ -36,7 +36,7 @@ Endpoints and rules are those in [media.md](media.md). Fields that are not set k
 | `prompt`, `negative_prompt`, `seed`, `num_inference_steps`, `guidance_scale` | the same. Seeds above 2³² − 1 are reduced |
 | `size` | `resolution`, such as `1280x720` |
 | `loras` | `[{"name": "style.safetensors", "scale": 0.8}]`, only LoRAs that WanGP has for the model |
-| `n` | images per job |
+| `n` | images per job; for a video model, 1 to 5 frames |
 | `output_format` | `png` (default), `jpeg` or `webp` |
 | `stream` | one event per picture when it is complete, without previews |
 | `image`, `image[]` | reference pictures of `/v1/images/edits` |
@@ -81,7 +81,7 @@ Set `KEY` to an API key of llama-lb and `URL` to its address.
 
 1. On the WanGP machine: `curl -H "Authorization: Bearer $LLAMA_LB_WAN2GP_KEY" http://127.0.0.1:7990/health` answers `{"status": "ok"}`.
 2. The admin UI shows the backend as up, and `curl -H "Authorization: Bearer $KEY" $URL/v1/models` lists `capabilities`.
-3. An image, with an image model: `curl -H "Authorization: Bearer $KEY" -F model=wan-image -F prompt="a lighthouse" $URL/v1/images/generations`
+3. An image, with an image model, and then with a video model: `curl -H "Authorization: Bearer $KEY" -F model=wan-image -F prompt="a lighthouse" $URL/v1/images/generations`
 4. A video from a picture: `curl -H "Authorization: Bearer $KEY" -F model=wan-video -F prompt="waves" -F first_frame=@start.png $URL/v1/videos`, then `/v1/videos/{id}` until it is `completed`, and `/v1/videos/{id}/content`.
 5. Start another video and cancel it with `curl -X DELETE`. WanGP stops, and takes the next job.
 6. One of the workflows above, with a ComfyUI client.

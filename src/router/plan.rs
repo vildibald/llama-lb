@@ -23,11 +23,15 @@ const HOME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub struct Needs {
     pub input: BTreeSet<Modality>,
     pub output: BTreeSet<Modality>,
+    /// Whether a picture is to be changed. Models that only make videos cannot do that.
+    pub is_edit: bool,
 }
 
 impl Needs {
     fn met_by(&self, backend: &Backend) -> bool {
-        self.input.is_subset(&backend.inputs()) && self.output.is_subset(&backend.outputs())
+        !(self.is_edit && backend.makes_stills())
+            && self.input.is_subset(&backend.inputs())
+            && self.output.is_subset(&backend.outputs())
     }
 }
 
@@ -131,7 +135,9 @@ impl<'a> Plan<'a> {
             .output
             .iter()
             .find(|m| !serving.iter().any(|b| b.outputs().contains(m)));
+        let only_videos = self.needs.is_edit && serving.iter().all(|b| b.makes_stills());
         let what = match (input, output) {
+            _ if only_videos => "edits pictures".to_owned(),
             (Some(m), _) => format!("accepts {} input", m.as_str()),
             (None, Some(m)) => format!("makes {} output", m.as_str()),
             (None, None) => "handles this combination of content".to_owned(),

@@ -26,6 +26,7 @@ fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"; }
 # --- system build dependencies: checked, never installed (needs sudo/brew) ---
 missing=
 have cc || missing="$missing cc"
+have c++ || missing="$missing c++"
 if [ "$os" = darwin ] && ! xcode-select -p >/dev/null 2>&1; then
 	missing="$missing xcode-command-line-tools"
 fi

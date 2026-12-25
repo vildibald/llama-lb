@@ -28,6 +28,8 @@ The connection is not encrypted. Use it in a trusted network, or put a reverse p
 | `GET /jobs/{id}/files/{n}` | a result; `?format=png` converts a picture, `?variant=thumbnail` gives the first frame of a video |
 | `DELETE /jobs/{id}` | cancels a job, or forgets a finished one |
 
+A job of the kind `image` also works with a model that only makes videos from a text (`image_from_video` in its description). It makes the shortest video of the model, and its results are `batch_size` frames of it as PNG files: at most and by default five, or one if the model can make a single frame. These files are deleted with the job, while the video stays in the gallery.
+
 The client chooses the ids, so it can send a request again without starting a second job. Jobs run one after the other, in the queue of the WanGP user interface. Results can be fetched for an hour. The files stay in WanGP's output folder and gallery, where you can delete them.
 
 Settings that name files or addresses are refused, and LoRAs must already be installed.

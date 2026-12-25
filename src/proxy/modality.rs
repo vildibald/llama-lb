@@ -35,7 +35,11 @@ pub fn of_text(body: &Map<String, Value>) -> Needs {
     if output.is_empty() {
         output.insert(Modality::Text);
     }
-    Needs { input, output }
+    Needs {
+        input,
+        output,
+        is_edit: false,
+    }
 }
 
 /// Collects the media of messages, content parts and tool results. Arguments of tool calls are not
@@ -70,9 +74,8 @@ fn parts(value: &Value, found: &mut BTreeSet<Modality>) {
 pub fn of_media(endpoint: Endpoint, body: &MediaBody) -> Needs {
     let mut input: BTreeSet<Modality> = body.media_types().filter_map(of_content_type).collect();
     // An edit changes a picture, unless it is a video upscaler's.
-    if matches!(endpoint.path, "/v1/images/edits" | "/v1/images/mask")
-        && !input.contains(&Modality::Video)
-    {
+    let is_edit = matches!(endpoint.path, "/v1/images/edits" | "/v1/images/mask");
+    if is_edit && !input.contains(&Modality::Video) {
         input.insert(Modality::Image);
     }
     let output = if endpoint.kind == EndpointKind::Videos {
@@ -83,6 +86,7 @@ pub fn of_media(endpoint: Endpoint, body: &MediaBody) -> Needs {
     Needs {
         input,
         output: BTreeSet::from([output]),
+        is_edit,
     }
 }
 

@@ -12,6 +12,8 @@ MODELS = {
     "one_reference": {"main_output": ["image"], "reference": True, "single_reference": True},
     "ltx2": {"main_output": ["video"], "start": True, "end": True},
     "wan_t2v": {"main_output": ["video"]},
+    "one_frame": {"main_output": ["video"], "frames": 1},
+    "from_picture": {"main_output": ["video"], "start": True, "text": False},
     "music": {"main_output": ["audio"]},
 }
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
@@ -67,7 +69,7 @@ class FakeSession:
 
     def get_model_def(self, model_type):
         model = MODELS.get(model_type)
-        return model and {"fps": 24, "image_batch_size_max": 4}
+        return model and {"fps": 24, "image_batch_size_max": 4, "frames_minimum": model.get("frames", 17)}
 
     def get_model_metadata(self, model_type):
         model = MODELS[model_type]
@@ -76,7 +78,7 @@ class FakeSession:
         return {
             "main_output": model["main_output"],
             "media_inputs": {"image": {flag: model.get(flag, False) for flag in flags}},
-            "capabilities": {"text_to_image": True, "text_to_video": True, "lora": model_type != "wan_t2v"},
+            "capabilities": {"text_to_image": True, "text_to_video": model.get("text", True), "lora": model_type != "wan_t2v"},
             "setting_values": {"video_prompt_type": {"guide_preprocessing": guides}},
         }
 
@@ -101,6 +103,14 @@ class FakeSession:
         if self.automatic:
             job.end(self.save(len(self.jobs), settings.get("batch_size", 1)))
         return job
+
+    def extract(self, path, count, prefix):
+        """Stands in for the frames of a video, which this one does not have."""
+        self.extracted = (path, count)
+        paths = [f"{prefix}_{index}.png" for index in range(count)]
+        for path in paths:
+            Path(path).write_bytes(PNG)
+        return paths
 
     def save(self, number, count=1):
         paths = [self.outputs / f"{number}_{index}.png" for index in range(count)]

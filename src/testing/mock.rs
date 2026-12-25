@@ -37,6 +37,12 @@ struct Shared {
     efforts: Mutex<Option<&'static [&'static str]>>,
     /// The videos, by id.
     videos: Mutex<BTreeMap<String, Value>>,
+    /// The first frame and the file of every video, which is then completed at once.
+    clip: Mutex<Option<(Vec<u8>, Vec<u8>)>>,
+    /// How many videos clients have removed.
+    removed: Mutex<usize>,
+    /// More capabilities of its models.
+    capabilities: Mutex<Value>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
     hold: watch::Sender<bool>,
 }
@@ -70,6 +76,9 @@ impl Mock {
             health: Mutex::new((200, Value::Null)),
             efforts: Mutex::new(None),
             videos: Mutex::default(),
+            clip: Mutex::default(),
+            removed: Mutex::default(),
+            capabilities: Mutex::new(json!({})),
             hold: watch::Sender::new(false),
         });
         let app = Router::new()
@@ -142,9 +151,24 @@ impl Mock {
         }
     }
 
+    /// Completes new videos at once, with this first frame and file.
+    pub fn clip(&self, first_frame: &[u8], file: &[u8]) {
+        *self.shared.clip.lock().unwrap() = Some((first_frame.to_vec(), file.to_vec()));
+    }
+
+    /// Adds to the capabilities of its models.
+    pub fn capabilities(&self, more: Value) {
+        *self.shared.capabilities.lock().unwrap() = more;
+    }
+
     /// The ids of the videos it has.
     pub fn video_ids(&self) -> Vec<String> {
         self.shared.videos.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// How many videos clients have removed.
+    pub fn removed_videos(&self) -> usize {
+        *self.shared.removed.lock().unwrap()
     }
 
     /// What a restart does.
@@ -177,8 +201,12 @@ async fn health(State(shared): State<Arc<Shared>>) -> Response {
 /// The picture every image request is answered with.
 pub const PICTURE: &str = "cGljdHVyZQ==";
 
-async fn card(Path(id): Path<String>) -> Json<Value> {
-    Json(json!({"id": id, "capabilities": {"image_generation": true, "described": id}}))
+async fn card(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Json<Value> {
+    let mut capabilities = json!({"image_generation": true, "described": id});
+    for (name, value) in shared.capabilities.lock().unwrap().as_object().unwrap() {
+        capabilities[name] = value.clone();
+    }
+    Json(json!({"id": id, "capabilities": capabilities}))
 }
 
 async fn loras(OriginalUri(uri): OriginalUri) -> Json<Value> {
@@ -241,8 +269,10 @@ async fn create_video(
         return response;
     }
     let id = format!("video_{:032x}", rand::random::<u128>());
+    let is_done = shared.clip.lock().unwrap().is_some();
+    let status = if is_done { "completed" } else { "in_progress" };
     let video = json!({
-        "id": id, "object": "video", "model": "upstream", "status": "in_progress", "progress": 0,
+        "id": id, "object": "video", "model": "upstream", "status": status, "progress": 0,
     });
     shared.videos.lock().unwrap().insert(id, video.clone());
     Json(video).into_response()
@@ -258,10 +288,23 @@ async fn video(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Res
 
 async fn delete_video(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> StatusCode {
     let removed = shared.videos.lock().unwrap().remove(&id);
-    removed.map_or(StatusCode::NOT_FOUND, |_| StatusCode::OK)
+    if removed.is_none() {
+        return StatusCode::NOT_FOUND;
+    }
+    *shared.removed.lock().unwrap() += 1;
+    StatusCode::OK
 }
 
-async fn video_content(Path(id): Path<String>, OriginalUri(uri): OriginalUri) -> Response {
+async fn video_content(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    let clip = shared.clip.lock().unwrap().clone();
+    if let Some((first_frame, file)) = clip {
+        let is_thumbnail = uri.query() == Some("variant=thumbnail");
+        return if is_thumbnail { first_frame } else { file }.into_response();
+    }
     let body = format!("{id}?{}", uri.query().unwrap_or_default());
     ([(header::CONTENT_TYPE, "video/mp4")], body).into_response()
 }

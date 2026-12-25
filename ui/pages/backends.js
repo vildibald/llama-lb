@@ -47,7 +47,7 @@ export function backends(main, context) {
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
       { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"], hint: "ComfyUI servers need none. ComfyUI and WanGP serve ComfyUI's API by themselves." },
       { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain. Nothing checked: the preset of the engine, text and image." },
-      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: the preset of the engine. ComfyUI and WanGP make image and video, the others what their formats say." },
+      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: the preset of the engine. ComfyUI and WanGP make image and video, the others what their formats say. Video models of Radiance make images too, as frames." },
       { name: "upstream_model", label: "Model name on the backend", type: "text", hint: "Only if it differs from the model's name here." },
       { name: "api_key", label: "Key of the backend", type: "secret" },
       { name: "health_path", label: "Path of the health check", type: "text", initial: "/health", required: true },

@@ -49,6 +49,26 @@ The answer to `POST /v1/videos` comes at once, and the backend renders for minut
 - A video is not started twice: when the connection breaks after the request was sent, the client gets an error.
 - llama-lb does not keep the files. Radiance deletes them after an hour, and keeps at most 32.
 
+## Images from video models
+
+A video model can make pictures too: llama-lb lets it make its shortest video and answers `POST /v1/images/generations` with frames of it. Radiance and WanGP backends with `api: [videos]` do this without any setting.
+
+- A model that can make a video of one frame gives **one picture**. Any other gives **five**, spread evenly over the video, with the first and the last frame.
+- `n` from 1 to 5 asks for another number. `n: 1` gives the first frame, and is the only one possible for a model with single frames.
+- The model always makes the whole shortest video, which is what a picture costs:
+
+  | Radiance | shortest video | pictures |
+  |---|---|---|
+  | Wan 2.2 | 1 frame | 1 |
+  | LTX-2.5 | 17 frames | 5 |
+  | MiniMax-H3 | 124 frames, about 5 seconds | 5 |
+
+- The other fields are those of the engine's video API, such as `seed` and `loras`. `output_format` can be `png` (default), `jpeg` or `webp`. `seconds` and `response_format: url` are refused.
+- The five pictures of Radiance come from the compressed video, a single one from the engine's own first frame.
+- Edits and masks need a real image model.
+- The video is deleted when the pictures are done or the client leaves, and does not appear in `GET /v1/videos`. On WanGP it stays in the gallery.
+- `output: [video]` on the backend turns it off. For other engines there are no such pictures.
+
 ## Routing
 
 An image request takes one slot until its answer is complete, however many pictures it asks for. Slots, retries and waiting work as for text, see [routing.md](routing.md), with two differences:

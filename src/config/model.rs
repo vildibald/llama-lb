@@ -287,8 +287,16 @@ impl Backend {
         if api == Api::ComfyUi {
             self.engine.has_comfyui_api()
         } else {
-            self.engine != Engine::ComfyUi && self.api.contains(&api)
+            self.engine != Engine::ComfyUi
+                && (self.api.contains(&api) || (api == Api::Images && self.makes_stills()))
         }
+    }
+
+    /// Whether pictures come out of a model that only makes videos, as frames of a short one.
+    pub fn makes_stills(&self) -> bool {
+        matches!(self.engine, Engine::Radiance | Engine::Wan2gp)
+            && self.api.contains(&Api::Videos)
+            && !self.api.contains(&Api::Images)
     }
 
     /// The formats of [`Self::api`] that count. A `ComfyUI` server has none.
@@ -320,12 +328,14 @@ impl Backend {
         if self.engine.has_comfyui_api() {
             return BTreeSet::from([Modality::Image, Modality::Video]);
         }
+        let stills = self.makes_stills().then_some(Modality::Image);
         self.formats()
             .map(|api| match api {
                 Api::Images => Modality::Image,
                 Api::Videos => Modality::Video,
                 Api::OpenAi | Api::Anthropic | Api::Responses | Api::ComfyUi => Modality::Text,
             })
+            .chain(stills)
             .collect()
     }
 }
@@ -470,7 +480,8 @@ mod tests {
             (Engine::Vllm, Api::OpenAi, false, vec![Text]),
             (Engine::SgLang, Api::OpenAi, false, vec![Text]),
             (Engine::Radiance, Api::Images, false, vec![Image]),
-            (Engine::Radiance, Api::Videos, false, vec![Video]),
+            (Engine::Radiance, Api::Videos, false, vec![Image, Video]),
+            (Engine::Generic, Api::Videos, false, vec![Video]),
             (Engine::ComfyUi, Api::OpenAi, true, vec![Image, Video]),
             (Engine::Wan2gp, Api::Videos, true, vec![Image, Video]),
         ] {
@@ -486,6 +497,32 @@ mod tests {
                 outputs.into_iter().collect(),
                 "{engine:?}"
             );
+            // Pictures of a video model are no format of its own.
+            let formats = usize::from(engine != Engine::ComfyUi);
+            assert_eq!(backend.formats().count(), formats, "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn video_models_of_known_engines_make_pictures_too() {
+        let mut backend = config().backends.remove(0);
+        for (engine, api, stills, images) in [
+            (Engine::Radiance, vec![Api::Videos], true, true),
+            (Engine::Wan2gp, vec![Api::Videos], true, true),
+            (Engine::Generic, vec![Api::Videos], false, false),
+            (Engine::Radiance, vec![Api::Images], false, true),
+            (
+                Engine::Radiance,
+                vec![Api::Images, Api::Videos],
+                false,
+                true,
+            ),
+            (Engine::Radiance, vec![Api::OpenAi], false, false),
+        ] {
+            backend.engine = engine;
+            backend.api = api;
+            assert_eq!(backend.makes_stills(), stills, "{backend:?}");
+            assert_eq!(backend.serves(Api::Images), images, "{backend:?}");
         }
     }
 }
