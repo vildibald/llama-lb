@@ -20,7 +20,7 @@ use sqlx::{
 };
 
 pub use admins::Admin;
-pub use log::{LogFilter, MINUTE_MS, OwnRequest, Period, Stats, minute_of};
+pub use log::{LogFilter, MINUTE_MS, OwnRequest, Period, Stats, TimedRequest, minute_of};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 pub use responses::{
     ConversationState, NewConversation, NewConversationItem, NewResponse, ResponseState,

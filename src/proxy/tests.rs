@@ -36,6 +36,20 @@ async fn lists_only_the_models_of_the_key() {
 }
 
 #[tokio::test]
+async fn a_disabled_model_is_not_listed_and_its_names_are_free() {
+    let server = TestServer::start(|c| {
+        c.models[1].enabled = false;
+        c.models[1].aliases = vec!["default".into()];
+    })
+    .await;
+    assert_eq!(ids(&server).await, ["model-a", "default"]);
+    let response = server
+        .post("/v1/chat/completions", &chat("model-b", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn accepts_the_key_in_both_headers_only_when_valid() {
     let server = TestServer::start(|_| {}).await;
     for (name, value, expected) in [

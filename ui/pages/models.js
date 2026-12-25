@@ -1,9 +1,11 @@
 import { api } from "../api.js";
+import { status } from "../dom.js";
 import { entries } from "../entries.js";
 
 export function models(main, context) {
   return entries(main, context, {
     path: "models",
+    kind: "model",
     id: "name",
     noun: "model",
     load: async (signal) => {
@@ -15,6 +17,7 @@ export function models(main, context) {
       { title: "Aliases", cell: (m) => m.aliases.join(", ") || "–" },
       { title: "Falls back to", cell: (m) => m.fallback_order.join(" → ") || "any other model" },
       { title: "Backends", cell: (m, { backends }) => backends.filter((b) => b.model === m.name).map((b) => b.id).join(", ") || "none" },
+      { title: "State", cell: (m) => (m.enabled ? status("good", "Enabled") : status("neutral", "Disabled")) },
     ],
     fields: ({ names }, item) => [
       { name: "name", label: "Name", type: "text", required: true, createOnly: true, hint: "What clients ask for. It cannot be changed later." },
@@ -25,6 +28,7 @@ export function models(main, context) {
         empty: "Any other model, the one with the most free slots first.",
         hint: "Tried in this order when all slots of this model are in use. Drag to sort, or use the arrows.",
       },
+      { name: "enabled", label: "Enabled", type: "check", text: "Offered to clients", initial: true },
     ],
   });
 }

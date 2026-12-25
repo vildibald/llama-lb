@@ -19,11 +19,33 @@ pub struct Holder {
     pub model: String,
 }
 
+/// What is known so far about the request in a slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+pub struct SlotNumbers {
+    pub prompt_tokens: Option<u32>,
+    /// Tokens generated so far.
+    pub completion_tokens: Option<u32>,
+    pub prefill_tps: Option<f64>,
+    pub tg_tps: Option<f64>,
+    /// Set when llama-lb worked the speed out itself and the engine did not report it.
+    pub prefill_estimated: bool,
+    pub tg_estimated: bool,
+}
+
+/// One slot in use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveSlot {
+    pub holder: Holder,
+    /// Unix milliseconds.
+    pub started_at: i64,
+    pub numbers: SlotNumbers,
+}
+
 #[derive(Debug, Default)]
 pub struct Usage {
     held: Mutex<HashMap<Holder, Held>>,
-    /// One entry per slot in use, with the prompt tokens known so far.
-    slots: Mutex<HashMap<u64, (Holder, Option<u32>)>>,
+    /// One entry per slot in use, by its id, which grows with every new slot.
+    slots: Mutex<BTreeMap<u64, LiveSlot>>,
     next_slot: AtomicU64,
 }
 
@@ -50,7 +72,14 @@ impl Usage {
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, (holder.clone(), None));
+            .insert(
+                id,
+                LiveSlot {
+                    holder: holder.clone(),
+                    started_at: now,
+                    numbers: SlotNumbers::default(),
+                },
+            );
         let mut all = self.lock();
         let held = all.entry(holder.clone()).or_default();
         held.count_to(now);
@@ -74,29 +103,26 @@ impl Usage {
         }
     }
 
-    /// Notes the prompt tokens of a slot as soon as they are known.
-    pub fn note_prompt_tokens(&self, id: u64, prompt_tokens: u32) {
+    /// Notes what is known about the request in a slot.
+    pub fn note(&self, id: u64, numbers: SlotNumbers) {
         if let Some(slot) = self
             .slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_mut(&id)
         {
-            slot.1 = Some(prompt_tokens);
+            slot.numbers = numbers;
         }
     }
 
-    /// The slots in use right now, with the prompt tokens known for each.
-    pub fn live_slots(&self) -> Vec<(Holder, Option<u32>)> {
-        let mut live: Vec<_> = self
-            .slots
+    /// The slots in use right now, oldest first.
+    pub fn live_slots(&self) -> Vec<LiveSlot> {
+        self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .cloned()
-            .collect();
-        live.sort_unstable();
-        live
+            .collect()
     }
 
     /// Slots in use right now, by holder.
@@ -249,21 +275,34 @@ mod tests {
     }
 
     #[test]
-    fn live_slots_track_prompt_tokens_until_release() {
+    fn live_slots_keep_their_numbers_until_release() {
         let usage = Usage::default();
-        let first = usage.acquire(&holder("a"), 0);
-        let _second = usage.acquire(&holder("b"), 0);
+        let first = usage.acquire(&holder("b"), 0);
+        let _second = usage.acquire(&holder("a"), 7);
+        let numbers = SlotNumbers {
+            prompt_tokens: Some(1234),
+            ..SlotNumbers::default()
+        };
+        usage.note(first, numbers);
+        let second = LiveSlot {
+            holder: holder("a"),
+            started_at: 7,
+            numbers: SlotNumbers::default(),
+        };
+        // The oldest comes first, whoever holds it.
         assert_eq!(
             usage.live_slots(),
-            [(holder("a"), None), (holder("b"), None)]
+            [
+                LiveSlot {
+                    holder: holder("b"),
+                    started_at: 0,
+                    numbers,
+                },
+                second.clone()
+            ]
         );
-        usage.note_prompt_tokens(first, 1234);
-        assert_eq!(
-            usage.live_slots(),
-            [(holder("a"), Some(1234)), (holder("b"), None)]
-        );
-        usage.release(&holder("a"), first, 10);
-        assert_eq!(usage.live_slots(), [(holder("b"), None)]);
+        usage.release(&holder("b"), first, 10);
+        assert_eq!(usage.live_slots(), [second]);
     }
 
     #[test]

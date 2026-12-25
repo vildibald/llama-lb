@@ -82,6 +82,11 @@ impl Live {
         self.current.load_full()
     }
 
+    /// The YAML file's values, without the stored changes.
+    pub async fn file_config(&self) -> Config {
+        self.file.lock().await.clone()
+    }
+
     /// Reads the YAML file again.
     pub async fn reload_file(&self) -> Result<(), ChangeError> {
         let mut file = self.file.lock().await;
@@ -228,12 +233,20 @@ impl Snapshot {
         Some(&self.config().api_keys[*self.key_index.get(sha256)?])
     }
 
-    /// Finds a model by name or alias.
+    /// Finds an enabled model by the name or alias a client sends.
     pub fn model(&self, name: &str) -> Option<&Model> {
-        self.config()
-            .models
-            .iter()
+        self.enabled_models()
             .find(|m| m.name == name || m.aliases.iter().any(|a| a == name))
+    }
+
+    /// Finds an enabled model by its own name, as the config refers to it. An alias of another
+    /// model does not count, which a disabled model's name may be.
+    pub fn model_named(&self, name: &str) -> Option<&Model> {
+        self.enabled_models().find(|m| m.name == name)
+    }
+
+    pub fn enabled_models(&self) -> impl Iterator<Item = &Model> {
+        self.config().models.iter().filter(|m| m.enabled)
     }
 
     pub fn backends(&self) -> impl Iterator<Item = (&Backend, &Arc<Pool>)> {

@@ -63,12 +63,8 @@ impl Config {
     }
 
     fn check_models(&self, out: &mut Vec<String>) {
-        // Names and aliases share one namespace: both are what clients send as `model`.
-        let names = self
-            .models
-            .iter()
-            .flat_map(|m| std::iter::once(&m.name).chain(&m.aliases));
-        check_ids("models", names.map(String::as_str), out);
+        check_ids("models", self.models.iter().map(|m| m.name.as_str()), out);
+        self.check_model_names(out);
         for model in &self.models {
             for target in &model.fallback_order {
                 if !self.has_model(target) {
@@ -77,6 +73,36 @@ impl Config {
                         model.name
                     ));
                 }
+            }
+        }
+    }
+
+    /// Names and aliases share one namespace, since clients send both as `model`. Only enabled
+    /// models are in it, so a disabled one can wait with the names of another.
+    fn check_model_names(&self, out: &mut Vec<String>) {
+        let mut names = HashSet::new();
+        for model in &self.models {
+            if model.aliases.iter().any(String::is_empty) {
+                out.push(format!("models.{}.aliases: empty alias", model.name));
+            }
+        }
+        for model in self.models.iter().filter(|m| m.enabled) {
+            // A name that two models have is reported above.
+            if self.models.iter().filter(|m| m.name == model.name).count() == 1
+                && !names.insert(&model.name)
+            {
+                out.push(shared_name(&model.name));
+            }
+        }
+        for alias in self
+            .models
+            .iter()
+            .filter(|m| m.enabled)
+            .flat_map(|m| &m.aliases)
+            .filter(|alias| !alias.is_empty())
+        {
+            if !names.insert(alias) {
+                out.push(shared_name(alias));
             }
         }
     }
@@ -171,6 +197,10 @@ fn check_ids<'a>(field: &str, ids: impl Iterator<Item = &'a str>, out: &mut Vec<
     }
 }
 
+fn shared_name(name: &str) -> String {
+    format!("models: {name:?} names more than one enabled model")
+}
+
 fn check_url(field: &str, value: &str, out: &mut Vec<String>) {
     match Url::parse(value) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => {}
@@ -215,7 +245,7 @@ mod tests {
         duplicate_model: |c| c.models.push(crate::config::Model { aliases: vec![], ..c.models[0].clone() })
             => "models: \"model-a\" is used more than once";
         alias_equal_to_a_name: |c| c.models[0].aliases.push("model-b".into())
-            => "models: \"model-b\" is used more than once";
+            => "models: \"model-b\" names more than one enabled model";
         unknown_fallback: |c| c.models[1].fallback_order.push("nope".into())
             => "models.model-b.fallback_order: unknown model \"nope\"";
         duplicate_backend: |c| c.backends[1].id = "a1".into()
@@ -246,6 +276,27 @@ mod tests {
             => "api_keys.laptop.key_sha256: must be 64 hex digits";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)
             => "api_keys.laptop.max_slots: must be at least 1";
+    }
+
+    #[test]
+    fn a_disabled_model_may_share_names_with_an_enabled_one() {
+        let swap = |c: &mut Config| {
+            c.models[1].aliases = vec!["model-a".into()];
+            c.models[0].aliases.push("model-b".into());
+            c.models[1].enabled = false;
+        };
+        assert_eq!(problems(swap), Vec::<String>::new());
+        let both = problems(|c| {
+            swap(c);
+            c.models[1].enabled = true;
+        });
+        assert_eq!(
+            both,
+            [
+                "models: \"model-b\" names more than one enabled model",
+                "models: \"model-a\" names more than one enabled model",
+            ]
+        );
     }
 
     #[test]

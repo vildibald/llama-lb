@@ -436,7 +436,7 @@ fn routing_model<'a>(
         .ok_or_else(|| {
             ApiError::ResponseConflict("the stored response backend is not configured".to_owned())
         })?;
-    let model = caller.snapshot.model(&backend.model).ok_or_else(|| {
+    let model = caller.snapshot.model_named(&backend.model).ok_or_else(|| {
         ApiError::ResponseConflict("the stored response backend has no configured model".to_owned())
     })?;
     if !caller.key.allows(&model.name) {

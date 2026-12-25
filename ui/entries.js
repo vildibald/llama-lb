@@ -1,11 +1,13 @@
 // A page that lists config entries of one kind and changes them in place.
 
 import { api } from "./api.js";
+import { showDiff } from "./diff.js";
 import { h, message } from "./dom.js";
 import { form, source } from "./forms.js";
 
 /**
  * - `path`: of the API, `id`: the field with the id, `noun`: what one entry is called
+ * - `kind`: of the entries in the comparison with the YAML file
  * - `load(signal)`: whatever else the page needs, passed to the functions below as `data`
  * - `columns`: `{title, cell(item, data)}`
  * - `fields(data, item)`: for the form; `item` is unset for a new entry
@@ -13,7 +15,7 @@ import { form, source } from "./forms.js";
  * - `created(answer)`: what to show after an entry was created
  */
 export async function entries(main, { signal }, spec) {
-  const { path, id: idField, noun, columns } = spec;
+  const { path, id: idField, noun, kind, columns } = spec;
   const note = h("div", { "aria-live": "polite" });
   const content = h("div", { class: "stack" }, h("p", { class: "muted" }, "Loading…"));
   main.append(note, content);
@@ -107,6 +109,7 @@ export async function entries(main, { signal }, spec) {
           button("Edit", () => edit(id), { "aria-expanded": String(isOpen) }),
           (spec.actions?.(item, tools) ?? []).map(([text, action]) => button(text, action)),
           toggle,
+          (!origin?.in_yaml || origin.overridden.length > 0) && button("Diff", () => showDiff({ kind, id })),
           origin?.in_yaml && origin.overridden.length > 0 && button("Reset to YAML", () => reset(id)),
           button("Delete", () => remove(id, origin?.in_yaml)))),
       isOpen && h("tr", { class: "editing" }, h("td", { colspan: columns.length + 2 }, editForm(item, id))),
@@ -123,7 +126,8 @@ export async function entries(main, { signal }, spec) {
         : h("p", { class: "empty" }, `There is no ${noun} yet.`)),
       list.deleted.length ? h("section", { class: "card" }, h("h2", {}, "Deleted, but still in the YAML file"),
         h("ul", { class: "plain" }, list.deleted.map((id) => h("li", {}, id, " ",
-          h("button", { type: "button", "aria-label": `Bring back ${id}`, onclick: () => reset(id) }, "Bring back"))))) : "",
+          h("button", { type: "button", "aria-label": `Bring back ${id}`, onclick: () => reset(id) }, "Bring back"), " ",
+          h("button", { type: "button", "aria-label": `Diff ${id}`, onclick: () => showDiff({ kind, id }) }, "Diff"))))) : "",
       spec.more?.(data) ?? "");
     spec.shown?.(content);
   }

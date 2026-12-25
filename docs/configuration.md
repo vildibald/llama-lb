@@ -44,7 +44,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
 
-**Models** have a `name`, optional `aliases` and an optional `fallback_order`. Names and aliases must all be different.
+**Models** have a `name`, optional `aliases`, an optional `fallback_order` and `enabled` (default `true`). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.
 
 **Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: `openai` and `anthropic`), `api_key`, `health_path` (`/health`), `engine` (`generic`: `radiance`, `basalt`, `strata` or `generic`) and `enabled`. Add `responses` to `api` only for a backend that supports `POST /v1/responses`; Responses is opt-in.
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::config::Api;
+use crate::{config::Api, router::SlotNumbers};
 
 /// Who measured the speeds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -52,6 +52,10 @@ pub struct Meter {
     timings: Option<Timings>,
     /// The prompt size from a `prompt_progress` event, known before generation starts.
     progress_prompt: Option<u32>,
+    /// The prefill speed from the last `prompt_progress` event.
+    progress_speed: Option<f64>,
+    /// Events that carried a piece of the answer, which is about one token each.
+    pieces: u32,
 }
 
 /// Token counts as reported. A later report replaces an earlier one field by field: radiance, for
@@ -85,6 +89,8 @@ impl Meter {
             usage: Usage::default(),
             timings: None,
             progress_prompt: None,
+            progress_speed: None,
+            pieces: 0,
         }
     }
 
@@ -94,6 +100,7 @@ impl Meter {
             let now = Instant::now();
             self.first.get_or_insert(now);
             self.last = Some(now);
+            self.pieces = self.pieces.saturating_add(1);
         }
         self.reports(event);
     }
@@ -131,6 +138,15 @@ impl Meter {
             if let Some(total) = total {
                 self.progress_prompt = Some(total);
             }
+            let progress = &value["prompt_progress"];
+            let read = number(&progress["processed"])
+                .map(|n| n.saturating_sub(number(&progress["cache"]).unwrap_or(0)));
+            if let (Some(read), Some(millis)) = (read, number(&progress["time_ms"]))
+                && read > 0
+                && millis > 0
+            {
+                self.progress_speed = Some(f64::from(read) * 1000.0 / f64::from(millis));
+            }
         }
         if value["timings"].is_object() {
             self.timings = Some(Timings::parse(&value["timings"]));
@@ -143,6 +159,38 @@ impl Meter {
         for usage in usage.into_iter().filter(|usage| usage.is_object()) {
             self.usage.update(self.api, usage);
         }
+    }
+
+    /// What is known while the answer is still running.
+    pub fn live(&self) -> SlotNumbers {
+        let sample = self.sample();
+        let timings = self.timings.as_ref();
+        let prefill = timings
+            .and_then(|t| t.prompt_per_second)
+            .or(self.progress_speed);
+        let mut numbers = SlotNumbers {
+            prompt_tokens: sample.prompt_tokens,
+            completion_tokens: sample.completion_tokens,
+            prefill_tps: prefill.or(sample.prefill_tps),
+            tg_tps: timings.and_then(|t| t.predicted_per_second),
+            prefill_estimated: prefill.is_none() && sample.prefill_tps.is_some(),
+            tg_estimated: false,
+        };
+        if timings.is_some_and(|t| t.predicted.is_some()) {
+            return numbers;
+        }
+        // Token counts arrive at the end, and Anthropic streams start with a count of one.
+        if self.pieces > sample.completion_tokens.unwrap_or(0) {
+            numbers.completion_tokens = Some(self.pieces);
+        }
+        if numbers.tg_tps.is_none() {
+            let time = self.first.map(|first| first.elapsed().as_secs_f64());
+            numbers.tg_tps = time
+                .filter(|seconds| *seconds > 0.0 && self.pieces > 1)
+                .map(|seconds| f64::from(self.pieces - 1) / seconds);
+            numbers.tg_estimated = numbers.tg_tps.is_some();
+        }
+        numbers
     }
 
     pub fn sample(&self) -> Sample {
@@ -486,6 +534,43 @@ mod tests {
             &json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 1}}),
         );
         assert_eq!(meter.sample().prompt_tokens, Some(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_answer_has_live_numbers() {
+        let mut meter = Meter::new(Api::OpenAi);
+        meter.event(&json!({"choices": [], "prompt_progress":
+            {"total": 1000, "cache": 100, "processed": 600, "time_ms": 250}}));
+        let reading = meter.live();
+        assert_eq!(reading.prompt_tokens, Some(1000));
+        assert_eq!(reading.prefill_tps, Some(2000.0));
+        assert_eq!(
+            (
+                reading.completion_tokens,
+                reading.tg_tps,
+                reading.prefill_estimated
+            ),
+            (None, None, false)
+        );
+
+        let piece = json!({"choices": [{"delta": {"content": "x"}}]});
+        meter.event(&piece);
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_millis(100)).await;
+            meter.event(&piece);
+        }
+        let generating = meter.live();
+        assert_eq!(generating.completion_tokens, Some(11));
+        assert_eq!(generating.tg_tps, Some(10.0));
+        assert!(generating.tg_estimated);
+
+        // The engine's own numbers win.
+        meter.event(&json!({"choices": [], "timings": {
+            "predicted_n": 12, "predicted_per_second": 25.0, "prompt_per_second": 1800.0}}));
+        let done = meter.live();
+        assert_eq!(done.completion_tokens, Some(12));
+        assert_eq!((done.tg_tps, done.prefill_tps), (Some(25.0), Some(1800.0)));
+        assert!(!done.tg_estimated);
     }
 
     #[test]

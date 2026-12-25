@@ -1,6 +1,7 @@
 //! The API of the admin UI.
 
 mod api_keys;
+mod diff;
 mod entities;
 mod error;
 mod history;
@@ -41,9 +42,11 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/settings", get(settings::get).patch(settings::update))
         .route("/settings/reset", post(settings::reset))
         .route("/config/effective", get(settings::effective))
+        .route("/config/diff", get(diff::get))
         .route("/overview", get(overview::get))
         .route("/events", get(overview::events))
         .route("/stats", get(history::stats))
+        .route("/throughput", get(history::throughput))
         .route("/slot-usage", get(slots::history))
         .route("/slot-usage/live", get(slots::live))
         .route("/logs", get(history::logs))

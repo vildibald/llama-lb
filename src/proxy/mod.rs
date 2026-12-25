@@ -146,9 +146,7 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     };
     let data: Vec<_> = caller
         .snapshot
-        .config()
-        .models
-        .iter()
+        .enabled_models()
         .filter(|model| caller.key.allows(&model.name))
         .flat_map(|model| std::iter::once(&model.name).chain(&model.aliases))
         .map(|id| json!({"id": id, "object": "model", "created": 0, "owned_by": "llama-lb"}))

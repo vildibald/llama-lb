@@ -1,5 +1,7 @@
 # Routing
 
+A disabled model takes no requests and is no fallback; its backends get none.
+
 Every backend has a fixed number of slots. A request takes one slot from the moment it is sent until its answer is complete or the client disconnects. llama-lb does the counting itself, so nothing else may send requests to the backends.
 
 ## Order

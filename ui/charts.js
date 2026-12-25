@@ -21,13 +21,13 @@ export function legend(series, kind = "area") {
 
 /**
  * A chart card. `series` have `label`, `color` and `values`, one for each of `times`; null is a gap.
- * With `stacked`, the values are drawn on top of each other.
+ * With `stacked`, the values are drawn on top of each other. `control` goes next to the title.
  */
-export function timeChart({ title, note, times, series, format, stacked = false, signal }) {
+export function timeChart({ title, note, times, series, format, stacked = false, control, signal }) {
   const plot = h("div", { class: "plot", tabindex: "0", role: "img", "aria-label": `${title}. The table below has the same data.` });
   const isEmpty = !series.some(({ values }) => values.some((value) => value !== null));
   const card = h("section", { class: "card chart" },
-    h("div", { class: "row" }, h("h2", {}, title), note && h("span", { class: "muted" }, note)),
+    h("div", { class: "row" }, h("h2", {}, title), note && h("span", { class: "muted grow" }, note), control),
     series.length > 1 && legend(series, stacked ? "area" : "line"),
     isEmpty ? h("p", { class: "empty" }, "No data in this period.") : plot,
     !isEmpty && table({ title, times, series, format }));

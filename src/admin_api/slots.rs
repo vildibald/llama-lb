@@ -39,8 +39,8 @@ pub fn holders(snapshot: &Snapshot) -> Vec<Value> {
         .collect()
 }
 
-/// One entry per slot in use, with the prompt tokens known so far (`null` when
-/// the engine has not reported them yet).
+/// One entry per slot in use, oldest first, with the numbers known so far (`null`
+/// when they are not known yet).
 pub fn slot_prompts(snapshot: &Snapshot) -> Vec<Value> {
     let names: HashMap<_, _> = snapshot
         .config()
@@ -53,15 +53,15 @@ pub fn slot_prompts(snapshot: &Snapshot) -> Vec<Value> {
         .usage
         .live_slots()
         .into_iter()
-        .map(|(holder, prompt_tokens)| {
-            let id = holder.api_key_id.as_str();
-            json!({
-                "api_key_id": id,
-                "name": names.get(id).unwrap_or(&id),
-                "backend_id": holder.backend_id,
-                "model": holder.model,
-                "prompt_tokens": prompt_tokens,
-            })
+        .map(|slot| {
+            let id = slot.holder.api_key_id.as_str();
+            let mut entry = json!(slot.numbers);
+            entry["api_key_id"] = json!(id);
+            entry["name"] = json!(names.get(id).unwrap_or(&id));
+            entry["backend_id"] = json!(slot.holder.backend_id);
+            entry["model"] = json!(slot.holder.model);
+            entry["started_at"] = json!(slot.started_at);
+            entry
         })
         .collect()
 }

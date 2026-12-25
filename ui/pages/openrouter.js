@@ -5,6 +5,7 @@ import { entries } from "../entries.js";
 export function openrouter(main, context) {
   return entries(main, context, {
     path: "openrouter",
+    kind: "openrouter_account",
     id: "id",
     noun: "OpenRouter account",
     load: async (signal) => ({ settings: (await api("settings", { signal })).openrouter }),

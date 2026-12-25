@@ -248,7 +248,7 @@ impl<'a> Plan<'a> {
             return models;
         }
         let mut fallback: Vec<&str> = if self.model.fallback_order.is_empty() {
-            let others = config.models.iter().map(|m| m.name.as_str());
+            let others = self.snapshot.enabled_models().map(|m| m.name.as_str());
             others.filter(|name| *name != self.model.name).collect()
         } else {
             self.model
@@ -257,7 +257,7 @@ impl<'a> Plan<'a> {
                 .map(String::as_str)
                 .collect()
         };
-        fallback.retain(|name| self.key.allows(name));
+        fallback.retain(|name| self.key.allows(name) && self.snapshot.model_named(name).is_some());
         if self.model.fallback_order.is_empty() {
             fallback.sort_by_cached_key(|name| Reverse(self.free_slots(name)));
         }
@@ -510,6 +510,24 @@ mod tests {
             route(&snapshot, "model-a").await.unwrap(),
             to("b1", RouteKind::ModelFallback)
         );
+    }
+
+    #[tokio::test]
+    async fn a_disabled_model_is_no_fallback() {
+        for clear_order in [false, true] {
+            let snapshot = snapshot(|c| {
+                c.models[1].enabled = false;
+                if clear_order {
+                    c.models[0].fallback_order.clear();
+                }
+            });
+            let _a = take(&snapshot, "model-a", 6);
+            let next = route(&snapshot, "model-a").await;
+            assert_eq!(
+                next,
+                clear_order.then(|| to("c1", RouteKind::ModelFallback))
+            );
+        }
     }
 
     #[tokio::test]

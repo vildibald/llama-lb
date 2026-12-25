@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -11,7 +12,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::{Meter, Sample};
+use super::{Meter, Sample, Summed, Work, summed_over};
 use crate::{
     config::Api,
     db::{MINUTE_MS, Stats, now_ms},
@@ -62,6 +63,8 @@ pub struct Speeds {
     pub prefill: Stats,
     pub tg: Stats,
     pub ttft_ms: Stats,
+    /// The speeds of requests that ran at the same time, added up.
+    pub summed: Summed,
 }
 
 /// What became of the requests in a short time.
@@ -169,16 +172,7 @@ impl Metrics {
 
     /// Speeds of the requests that finished on a target since a time, up to the last 500.
     pub fn speeds(&self, target: &str, since: i64) -> Speeds {
-        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        let samples: Vec<_> = recent
-            .get(target)
-            .into_iter()
-            .flatten()
-            .filter(|record| record.finished_at() >= since)
-            .map(|record| record.sample)
-            .collect();
-        drop(recent);
-        Self::speeds_of(&samples)
+        self.speeds_where(|name| name == target, since)
     }
 
     /// Speeds pooled over all local backends, excluding OpenRouter accounts.
@@ -188,24 +182,31 @@ impl Metrics {
     /// backends) before filtering by `since`, so `requests` can exceed a
     /// single-target tile's.
     pub fn speeds_all(&self, since: i64) -> Speeds {
-        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        let samples: Vec<_> = recent
-            .iter()
-            .filter(|(target, _)| !target.starts_with("openrouter:"))
-            .flat_map(|(_, ring)| ring.iter())
-            .filter(|record| record.finished_at() >= since)
-            .map(|record| record.sample)
-            .collect();
-        drop(recent);
-        Self::speeds_of(&samples)
+        self.speeds_where(|name| !name.starts_with("openrouter:"), since)
     }
 
-    fn speeds_of(samples: &[Sample]) -> Speeds {
+    fn speeds_where(&self, wanted: impl Fn(&str) -> bool, since: i64) -> Speeds {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let found: Vec<_> = recent
+            .iter()
+            .filter(|(target, _)| wanted(target))
+            .flat_map(|(_, ring)| ring.iter())
+            .filter(|record| record.finished_at() >= since)
+            .map(|record| {
+                let work = Work::new(record.finished_at(), record.duration_ms, &record.sample);
+                (record.sample, work)
+            })
+            .collect();
+        drop(recent);
+        let samples = || found.iter().map(|(sample, _)| sample);
+        // A request can end a moment after `since` was chosen, so the window has no upper end.
+        let summed = summed_over(found.iter().map(|(_, work)| *work), since, i64::MAX);
         Speeds {
-            requests: samples.len(),
-            prefill: Stats::of(samples.iter().filter_map(|s| s.prefill_tps)),
-            tg: Stats::of(samples.iter().filter_map(|s| s.tg_tps)),
-            ttft_ms: Stats::of(samples.iter().filter_map(|s| s.ttft_ms.map(f64::from))),
+            requests: found.len(),
+            prefill: Stats::of(samples().filter_map(|s| s.prefill_tps)),
+            tg: Stats::of(samples().filter_map(|s| s.tg_tps)),
+            ttft_ms: Stats::of(samples().filter_map(|s| s.ttft_ms.map(f64::from))),
+            summed,
         }
     }
 
@@ -220,6 +221,9 @@ impl Metrics {
     }
 }
 
+/// How often the numbers of a running answer are noted on its slot.
+const REPORT_EVERY: Duration = Duration::from_millis(500);
+
 /// A request in progress. It is recorded however it ends: when this is dropped without
 /// [`finish`](Self::finish), the client went away.
 #[derive(Debug)]
@@ -233,6 +237,8 @@ pub struct Recording {
     slot: Option<(Arc<Usage>, u64)>,
     /// The last prompt-token count reported, so unchanged events are skipped.
     reported_prompt: Option<u32>,
+    /// When the slot's numbers were last noted.
+    reported_at: Option<Instant>,
 }
 
 impl Recording {
@@ -259,6 +265,7 @@ impl Recording {
             finished: false,
             slot: None,
             reported_prompt: None,
+            reported_at: None,
         }
     }
 
@@ -269,6 +276,7 @@ impl Recording {
         let tracked = slot.track();
         if self.slot.as_ref().is_none_or(|(_, id)| *id != tracked.1) {
             self.reported_prompt = None;
+            self.reported_at = None;
         }
         self.slot = Some(tracked);
     }
@@ -276,23 +284,30 @@ impl Recording {
     /// Takes a stream event, reporting prompt tokens as soon as they are known.
     pub fn event(&mut self, value: &serde_json::Value) {
         self.meter.event(value);
-        self.report_prompt();
+        self.report();
     }
 
     /// Takes a non-streamed answer, reporting prompt tokens as soon as they are known.
     pub fn whole(&mut self, answer: &serde_json::Value) {
         self.meter.whole(answer);
-        self.report_prompt();
+        self.report();
     }
 
-    fn report_prompt(&mut self) {
-        if let (Some((usage, id)), Some(prompt_tokens)) =
-            (&self.slot, self.meter.sample().prompt_tokens)
-            && self.reported_prompt != Some(prompt_tokens)
+    /// Notes the numbers on the slot: the prompt size at once, the rest now and then.
+    fn report(&mut self) {
+        let Some((usage, id)) = &self.slot else {
+            return;
+        };
+        let prompt = self.meter.sample().prompt_tokens;
+        let now = Instant::now();
+        if prompt == self.reported_prompt
+            && self.reported_at.is_some_and(|at| now - at < REPORT_EVERY)
         {
-            self.reported_prompt = Some(prompt_tokens);
-            usage.note_prompt_tokens(*id, prompt_tokens);
+            return;
         }
+        usage.note(*id, self.meter.live());
+        self.reported_prompt = prompt;
+        self.reported_at = Some(now);
     }
 
     pub fn requested_model(&mut self, name: &str) {
@@ -309,6 +324,7 @@ impl Recording {
         self.meter = Meter::new(self.record.api);
         self.slot = None;
         self.reported_prompt = None;
+        self.reported_at = None;
     }
 
     pub fn finish(mut self, error: Option<String>) {
@@ -428,17 +444,10 @@ mod tests {
         let mut recording = Recording::new(&metrics, "laptop", Api::Anthropic);
         recording.track_slot(&guard);
         recording.event(&json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 0}}}));
-        assert_eq!(
-            pool.live_slots(),
-            [(
-                crate::router::Holder {
-                    api_key_id: "laptop".into(),
-                    backend_id: pool.id.clone(),
-                    model: "model-a".into(),
-                },
-                Some(10)
-            )]
-        );
+        let live = pool.live_slots();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].holder.backend_id, pool.id);
+        assert_eq!(live[0].numbers.prompt_tokens, Some(10));
         drop(guard);
     }
 
@@ -453,14 +462,14 @@ mod tests {
         recording.track_slot(&first);
         let message_start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 1234, "output_tokens": 0}}});
         recording.event(&message_start);
-        assert_eq!(pools[0].live_slots()[0].1, Some(1234));
+        assert_eq!(pools[0].live_slots()[0].numbers.prompt_tokens, Some(1234));
         // The first attempt dies; the retry goes to a second backend.
         drop(first);
         recording.sent_to("a2", "model-a", crate::router::RouteKind::Primary);
         let second = pools[1].try_acquire("laptop", "model-a", None).unwrap();
         recording.track_slot(&second);
         recording.event(&message_start);
-        assert_eq!(pools[1].live_slots()[0].1, Some(1234));
+        assert_eq!(pools[1].live_slots()[0].numbers.prompt_tokens, Some(1234));
     }
 
     #[test]
