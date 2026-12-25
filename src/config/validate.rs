@@ -39,6 +39,12 @@ impl Config {
         if !self.server.public_base_path.starts_with('/') {
             out.push("server.public_base_path: must start with /".to_owned());
         }
+        if let Some(url) = &self.server.public_url
+            && !url.starts_with("http://")
+            && !url.starts_with("https://")
+        {
+            out.push("server.public_url: must start with http:// or https://".to_owned());
+        }
         let positive = [
             (
                 "server.request_timeout_secs",
@@ -244,6 +250,8 @@ mod tests {
             => "security.secret: not valid base64";
         secret_too_short: |c| c.security.secret = crate::config::Secret::new("c2hvcnQ=")
             => "security.secret: needs at least 32 bytes, has 5";
+        public_url_without_scheme: |c| c.server.public_url = Some("ai.example".into())
+            => "server.public_url: must start with http:// or https://";
         relative_base_path: |c| c.server.public_base_path = "llm".into()
             => "server.public_base_path: must start with /";
         zero_interval: |c| c.health.interval_secs = 0

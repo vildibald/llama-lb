@@ -59,19 +59,29 @@ async fn create(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
     let result = async {
         let caller = app.authenticate(&headers)?;
         let body = MediaBody::read(&caller, &headers, body).await?;
-        // Dropped together with this handler when the client leaves.
-        let (_connected, client) = watch::channel(());
-        // Once the request is on its way, the job has to be noted even if the client is gone, or
-        // nobody could cancel it and its slot would be free too early.
-        let task = tokio::spawn(start(Arc::clone(&app), caller, headers, body, client));
-        task.await.unwrap_or_else(|error| {
-            tracing::error!("starting a video: {error}");
-            Err(ApiError::Unavailable(
-                "the video could not be started".into(),
-            ))
-        })
+        submit(&app, caller, headers, body).await
     };
     answer(result.await)
+}
+
+/// Starts a video, and follows it until its end.
+pub async fn submit(
+    app: &Arc<App>,
+    caller: Caller,
+    headers: HeaderMap,
+    body: MediaBody,
+) -> Result<Response, ApiError> {
+    // Dropped together with this future when the client leaves.
+    let (_connected, client) = watch::channel(());
+    // Once the request is on its way, the job has to be noted even if the client is gone, or
+    // nobody could cancel it and its slot would be free too early.
+    let task = tokio::spawn(start(Arc::clone(app), caller, headers, body, client));
+    task.await.unwrap_or_else(|error| {
+        tracing::error!("starting a video: {error}");
+        Err(ApiError::Unavailable(
+            "the video could not be started".into(),
+        ))
+    })
 }
 
 async fn start(
@@ -174,15 +184,19 @@ fn database(error: &anyhow::Error) -> ApiError {
 /// A job of the caller. Those of others do not exist for it.
 async fn own_job(app: &App, headers: &HeaderMap, id: &str) -> Result<MediaJob, ApiError> {
     let caller = app.authenticate(headers)?;
+    job_of(app, &caller.key.id, id).await
+}
+
+pub async fn job_of(app: &App, api_key_id: &str, id: &str) -> Result<MediaJob, ApiError> {
     app.db
-        .media_job(&caller.key.id, VIDEO, id)
+        .media_job(api_key_id, VIDEO, id)
         .await
         .map_err(|error| database(&error))?
         .ok_or_else(|| ApiError::VideoNotFound(id.to_owned()))
 }
 
 /// The newest state known.
-fn state(app: &App, job: MediaJob) -> Value {
+pub fn state(app: &App, job: MediaJob) -> Value {
     app.jobs.latest(&job.id).unwrap_or(job.job.0)
 }
 
@@ -250,7 +264,6 @@ fn unreachable(error: reqwest::Error) -> ApiError {
     ApiError::Unavailable("the backend of this video cannot be reached".to_owned())
 }
 
-/// Cancels a running job, or deletes a finished video.
 async fn delete(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -258,21 +271,27 @@ async fn delete(
 ) -> Response {
     let result = async {
         let job = own_job(&app, &headers, &id).await?;
-        let path = format!("/v1/videos/{id}");
-        let request = jobs::upstream(&app, &job, Method::DELETE, &path);
-        let upstream = request.send().await.map_err(unreachable)?;
-        // The backend forgets finished videos by itself.
-        if !upstream.status().is_success() && upstream.status() != StatusCode::NOT_FOUND {
-            return Ok(passed_on(upstream, &job));
-        }
-        app.db
-            .delete_media_job(&id)
-            .await
-            .map_err(|error| database(&error))?;
-        app.jobs.stop(&id);
-        Ok(Json(json!({"id": id, "object": "video.deleted", "deleted": true})).into_response())
+        remove(&app, &job).await
     };
     answer(result.await)
+}
+
+/// Cancels a running job, or deletes a finished video.
+pub async fn remove(app: &App, job: &MediaJob) -> Result<Response, ApiError> {
+    let id = &job.id;
+    let path = format!("/v1/videos/{id}");
+    let request = jobs::upstream(app, job, Method::DELETE, &path);
+    let upstream = request.send().await.map_err(unreachable)?;
+    // The backend forgets finished videos by itself.
+    if !upstream.status().is_success() && upstream.status() != StatusCode::NOT_FOUND {
+        return Ok(passed_on(upstream, job));
+    }
+    app.db
+        .delete_media_job(id)
+        .await
+        .map_err(|error| database(&error))?;
+    app.jobs.stop(id);
+    Ok(Json(json!({"id": id, "object": "video.deleted", "deleted": true})).into_response())
 }
 
 #[derive(Deserialize)]
@@ -288,15 +307,24 @@ async fn content(
 ) -> Response {
     let result = async {
         let job = own_job(&app, &headers, &id).await?;
-        let path = format!("/v1/videos/{id}/content");
-        let mut request = jobs::upstream(&app, &job, Method::GET, &path);
-        if let Some(variant) = &query.variant {
-            request = request.query(&[("variant", variant)]);
-        }
-        let upstream = request.send().await.map_err(unreachable)?;
-        Ok(passed_on(upstream, &job))
+        download(&app, &job, query.variant.as_deref()).await
     };
     answer(result.await)
+}
+
+/// The file of a video, or a variant such as its thumbnail.
+pub async fn download(
+    app: &App,
+    job: &MediaJob,
+    variant: Option<&str>,
+) -> Result<Response, ApiError> {
+    let path = format!("/v1/videos/{}/content", job.id);
+    let mut request = jobs::upstream(app, job, Method::GET, &path);
+    if let Some(variant) = variant {
+        request = request.query(&[("variant", variant)]);
+    }
+    let upstream = request.send().await.map_err(unreachable)?;
+    Ok(passed_on(upstream, job))
 }
 
 fn passed_on(upstream: reqwest::Response, job: &MediaJob) -> Response {

@@ -1892,6 +1892,148 @@
         }
       }
     },
+    "/mcp": {
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "MCP server with tools for images and videos",
+        "description": "Streamable HTTP without sessions. See docs/mcp.md.",
+        "externalDocs": {
+          "description": "Model Context Protocol",
+          "url": "https://modelcontextprotocol.io/"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer, as events.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          }
+        }
+      }
+    },
+    "/mcp/files/{token}": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Download a picture or video with a link of a tool",
+        "security": [],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The link is not valid or has expired."
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Upload a picture with a link of create_upload",
+        "security": [],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The id of the picture.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "403": {
+            "description": "The link is not valid or has expired."
+          },
+          "409": {
+            "description": "The link was already used."
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      }
+    },
     "/v1/messages": {
       "post": {
         "tags": [
