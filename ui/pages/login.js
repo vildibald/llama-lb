@@ -1,5 +1,7 @@
 import { api } from "../api.js";
 import { h, message } from "../dom.js";
+import { ssoError } from "../sso-error.js";
+import { moveCard } from "./move.js";
 
 /**
  * Makes the browser remember the key for the usage page, as if it had asked for it. If it does not,
@@ -20,7 +22,9 @@ export function login(done, note) {
   const username = h("input", { id: "username", autocomplete: "username", required: true, autofocus: true });
   const password = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
   const button = h("button", { class: "primary" }, "Log in");
-  const result = h("div", {}, note ? message("info", note) : null);
+  const result = h("div", {}, ssoError() ?? (note ? message("info", note) : null));
+  const sso = h("div", {});
+  const page = h("main", { class: "login" });
 
   async function submit(event) {
     event.preventDefault();
@@ -31,6 +35,12 @@ export function login(done, note) {
       if (answer.redirect) {
         await rememberKey(answer.redirect, username.value, password.value);
         location.assign(answer.redirect);
+        return;
+      }
+      const user = await api("me");
+      if (user.can_move) {
+        page.replaceChildren(h("h1", {}, "llama-lb"), moveCard(user, { known: password.value, done, later: done }));
+        page.querySelector("input").focus();
         return;
       }
       await done();
@@ -47,11 +57,20 @@ export function login(done, note) {
     }
   }
 
-  return h("main", { class: "login" },
-    h("h1", {}, "llama-lb"),
+  // Without an answer there is only the form, which then shows what is wrong.
+  api("login-options").then(({ sso: name }) => {
+    if (!name) return;
+    sso.replaceChildren(h("section", { class: "card" },
+      h("button", { type: "button", class: "primary", onclick: () => location.assign("api/oidc-login") }, name)));
+    button.classList.remove("primary");
+  }).catch(() => {});
+
+  page.append(
+    h("h1", {}, "llama-lb"), sso,
     h("form", { class: "card", onsubmit: submit },
       h("label", { for: "username" }, "Username"), username,
       h("label", { for: "password" }, "Password"), password,
       result, button,
       h("p", { class: "hint" }, "With an API key: its name as the username, and the key as the password.")));
+  return page;
 }

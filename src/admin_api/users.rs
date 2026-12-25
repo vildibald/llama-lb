@@ -11,7 +11,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AdminError, session::Session};
+use super::{
+    AdminError,
+    session::{SSO_ONLY, Session},
+};
 use crate::{
     auth::password,
     db::{Change, NewUser, Patch, Role, Stored, UserRow, check_username},
@@ -44,6 +47,7 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, AdminError> {
             item["id"] = json!(user.id);
             item["username"] = json!(user.username);
             item["role"] = json!(user.role);
+            item["sso"] = json!(user.is_sso());
             item["enabled"] = json!(!user.disabled);
             item["keys"] = json!(keys.filter(|owner| owner.id == user.id).count());
             item["created_at"] = json!(user.created_at);
@@ -77,6 +81,7 @@ async fn create(
         password_hash,
         role: new.role,
         limits: new.limits,
+        account: None,
     };
     let snapshot = app
         .live
@@ -122,6 +127,9 @@ async fn update(
             check_admin(stored, &session)?;
             check_models(snapshot, &update.limits)?;
             let mut user = find(stored, id)?;
+            if user.sso && update.role.is_some_and(|role| role != user.role) {
+                return Err(ChangeError::BadRequest(SSO_ONLY.to_owned()));
+            }
             user.role = update.role.unwrap_or(user.role);
             user.disabled = update.enabled.map_or(user.disabled, |enabled| !enabled);
             user.limits.extend(update.limits);
@@ -169,6 +177,9 @@ async fn set_password(
     }
     let user = app.db.user_by_id(id).await?;
     let user = user.ok_or_else(|| AdminError::not_found("the user"))?;
+    if user.is_sso() {
+        return Err(AdminError::bad_request(SSO_ONLY));
+    }
     let hash = hash(new.password).await?;
     app.db.set_password(&user.username, &hash).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -180,7 +191,7 @@ async fn hash(password: String) -> Result<String, AdminError> {
         .map_err(|error| AdminError::bad_request(error.to_string()))
 }
 
-fn find(stored: &Stored, id: i64) -> Result<UserRow, ChangeError> {
+pub fn find(stored: &Stored, id: i64) -> Result<UserRow, ChangeError> {
     let mut users = stored.users.iter();
     users
         .find(|user| user.id == id)

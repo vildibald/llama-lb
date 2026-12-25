@@ -1072,6 +1072,10 @@
             ],
             "minimum": 1,
             "description": "How many local slots all keys of the user may hold together; null means no limit."
+          },
+          "sso": {
+            "type": "boolean",
+            "description": "Whether the user logs in with single sign-on."
           }
         }
       },
@@ -3146,6 +3150,116 @@
         }
       }
     },
+    "/admin/api/login-options": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "What the login page offers",
+        "responses": {
+          "200": {
+            "description": "The options.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sso": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Text of the button for single sign-on; null when it is not set up."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/oidc-login": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Log in with single sign-on",
+        "description": "Sends the browser to the OpenID Connect provider, see docs/oidc.md.",
+        "parameters": [
+          {
+            "name": "connect",
+            "in": "query",
+            "description": "With any value, the logged-in user is connected to the account at the provider. Needs the session cookie.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Redirect. After a failure, to the login page with `sso_error`."
+          },
+          "404": {
+            "description": "Single sign-on is not set up."
+          }
+        }
+      }
+    },
+    "/admin/api/oidc-callback": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "End of a login with single sign-on",
+        "description": "The provider sends the browser here. Sets the session cookie.",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Redirect. After a failure, to the login page with `sso_error`."
+          },
+          "404": {
+            "description": "Single sign-on is not set up."
+          }
+        }
+      }
+    },
     "/admin/api/me": {
       "get": {
         "tags": [
@@ -3186,6 +3300,18 @@
                     },
                     "id": {
                       "type": "integer"
+                    },
+                    "sso": {
+                      "type": "boolean",
+                      "description": "Whether the user logs in with single sign-on."
+                    },
+                    "can_connect": {
+                      "type": "boolean",
+                      "description": "Whether the user can connect an account at the provider."
+                    },
+                    "can_move": {
+                      "type": "boolean",
+                      "description": "Whether POST /admin/api/move is possible."
                     }
                   }
                 }
@@ -3265,6 +3391,93 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/admin/api/move": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Move to single sign-on (ends other sessions)",
+        "description": "Creates an account at the provider for a user with a password. From then on the user logs in there, and the password here stops working.",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "current"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "description": "The username at the provider."
+                  },
+                  "current": {
+                    "type": "string",
+                    "description": "The password here."
+                  },
+                  "new": {
+                    "type": "string",
+                    "description": "The password at the provider, if it should be another one."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Moved; a new token is returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "username": {
+                      "type": "string"
+                    },
+                    "token": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "standard"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "502": {
+            "description": "The provider does not work, or lacks the role."
           }
         }
       }

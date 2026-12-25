@@ -21,6 +21,8 @@ pub enum Command {
     Role { username: String, role: Role },
     /// Change a password and log the user out everywhere
     Passwd { username: String },
+    /// Let a user of the single sign-on log in with a password again, and log them out everywhere
+    Unlink { username: String },
     /// Lock a user out and stop their API keys
     Disable { username: String },
     /// Let a disabled user in again
@@ -57,6 +59,11 @@ impl Command {
                 db.set_user_role(&username, role).await?;
                 writeln!(out, "{username} is {role} now")?;
             }
+            Self::Unlink { username } => {
+                let hash = password::hash(read_password()?).await?;
+                db.unlink_user(&username, &hash).await?;
+                writeln!(out, "{username} logs in with the new password now")?;
+            }
             Self::Disable { username } => {
                 db.set_user_disabled(&username, true).await?;
                 writeln!(out, "disabled {username}")?;
@@ -76,10 +83,12 @@ impl Command {
                     .into_iter()
                     .map(|user| {
                         let status = if user.disabled { "disabled" } else { "active" };
+                        let login = if user.is_sso() { "sso" } else { "password" };
                         [
                             user.username,
                             user.role.to_string(),
                             status.to_owned(),
+                            login.to_owned(),
                             time(Some(user.created_at)),
                             time(user.last_login_at),
                         ]
@@ -87,7 +96,14 @@ impl Command {
                     .collect();
                 table(
                     out,
-                    ["USERNAME", "ROLE", "STATUS", "CREATED", "LAST LOGIN"],
+                    [
+                        "USERNAME",
+                        "ROLE",
+                        "STATUS",
+                        "LOGIN",
+                        "CREATED",
+                        "LAST LOGIN",
+                    ],
                     &rows,
                 )?;
             }
@@ -198,6 +214,42 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(only_admin(&db).await.id, admin.id);
+    }
+
+    #[tokio::test]
+    async fn unlink_brings_a_user_of_the_single_sign_on_back() {
+        let (db, _dir) = temp_db().await;
+        db.add_user("viliam", "h", Role::Admin).await.unwrap();
+        let account = crate::db::Account {
+            issuer: "https://auth.example/".into(),
+            sub: "1".into(),
+        };
+        let id = only_admin(&db).await.id;
+        db.link_user(id, Some(&account)).await.unwrap();
+        db.finish_move(id).await.unwrap();
+        assert!(only_admin(&db).await.is_sso());
+        let username = || "viliam".to_owned();
+        for refused in [
+            Command::Passwd {
+                username: username(),
+            },
+            Command::Role {
+                username: username(),
+                role: Role::Standard,
+            },
+        ] {
+            let error = run(&db, refused).await.unwrap_err().to_string();
+            assert!(error.contains("admin unlink"), "{error}");
+        }
+        assert!(run(&db, Command::List).await.unwrap().contains("sso"));
+
+        let command = Command::Unlink {
+            username: username(),
+        };
+        run(&db, command).await.unwrap();
+        let user = only_admin(&db).await;
+        assert_eq!((user.oidc_sub, user.token_version), (None, 2));
+        assert!(password::verify(PASSWORD.into(), user.password_hash).await);
     }
 
     #[tokio::test]

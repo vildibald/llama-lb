@@ -18,6 +18,16 @@ security:
   secret: ${LLAMA_LB_SECRET}
   jwt_ttl_hours: 12
 
+# Single sign-on, see docs/oidc.md. Needs server.public_url.
+# oidc:
+#   issuer: https://auth.example.com/auth/v1/
+#   client_id: llama-lb
+#   client_secret: ${OIDC_CLIENT_SECRET}
+#   name: Single sign-on             # text of the button
+#   admin_role: "llama-lb:admin"
+#   standard_role: "llama-lb:standard"
+#   rauthy_api_key: ${RAUTHY_API_KEY}   # only while users move to Rauthy
+
 health:
   interval_secs: 60                # healthy backends
   dead_interval_secs: 10           # dead backends, so they rejoin sooner

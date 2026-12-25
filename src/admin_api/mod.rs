@@ -11,6 +11,7 @@ mod probe;
 mod session;
 mod settings;
 mod slots;
+mod sso;
 #[cfg(test)]
 mod tests;
 mod users;
@@ -57,6 +58,7 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/me", get(session::me))
         .route("/password", post(session::change_password))
         .route("/logout", post(session::logout))
+        .route("/move", post(sso::move_user))
         .nest("/my", my::routes())
         .merge(admins_only)
         .layer(middleware::from_fn_with_state(
@@ -65,6 +67,11 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         ));
     let api = Router::new()
         .route("/login", post(session::login))
+        .route("/login-options", get(sso::options))
+        // The session cookie belongs to the directory of the page that sets it, so the callback
+        // has to be right here.
+        .route("/oidc-login", get(sso::login))
+        .route("/oidc-callback", get(sso::callback))
         .merge(protected);
     Router::new().nest("/admin/api", api)
 }

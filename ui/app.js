@@ -14,6 +14,7 @@ import { settings } from "./pages/settings.js";
 import { slotUsage } from "./pages/slots.js";
 import { usage } from "./pages/usage.js";
 import { users } from "./pages/users.js";
+import { ssoError } from "./sso-error.js";
 
 /** Pages by the first part of the URL's hash. The rest of it are their parameters.
  * They are for admins, unless `roles` says otherwise. */
@@ -60,7 +61,7 @@ function show() {
   const page = PAGES[name];
   const signal = nextPage();
   document.title = `${page.title} · llama-lb`;
-  const main = h("main", { id: "main", tabindex: "-1" }, h("h1", {}, page.title));
+  const main = h("main", { id: "main", tabindex: "-1" }, h("h1", {}, page.title), ssoError());
   const links = pages().map(([id, { title }]) =>
     h("a", { href: `#${id}`, "aria-current": id === name ? "page" : null }, title));
   root.replaceChildren(

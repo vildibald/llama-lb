@@ -33,7 +33,7 @@ http-body-util = "0.1"
 ipnet = { version = "2.12", features = ["serde"] }
 # Times in the output of the CLI.
 jiff = "1.1"
-# Sessions of the admin UI. aws_lc_rs is already in the tree via rustls.
+# Sessions of the admin UI, and ID tokens of single sign-on. aws_lc_rs is already in the tree via rustls.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 # The web UI, inside the binary.
 rust-embed = "8.14"
@@ -72,8 +72,8 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 # env-filter: log level from RUST_LOG. json: log_format in the config.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-# Validation of configured URLs.
-url = "2.5"
+# Validation of configured URLs. serde: the addresses that an OIDC provider announces.
+url = { version = "2.5", features = ["serde"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 
 [dev-dependencies]

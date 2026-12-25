@@ -97,6 +97,8 @@ mod tests {
             disabled: false,
             created_at: 0,
             last_login_at: None,
+            oidc_issuer: None,
+            oidc_sub: None,
         }
     }
 

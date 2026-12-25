@@ -52,7 +52,10 @@ pub async fn login(
     let user = app.db.user_by_name(&login.username).await?;
     // Without an account, a password is checked all the same: the time must not tell whether a
     // username exists.
-    let hash = user.as_ref().map_or(DUMMY_HASH, |user| &user.password_hash);
+    let hash = user
+        .as_ref()
+        .filter(|user| !user.is_sso())
+        .map_or(DUMMY_HASH, |user| &user.password_hash);
     let matches = password::verify(login.password.clone(), hash.to_owned()).await;
     let Some(user) = user.filter(|user| matches && !user.disabled) else {
         // Holders of an API key have a page of their own, where the browser logs in with the key.
@@ -82,12 +85,18 @@ fn is_key(app: &App, login: &Login) -> bool {
 const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bGxhbWEtbGItZHVtbXktc2FsdA$\
                           3yQlV1VxH1C6a6bUu1c0Tq0mJgkq3Yl0oFh1yq3m0yE";
 
-/// Answers with a new session, as a cookie for browsers and in the body for scripts.
-fn signed_in(app: &App, user: &User) -> Result<Response, AdminError> {
+/// A new session: the token and the cookie with it.
+pub fn issue(app: &App, user: &User) -> Result<(String, String), AdminError> {
     let hours = app.live.snapshot().config().security.jwt_ttl_hours;
     let ttl = i64::from(hours) * 3600;
     let token = app.sessions.issue(user, ttl)?;
     let cookie = cookie(&token, ttl);
+    Ok((token, cookie))
+}
+
+/// Answers with a new session, as a cookie for browsers and in the body for scripts.
+pub fn signed_in(app: &App, user: &User) -> Result<Response, AdminError> {
+    let (token, cookie) = issue(app, user)?;
     let body = json!({"username": user.username, "role": user.role, "token": token});
     Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
@@ -115,16 +124,30 @@ async fn user(app: &App, claims: &Claims) -> Result<Option<User>, AdminError> {
     Ok(user.filter(|user| !user.disabled && user.token_version == claims.ver))
 }
 
+/// The valid session of a request, and whether it came from a cookie.
+pub async fn session(
+    app: &App,
+    headers: &HeaderMap,
+) -> Result<Option<(Session, bool)>, AdminError> {
+    let Some((token, from_cookie)) = token(headers) else {
+        return Ok(None);
+    };
+    let Some(claims) = app.sessions.verify(token) else {
+        return Ok(None);
+    };
+    let user = user(app, &claims).await?;
+    Ok(user.map(|user| (Session { user, claims }, from_cookie)))
+}
+
 /// Lets a request pass only with a valid session, of any user.
 pub async fn require_session(
     State(app): State<Arc<App>>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AdminError> {
-    let unauthorized = || AdminError::new(StatusCode::UNAUTHORIZED, "not logged in");
-    let (token, from_cookie) = token(request.headers()).ok_or_else(unauthorized)?;
-    let claims = app.sessions.verify(token).ok_or_else(unauthorized)?;
-    let user = user(&app, &claims).await?.ok_or_else(unauthorized)?;
+    let (session, from_cookie) = session(&app, request.headers())
+        .await?
+        .ok_or_else(|| AdminError::new(StatusCode::UNAUTHORIZED, "not logged in"))?;
     // Another site cannot set this header, so it cannot use a browser's cookie for a change.
     let is_write = !matches!(*request.method(), Method::GET | Method::HEAD);
     let requested_with = request.headers().get("x-requested-with");
@@ -134,7 +157,7 @@ pub async fn require_session(
             "the header X-Requested-With: llama-lb is missing",
         ));
     }
-    request.extensions_mut().insert(Session { user, claims });
+    request.extensions_mut().insert(session);
     Ok(next.run(request).await)
 }
 
@@ -170,13 +193,18 @@ fn token(headers: &HeaderMap) -> Option<(&str, bool)> {
         .map(|token| (token, true))
 }
 
-pub async fn me(Extension(session): Extension<Session>) -> Response {
+pub async fn me(State(app): State<Arc<App>>, Extension(session): Extension<Session>) -> Response {
     let user = session.user;
+    let provider = app.oidc.as_ref().filter(|_| !user.is_sso());
     Json(json!({
         "id": user.id,
         "username": user.username,
         "role": user.role,
         "last_login_at": user.last_login_at,
+        "sso": user.is_sso(),
+        // What a user with a password can do to log in at the provider from now on.
+        "can_connect": provider.is_some(),
+        "can_move": provider.is_some_and(|provider| provider.rauthy.is_some()),
     }))
     .into_response()
 }
@@ -189,6 +217,8 @@ pub async fn logout(
     let cookie = cookie("", 0);
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
 }
+
+pub const SSO_ONLY: &str = "the password and the role of this user are set where they log in, at the single sign-on provider";
 
 #[derive(Deserialize)]
 pub struct PasswordChange {
@@ -203,6 +233,9 @@ pub async fn change_password(
     Json(change): Json<PasswordChange>,
 ) -> Result<Response, AdminError> {
     let Session { user, .. } = session;
+    if user.is_sso() {
+        return Err(AdminError::bad_request(SSO_ONLY));
+    }
     if !password::verify(change.current, user.password_hash).await {
         return Err(AdminError::bad_request("the current password is wrong"));
     }
