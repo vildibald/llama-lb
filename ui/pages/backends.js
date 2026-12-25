@@ -4,7 +4,7 @@ import { entries } from "../entries.js";
 import { onOverview } from "../live.js";
 import { state } from "./dashboard.js";
 
-const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"]];
+const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"], ["comfyui", "ComfyUI"]];
 
 export function backends(main, context) {
   let overview = null;
@@ -43,7 +43,7 @@ export function backends(main, context) {
       { name: "base_url", label: "Address", type: "text", required: true, placeholder: "http://192.168.1.10:8080" },
       { name: "slots", label: "Slots", type: "number", min: 1, initial: 1, hint: "How many requests it handles at the same time." },
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
-      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"] },
+      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos", "comfyui"], initial: ["openai", "anthropic"] },
       { name: "upstream_model", label: "Model name on the backend", type: "text", hint: "Only if it differs from the model's name here." },
       { name: "api_key", label: "Key of the backend", type: "secret" },
       { name: "health_path", label: "Path of the health check", type: "text", initial: "/health", required: true },

@@ -7,6 +7,8 @@ use sqlx::{FromRow, types::Json};
 use super::Db;
 
 pub const VIDEO: &str = "video";
+/// A prompt of `ComfyUI`.
+pub const COMFYUI: &str = "comfyui";
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct MediaJob {
@@ -110,6 +112,56 @@ impl Db {
             .fetch_all(&self.pool)
             .await
             .context("reading media jobs")
+    }
+
+    /// Those of the given jobs that belong to an API key.
+    pub async fn own_media_jobs(
+        &self,
+        api_key_id: &str,
+        kind: &str,
+        ids: &[String],
+    ) -> Result<Vec<MediaJob>> {
+        sqlx::query_as(
+            "SELECT * FROM media_job WHERE api_key_id = ? AND kind = ?
+                 AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(api_key_id)
+        .bind(kind)
+        .bind(Json(ids))
+        .fetch_all(&self.pool)
+        .await
+        .context("reading media jobs")
+    }
+
+    /// Where a session's last job went.
+    pub async fn last_media_backend(
+        &self,
+        api_key_id: &str,
+        kind: &str,
+        model: &str,
+        session: &str,
+    ) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT backend_id FROM media_job
+             WHERE api_key_id = ? AND kind = ? AND requested_model = ? AND session = ?
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(api_key_id)
+        .bind(kind)
+        .bind(model)
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await
+        .context("reading the last media job")
+    }
+
+    /// Whether any API key has a job with this id.
+    pub async fn is_media_job(&self, id: &str) -> Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM media_job WHERE id = ?)")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .context("reading a media job")
     }
 
     /// The jobs of all API keys that had not finished when they were last seen.

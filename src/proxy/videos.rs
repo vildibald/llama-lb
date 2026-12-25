@@ -158,7 +158,7 @@ async fn start(
 }
 
 /// Whether an id can be put into a path as it is.
-fn is_plain(id: &str) -> bool {
+pub fn is_plain(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 200
         && id

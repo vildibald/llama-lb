@@ -76,6 +76,18 @@ pub fn capabilities(snapshot: &Snapshot, model: &Model) -> Option<Value> {
         .map(|card| card.capabilities.clone())
 }
 
+/// The whole body, up to the configured size.
+pub async fn read_bytes(caller: &Caller, body: Body) -> Result<Bytes, ApiError> {
+    let limit = caller.snapshot.config().server.max_body_mb << 20;
+    to_bytes(body, limit).await.map_err(|error| {
+        if error.into_inner().is::<LengthLimitError>() {
+            ApiError::BodyTooLarge
+        } else {
+            ApiError::BadRequest("the request body was cut off".to_owned())
+        }
+    })
+}
+
 /// One field or file of a form.
 #[derive(Debug, Clone)]
 pub struct Part {
@@ -94,14 +106,7 @@ pub enum MediaBody {
 
 impl MediaBody {
     pub async fn read(caller: &Caller, headers: &HeaderMap, body: Body) -> Result<Self, ApiError> {
-        let limit = caller.snapshot.config().server.max_body_mb << 20;
-        let bytes = to_bytes(body, limit).await.map_err(|error| {
-            if error.into_inner().is::<LengthLimitError>() {
-                ApiError::BodyTooLarge
-            } else {
-                ApiError::BadRequest("the request body was cut off".to_owned())
-            }
-        })?;
+        let bytes = read_bytes(caller, body).await?;
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
@@ -225,7 +230,7 @@ pub fn refused(mut recording: Recording, error: ApiError) -> ApiError {
 /// Its sender is dropped when the client leaves.
 pub type Client = watch::Receiver<()>;
 
-async fn gone(client: &mut Option<Client>) {
+pub async fn gone(client: &mut Option<Client>) {
     match client {
         // Nothing is ever sent.
         Some(client) => while client.changed().await.is_ok() {},

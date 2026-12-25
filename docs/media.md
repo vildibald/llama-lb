@@ -60,7 +60,7 @@ An image request takes one slot until its answer is complete, however many pictu
 - `server.request_timeout_secs` is 600 by default. An answer without streaming is silent until the picture is done, so raise it if loading the model and rendering can take longer.
 - Slots are counted per backend. When one Radiance process swaps several models on the same GPU, llama-lb does not know that, and requests for them wait for each other in Radiance.
 
-## ComfyUI
+## ComfyUI as a client
 
 Radiance comes with nodes for ComfyUI, in `integrations/comfyui/ComfyUI-Radiance`. Set their `server_url` to llama-lb, with an API key as the password; the username does not matter:
 
@@ -69,3 +69,32 @@ http://comfyui:llb_…@llama-lb.example:8080
 ```
 
 ComfyUI saves this URL, with the key, in workflows and in the metadata of pictures. Everyone who gets such a file can read the key. So create a key only for this, with nothing but the needed models in `models` and with a `max_slots`, and use HTTPS outside of a trusted network.
+
+## ComfyUI servers
+
+llama-lb can also share ComfyUI servers between clients of ComfyUI's API, such as scripts and Krita AI Diffusion:
+
+```yaml
+models:
+  - name: comfy
+backends:
+  - id: comfy-1
+    model: comfy
+    base_url: http://10.0.0.23:8188
+    engine: comfyui
+    api: [comfyui]
+    slots: 4
+comfyui:
+  allowed_paths: [/api/etn/]   # for Krita AI Diffusion
+```
+
+Clients use `http://llama-lb.example:8080/comfyui/comfy` as the address of the server, with an API key as Bearer token or as password. `comfy` is the name in `models`; it does not appear in `/v1/models`.
+
+- **Slots:** a prompt holds a slot from when it is queued until it was executed. ComfyUI executes one prompt at a time, so `slots` is the length of its queue.
+- **One server per session:** uploads and results exist only on the server that got them, so all requests of an API key go to the same server, also after a restart of llama-lb. It changes only when that server is down. A client that wants to use several servers sends a different `x-session-affinity` header for each.
+- **Own prompts only:** queue, history and jobs show only the prompts of the API key. Clearing them and interrupting do not affect others. `front` and `number` are ignored, so nobody can jump the queue.
+- **Known paths only:** prompts, queue, history, jobs, uploads, `/view`, `/ws`, and reading `/object_info`, `/models`, `/embeddings`, `/view_metadata`, `/system_stats` and `/features`. Everything else is refused with 403, above all ComfyUI-Manager, which can install software. `comfyui.allowed_paths` in the YAML file adds the beginnings of other paths, for custom nodes. They are passed on for all methods and without a check of the owner.
+
+The browser interface of ComfyUI is not available through llama-lb.
+
+**API keys that share a server are not fully separated.** ComfyUI has one folder for all files, so a client that guesses a name can read or overwrite the files of others. A workflow can also do whatever the installed nodes allow. Give access only to people you trust with the server, or use a server and a model name for each group, and limit the keys with `models`.

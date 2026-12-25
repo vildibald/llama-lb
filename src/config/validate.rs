@@ -16,6 +16,14 @@ impl Config {
         self.check_backends(&mut out);
         self.check_openrouter(&mut out);
         self.check_api_keys(&mut out);
+        for path in &self.comfyui.allowed_paths {
+            // One segment at least, or everything would be allowed.
+            if !path.starts_with('/') || path.trim_matches('/').is_empty() {
+                out.push(format!(
+                    "comfyui.allowed_paths: {path:?} must start with / and name a path"
+                ));
+            }
+        }
         out
     }
 
@@ -274,6 +282,8 @@ mod tests {
             => "api_keys.laptop.openrouter_account: unknown account \"nope\"";
         bad_key_hash: |c| c.api_keys[0].key_sha256 = "abc".into()
             => "api_keys.laptop.key_sha256: must be 64 hex digits";
+        everything_allowed: |c| c.comfyui.allowed_paths = vec!["/".into()]
+            => "comfyui.allowed_paths: \"/\" must start with / and name a path";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)
             => "api_keys.laptop.max_slots: must be at least 1";
     }
