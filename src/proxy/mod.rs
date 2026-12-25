@@ -3,6 +3,7 @@
 mod comfyui;
 pub mod effort;
 mod forward;
+mod mcp;
 mod media;
 // The relay's Responses capture remains self-contained for its tests. Forwarding
 // uses the forward-local capture so terminal persistence can fail closed.
@@ -12,6 +13,8 @@ mod responses;
 #[cfg(test)]
 mod tests;
 mod videos;
+
+pub use mcp::Pictures;
 
 use std::{future::Future, sync::Arc};
 
@@ -43,6 +46,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(media::routes())
         .merge(videos::routes())
         .merge(comfyui::routes())
+        .merge(mcp::routes())
         .route("/v1/models", get(models))
         .route(
             "/v1/chat/completions",

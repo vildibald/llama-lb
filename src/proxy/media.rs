@@ -42,7 +42,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/v1/loras", get(loras))
 }
 
-const fn image_endpoint(path: &'static str, takes_slot: bool) -> Endpoint {
+pub const fn image_endpoint(path: &'static str, takes_slot: bool) -> Endpoint {
     Endpoint {
         path,
         api: Api::Images,
@@ -102,6 +102,26 @@ pub struct Part {
 pub enum MediaBody {
     Json(Map<String, Value>),
     Form(Vec<Part>),
+}
+
+impl Part {
+    pub fn text(name: String, value: String) -> Self {
+        Self {
+            name,
+            file_name: None,
+            content_type: None,
+            data: value.into(),
+        }
+    }
+
+    pub const fn file(name: String, file_name: String, content_type: String, data: Bytes) -> Self {
+        Self {
+            name,
+            file_name: Some(file_name),
+            content_type: Some(content_type),
+            data,
+        }
+    }
 }
 
 impl MediaBody {
@@ -209,12 +229,22 @@ async fn forward(
 ) -> Result<Response, ApiError> {
     let caller = app.authenticate(headers)?;
     let body = MediaBody::read(&caller, headers, body).await?;
+    send(app, &caller, endpoint, headers, body).await
+}
+
+pub async fn send(
+    app: &App,
+    caller: &Caller,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    body: MediaBody,
+) -> Result<Response, ApiError> {
     let mut recording = Recording::new(&app.metrics, &caller.key.id, endpoint.api);
     recording.record.stream = body.is_streamed();
     if let Some(name) = body.text("model") {
         recording.requested_model(name);
     }
-    match generate(app, &caller, endpoint, headers, body, &mut recording, None).await {
+    match generate(app, caller, endpoint, headers, body, &mut recording, None).await {
         Ok((upstream, slot, _)) => Ok(respond(upstream, slot, recording)),
         Err(error) => Err(refused(recording, error)),
     }
