@@ -1,0 +1,8 @@
+{
+  "name": "llama-lb backend",
+  "version": "1.0.0",
+  "description": "Lets a llama-lb server on another machine use the image and video models of this WanGP.",
+  "author": "vildibald",
+  "type": "extension",
+  "url": "https://github.com/vildibald/llama-lb"
+}
