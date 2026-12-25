@@ -20,6 +20,19 @@ Stored Responses use OpenRouter like any other request, so **their saved history
 
 Initial Responses requests with omitted or null `store` retain the legacy stateless pass-through behavior. Explicit `store: true`, background execution, and continuations opt into the gateway's SQLite-backed stateful emulation. Unresolved `item_reference` input items are rejected rather than forwarded to an engine that cannot resolve them.
 
+## Input and output
+
+Every backend is tagged with what requests to it may contain (`input`) and what its answers may contain (`output`): `text`, `image`, `audio` and `video`. Set them in the YAML file or the admin UI. Without them, the preset of the `engine` applies:
+
+| `engine` | `input` | `output` |
+|---|---|---|
+| `strata`, `basalt`, `radiance`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
+| `comfyui`, `wan2gp` | text, image | image, video |
+
+A request only goes to a backend, also of a fallback model, whose tags fit it: pictures, audio and video in messages, tool results and saved history need that input, `modalities` needs that output, and image and video requests need their files as input. So **tag a backend for audio or video to send it any**. Text input is not checked, and neither are token counting and ComfyUI's own API.
+
+When no backend of the model fits, the request goes to OpenRouter if the key may use it, and otherwise gets a 400. `/v1/models` lists `input_modalities` and `output_modalities` of the enabled backends together.
+
 ## Sessions
 
 An engine keeps the processed prompt of a conversation, so the next request is much faster on the same backend. With `routing.session_affinity`, all requests of a session go to the backend that served its first one.

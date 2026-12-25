@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     time::Duration,
@@ -207,6 +208,12 @@ pub struct Backend {
     pub upstream_model: Option<String>,
     #[serde(default = "all_apis")]
     pub api: Vec<Api>,
+    /// What requests may contain; empty means the default for the formats.
+    #[serde(default)]
+    pub input: BTreeSet<Modality>,
+    /// What answers may contain; empty means the default for the formats.
+    #[serde(default)]
+    pub output: BTreeSet<Modality>,
     pub slots: u32,
     #[serde(default)]
     pub api_key: Option<Secret>,
@@ -216,6 +223,27 @@ pub struct Backend {
     pub engine: Engine,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// A kind of content that goes into or comes out of a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Modality {
+    Text,
+    Image,
+    Audio,
+    Video,
+}
+
+impl Modality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+        }
+    }
 }
 
 /// A wire format.
@@ -230,7 +258,8 @@ pub enum Api {
     Images,
     /// Video generation: `/v1/videos`.
     Videos,
-    /// `ComfyUI`'s own API, below `/comfyui/{model}`.
+    /// `ComfyUI`'s own API, below `/comfyui/{model}`. The engine brings it, so it is not set in
+    /// [`Backend::api`].
     ComfyUi,
 }
 
@@ -253,8 +282,51 @@ impl Api {
 }
 
 impl Backend {
+    /// Whether the backend takes requests in this format.
+    pub fn serves(&self, api: Api) -> bool {
+        if api == Api::ComfyUi {
+            self.engine.has_comfyui_api()
+        } else {
+            self.engine != Engine::ComfyUi && self.api.contains(&api)
+        }
+    }
+
+    /// The formats of [`Self::api`] that count. A `ComfyUI` server has none.
+    pub fn formats(&self) -> impl Iterator<Item = Api> {
+        // Older configurations name `comfyui` there.
+        let set = self.api.iter().copied();
+        set.filter(|api| *api != Api::ComfyUi && self.serves(*api))
+    }
+
     pub fn serves_media(&self) -> bool {
-        self.api.iter().any(|api| api.is_media())
+        self.engine.has_comfyui_api() || self.formats().any(Api::is_media)
+    }
+
+    /// The set input tags, or else the engine's.
+    pub fn inputs(&self) -> BTreeSet<Modality> {
+        if self.input.is_empty() {
+            BTreeSet::from([Modality::Text, Modality::Image])
+        } else {
+            self.input.clone()
+        }
+    }
+
+    /// The set output tags, or else the engine's. Engines that serve several kinds of models go by
+    /// the formats.
+    pub fn outputs(&self) -> BTreeSet<Modality> {
+        if !self.output.is_empty() {
+            return self.output.clone();
+        }
+        if self.engine.has_comfyui_api() {
+            return BTreeSet::from([Modality::Image, Modality::Video]);
+        }
+        self.formats()
+            .map(|api| match api {
+                Api::Images => Modality::Image,
+                Api::Videos => Modality::Video,
+                Api::OpenAi | Api::Anthropic | Api::Responses | Api::ComfyUi => Modality::Text,
+            })
+            .collect()
     }
 }
 
@@ -284,6 +356,11 @@ pub enum Engine {
 }
 
 impl Engine {
+    /// `ComfyUI` servers have it, and llama-lb imitates it for `WanGP`.
+    pub const fn has_comfyui_api(self) -> bool {
+        matches!(self, Self::ComfyUi | Self::Wan2gp)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Radiance => "radiance",
@@ -367,4 +444,36 @@ impl ApiKey {
 
 fn any_model() -> Vec<String> {
     vec!["*".to_owned()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Api, Engine, Modality};
+    use crate::config::testing::config;
+
+    #[test]
+    fn the_engine_brings_the_comfyui_api_and_presets_the_tags() {
+        use Modality::{Image, Text, Video};
+        let mut backend = config().backends.remove(0);
+        for (engine, api, serves_comfyui, outputs) in [
+            (Engine::Generic, Api::OpenAi, false, vec![Text]),
+            (Engine::Strata, Api::OpenAi, false, vec![Text]),
+            (Engine::Basalt, Api::OpenAi, false, vec![Text]),
+            (Engine::Radiance, Api::Images, false, vec![Image]),
+            (Engine::Radiance, Api::Videos, false, vec![Video]),
+            (Engine::ComfyUi, Api::OpenAi, true, vec![Image, Video]),
+            (Engine::Wan2gp, Api::Videos, true, vec![Image, Video]),
+        ] {
+            backend.engine = engine;
+            backend.api = vec![api];
+            assert_eq!(backend.serves(Api::ComfyUi), serves_comfyui, "{engine:?}");
+            assert_eq!(backend.serves(api), engine != Engine::ComfyUi, "{engine:?}");
+            assert_eq!(backend.inputs(), [Text, Image].into(), "{engine:?}");
+            assert_eq!(
+                backend.outputs(),
+                outputs.into_iter().collect(),
+                "{engine:?}"
+            );
+        }
+    }
 }

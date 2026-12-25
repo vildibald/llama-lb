@@ -72,7 +72,7 @@ pub fn is_pool(snapshot: &Snapshot, model: &Model) -> bool {
         .backends()
         .filter(|(backend, _)| backend.model == model.name)
         .peekable();
-    backends.peek().is_some() && backends.all(|(backend, _)| backend.api == [Api::ComfyUi])
+    backends.peek().is_some() && backends.all(|(backend, _)| backend.formats().next().is_none())
 }
 
 /// A client on the server its session belongs to.
@@ -818,7 +818,7 @@ mod tests {
     use super::*;
     use crate::{
         auth::api_key,
-        config::Config,
+        config::{Config, Engine},
         testing::{ComfyMock, KEY, TestServer, eventually},
     };
 
@@ -830,7 +830,7 @@ mod tests {
         TestServer::start(|c| {
             for (backend, url) in c.backends.iter_mut().zip(urls) {
                 backend.base_url = url;
-                backend.api = vec![Api::ComfyUi];
+                backend.engine = Engine::ComfyUi;
                 backend.slots = 4;
             }
             let mut other = c.api_keys[0].clone();

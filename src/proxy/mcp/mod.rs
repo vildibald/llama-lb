@@ -551,7 +551,7 @@ fn models(caller: &Caller) -> impl Iterator<Item = (&Model, Vec<Api>)> {
         .filter_map(|model| {
             let has = |api: &Api| {
                 let mut backends = config.backends.iter();
-                backends.any(|b| b.enabled && b.model == model.name && b.api.contains(api))
+                backends.any(|b| b.enabled && b.model == model.name && b.serves(*api))
             };
             let apis: Vec<_> = [Api::Images, Api::Videos].into_iter().filter(has).collect();
             (!apis.is_empty()).then_some((model, apis))

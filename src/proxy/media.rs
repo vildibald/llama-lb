@@ -22,6 +22,7 @@ use super::{
     forward::{
         Endpoint, SendError, Target, head, model_named, send_request, shutdown_error, unavailable,
     },
+    modality,
     relay::{self, Format},
     wan2gp,
 };
@@ -188,6 +189,25 @@ impl MediaBody {
         }
     }
 
+    /// The content types of the attached files and data URLs.
+    pub fn media_types(&self) -> impl Iterator<Item = &str> {
+        let mut types = Vec::new();
+        match self {
+            Self::Json(body) => body.values().for_each(|v| data_url_types(v, &mut types)),
+            Self::Form(parts) => {
+                for part in parts {
+                    match &part.content_type {
+                        Some(content_type) if part.file_name.is_some() => {
+                            types.push(content_type.as_str());
+                        }
+                        _ => types.extend(std::str::from_utf8(&part.data).ok().and_then(data_url)),
+                    }
+                }
+            }
+        }
+        types.into_iter()
+    }
+
     fn is_streamed(&self) -> bool {
         match self {
             Self::Json(body) => body.get("stream") == Some(&Value::Bool(true)),
@@ -267,6 +287,20 @@ pub async fn send(
     }
 }
 
+/// The content type of a `data:` URL.
+fn data_url(text: &str) -> Option<&str> {
+    text.strip_prefix("data:")?.split([';', ',']).next()
+}
+
+fn data_url_types<'a>(value: &'a Value, types: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => types.extend(data_url(text)),
+        Value::Array(items) => items.iter().for_each(|v| data_url_types(v, types)),
+        Value::Object(fields) => fields.values().for_each(|v| data_url_types(v, types)),
+        _ => {}
+    }
+}
+
 /// Records why a request got no answer from a backend.
 pub fn refused(mut recording: Recording, error: ApiError) -> ApiError {
     recording.record.status = error.status().as_u16();
@@ -308,7 +342,8 @@ pub async fn generate(
         endpoint.api,
         endpoint.kind,
         None,
-    );
+    )
+    .requiring(modality::of_media(endpoint, &body));
     let mut failure = None;
     while plan.tried.len() < max_attempts {
         let choice = tokio::select! {
@@ -354,7 +389,7 @@ pub async fn generate(
     Err(match failure {
         Some(error) => error.for_client(model),
         None if plan.is_only_full() => ApiError::Busy,
-        None => unavailable(model),
+        None => plan.unsupported().unwrap_or_else(|| unavailable(model)),
     })
 }
 

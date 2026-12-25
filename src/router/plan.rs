@@ -1,15 +1,35 @@
-use std::{cmp::Reverse, collections::HashMap, pin::pin, sync::Arc, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::time::{Instant, timeout_at};
 
 use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
 use crate::{
-    config::{Api, ApiKey, Backend, Model},
+    config::{Api, ApiKey, Backend, Modality, Model},
+    error::ApiError,
     live::Snapshot,
 };
 
 /// While waiting for a slot of one backend, how often to check that it is still up.
 const HOME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What a backend must be able to take and make for a request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Needs {
+    pub input: BTreeSet<Modality>,
+    pub output: BTreeSet<Modality>,
+}
+
+impl Needs {
+    fn met_by(&self, backend: &Backend) -> bool {
+        self.input.is_subset(&backend.inputs()) && self.output.is_subset(&backend.outputs())
+    }
+}
 
 /// Finds local backends for one request, one after the other.
 pub struct Plan<'a> {
@@ -20,6 +40,9 @@ pub struct Plan<'a> {
     pub endpoint: EndpointKind,
     /// Backends that failed for this request.
     pub tried: Vec<String>,
+    needs: Needs,
+    /// Backends whose tags do not meet the needs.
+    incapable: Vec<String>,
     /// When to stop waiting for a slot.
     pub deadline: Instant,
     session: Option<Session>,
@@ -60,11 +83,68 @@ impl<'a> Plan<'a> {
             api,
             endpoint,
             tried: Vec::new(),
+            needs: Needs::default(),
+            incapable: Vec::new(),
             deadline: now + routing.queue_wait(),
             session,
             pinned: None,
             home_deadline: now + routing.affinity_wait(),
         }
+    }
+
+    /// Leaves out the backends whose tags do not meet the needs of the request.
+    pub fn requiring(mut self, needs: Needs) -> Self {
+        self.incapable = self
+            .snapshot
+            .backends()
+            .filter(|(backend, _)| !needs.met_by(backend))
+            .map(|(backend, _)| backend.id.clone())
+            .collect();
+        self.needs = needs;
+        self
+    }
+
+    /// Why no backend could ever serve the request, if its tags are the reason.
+    pub fn unsupported(&self) -> Option<ApiError> {
+        let models = self.models();
+        let serving: Vec<_> = self
+            .snapshot
+            .backends()
+            .map(|(backend, _)| backend)
+            .filter(|backend| {
+                backend.enabled
+                    && backend.serves(self.api)
+                    && models.iter().any(|(name, _)| *name == backend.model)
+                    && self.pinned.as_deref().is_none_or(|id| backend.id == id)
+            })
+            .collect();
+        if serving.is_empty() || serving.iter().any(|backend| self.needs.met_by(backend)) {
+            return None;
+        }
+        let input = self
+            .needs
+            .input
+            .iter()
+            .find(|m| !serving.iter().any(|b| b.inputs().contains(m)));
+        let output = self
+            .needs
+            .output
+            .iter()
+            .find(|m| !serving.iter().any(|b| b.outputs().contains(m)));
+        let what = match (input, output) {
+            (Some(m), _) => format!("accepts {} input", m.as_str()),
+            (None, Some(m)) => format!("makes {} output", m.as_str()),
+            (None, None) => "handles this combination of content".to_owned(),
+        };
+        Some(ApiError::BadRequest(format!(
+            "no backend of {:?} {what}",
+            self.model.name
+        )))
+    }
+
+    /// The backends not to choose: those that failed and those that are incapable.
+    fn skipped(&self) -> Vec<String> {
+        [&self.tried[..], &self.incapable[..]].concat()
     }
 
     /// Restricts this plan to one backend, without model fallback or session affinity.
@@ -189,8 +269,10 @@ impl<'a> Plan<'a> {
             &self.model.name,
             self.api,
             self.endpoint,
-            &self.tried,
+            &self.skipped(),
         )
+        .collect::<Vec<_>>()
+        .into_iter()
         .filter(|(backend, _)| self.pinned.as_deref().is_none_or(|id| backend.id == id))
     }
 
@@ -207,7 +289,7 @@ impl<'a> Plan<'a> {
                 name,
                 self.api,
                 self.endpoint,
-                &self.tried,
+                &self.skipped(),
                 &self.key.id,
                 self.key.max_slots,
                 &sessions,
@@ -233,7 +315,14 @@ impl<'a> Plan<'a> {
             return self.usable().next().is_some();
         }
         self.models().iter().any(|(name, _)| {
-            !candidates(self.snapshot, name, self.api, self.endpoint, &self.tried).is_empty()
+            !candidates(
+                self.snapshot,
+                name,
+                self.api,
+                self.endpoint,
+                &self.skipped(),
+            )
+            .is_empty()
         })
     }
 
@@ -274,10 +363,16 @@ impl<'a> Plan<'a> {
     }
 
     fn free_slots(&self, model: &str) -> u32 {
-        candidates(self.snapshot, model, self.api, self.endpoint, &self.tried)
-            .iter()
-            .map(|(_, pool)| pool.capacity().saturating_sub(pool.in_flight()))
-            .sum()
+        candidates(
+            self.snapshot,
+            model,
+            self.api,
+            self.endpoint,
+            &self.skipped(),
+        )
+        .iter()
+        .map(|(_, pool)| pool.capacity().saturating_sub(pool.in_flight()))
+        .sum()
     }
 }
 

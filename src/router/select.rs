@@ -44,7 +44,7 @@ pub fn usable<'a>(
         backend.enabled
             && !pool.health.is_down()
             && backend.model == model
-            && backend.api.contains(&api)
+            && backend.serves(api)
             && (endpoint != EndpointKind::Completions || backend.engine != Engine::Strata)
             && !tried.contains(&backend.id)
     })
