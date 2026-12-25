@@ -58,7 +58,7 @@ const FORWARDED_HEADERS: [HeaderName; 3] = [
 
 /// Client headers with an id of the conversation, best first. Without one, `prompt_cache_key` in the
 /// body is used.
-const SESSION_HEADERS: [HeaderName; 5] = [
+pub(super) const SESSION_HEADERS: [HeaderName; 5] = [
     HeaderName::from_static("x-session-affinity"),
     HeaderName::from_static("x-claude-code-session-id"),
     HeaderName::from_static("x-session-id"),
@@ -66,7 +66,7 @@ const SESSION_HEADERS: [HeaderName; 5] = [
     HeaderName::from_static("session_id"),
 ];
 /// Longer ids are ignored, because they are kept in memory.
-const MAX_SESSION_ID: usize = 256;
+pub(super) const MAX_SESSION_ID: usize = 256;
 
 /// Headers about the connection to the upstream rather than about its answer.
 const HOP_HEADERS: [HeaderName; 4] = [
@@ -2784,7 +2784,7 @@ pub(super) struct Target<'a> {
     /// The backend's id, or `openrouter:` and the account.
     pub(super) name: String,
     pub(super) url: String,
-    api_key: Option<&'a Secret>,
+    pub(super) api_key: Option<&'a Secret>,
     /// The name of the model there.
     pub(super) model: &'a str,
     /// The local engine, if any. OpenRouter has none, so engine-specific options stay local.

@@ -1,5 +1,6 @@
 //! A running llama-lb for tests.
 
+mod comfy;
 mod load;
 mod mock;
 
@@ -18,6 +19,7 @@ use crate::{
     state::App,
 };
 
+pub use comfy::ComfyMock;
 pub use mock::{Mock, PICTURE};
 
 /// The API key of the test config.

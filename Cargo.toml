@@ -16,7 +16,7 @@ arc-swap = "1.9"
 # Password hashes of admin users.
 argon2 = "0.6"
 # HTTP server and routing.
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 # Decoding of the configured secret.
 base64 = "0.23"
 # Encryption of backend and OpenRouter keys in the database.
@@ -58,6 +58,8 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 thiserror = "2"
 # signal: graceful shutdown on SIGTERM and Ctrl-C.
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+# WebSocket connections to ComfyUI.
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 # Structured logging.
 tracing = "0.1"
 # env-filter: log level from RUST_LOG. json: log_format in the config.
