@@ -1,4 +1,4 @@
-//! Sessions of the admin UI, as signed tokens.
+//! Sessions of the web UI, as signed tokens.
 
 use std::{
     collections::HashMap,
@@ -10,13 +10,13 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use rand::{RngExt, distr::Alphanumeric};
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Admin, now_ms};
+use crate::db::{User, now_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {
-    /// The admin's id.
+    /// The user's id.
     pub sub: String,
-    /// The admin's `token_version` at login.
+    /// The user's `token_version` at login.
     pub ver: i64,
     /// Identifies this session, so that a logout can end it.
     pub jti: String,
@@ -40,11 +40,11 @@ impl Sessions {
         })
     }
 
-    pub fn issue(&self, admin: &Admin, ttl_secs: i64) -> Result<String> {
+    pub fn issue(&self, user: &User, ttl_secs: i64) -> Result<String> {
         let now = now_ms() / 1000;
         let claims = Claims {
-            sub: admin.id.to_string(),
-            ver: admin.token_version,
+            sub: user.id.to_string(),
+            ver: user.token_version,
             jti: rand::rng()
                 .sample_iter(Alphanumeric)
                 .take(22)
@@ -57,7 +57,7 @@ impl Sessions {
             .context("signing the session")
     }
 
-    /// The claims of a token that is genuine, current and not logged out. Whether the admin still
+    /// The claims of a token that is genuine, current and not logged out. Whether the user still
     /// exists has to be checked separately.
     pub fn verify(&self, token: &str) -> Option<Claims> {
         let mut validation = Validation::new(Algorithm::HS256);
@@ -85,12 +85,14 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Role;
 
-    fn admin() -> Admin {
-        Admin {
+    fn user() -> User {
+        User {
             id: 7,
             username: "viliam".into(),
             password_hash: String::new(),
+            role: Role::Admin,
             token_version: 3,
             disabled: false,
             created_at: 0,
@@ -101,8 +103,8 @@ mod tests {
     #[test]
     fn accepts_its_own_tokens_until_they_are_revoked() {
         let sessions = Sessions::new(&[1; 32]).unwrap();
-        let first = sessions.issue(&admin(), 60).unwrap();
-        let second = sessions.issue(&admin(), 60).unwrap();
+        let first = sessions.issue(&user(), 60).unwrap();
+        let second = sessions.issue(&user(), 60).unwrap();
         let claims = sessions.verify(&first).unwrap();
         assert_eq!((claims.sub.as_str(), claims.ver), ("7", 3));
         sessions.revoke(&claims);
@@ -113,12 +115,9 @@ mod tests {
     #[test]
     fn rejects_expired_foreign_and_changed_tokens() {
         let sessions = Sessions::new(&[1; 32]).unwrap();
-        let expired = sessions.issue(&admin(), -1).unwrap();
-        let foreign = Sessions::new(&[2; 32])
-            .unwrap()
-            .issue(&admin(), 60)
-            .unwrap();
-        let good = sessions.issue(&admin(), 60).unwrap();
+        let expired = sessions.issue(&user(), -1).unwrap();
+        let foreign = Sessions::new(&[2; 32]).unwrap().issue(&user(), 60).unwrap();
+        let good = sessions.issue(&user(), 60).unwrap();
         let (head, signature) = good.rsplit_once('.').unwrap();
         let (header, _) = head.split_once('.').unwrap();
         // {"sub":"1","ver":0,"jti":"x","iat":0,"exp":9999999999}

@@ -34,6 +34,7 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, AdminError> {
         .iter()
         .map(|key| {
             let mut item = describe(key, origins.api_keys.get(&key.id));
+            item["user"] = json!(key.user.as_ref().map(|user| &user.username));
             let row = rows.get(&key.id);
             item["key_prefix"] = json!(row.and_then(|row| row.key_prefix.as_ref()));
             item["last_used_at"] = json!(row.and_then(|row| row.last_used_at));
@@ -49,7 +50,7 @@ async fn create(
     State(app): State<Arc<App>>,
     Json(fields): Json<Patch>,
 ) -> Result<(StatusCode, Json<Value>), AdminError> {
-    let (id, key) = keys::create(&app.live, fields).await?;
+    let (id, key) = keys::create(&app.live, None, fields).await?;
     Ok((StatusCode::CREATED, Json(json!({"id": id, "key": key}))))
 }
 
@@ -58,7 +59,7 @@ async fn update(
     Path(id): Path<String>,
     Json(fields): Json<Patch>,
 ) -> Result<StatusCode, AdminError> {
-    keys::update(&app.live, &id, fields).await?;
+    keys::update(&app.live, None, &id, fields).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -66,7 +67,7 @@ async fn delete(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AdminError> {
-    keys::delete(&app.live, &id).await?;
+    keys::delete(&app.live, None, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

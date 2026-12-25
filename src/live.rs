@@ -268,7 +268,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Origin, Secret, secret_owner},
-        db::{ApiKeyRow, Kind, Override, Patch},
+        db::{ApiKeyRow, Kind, Override, Patch, Role},
     };
 
     const YAML: &str = include_str!("../tests/fixtures/config.yaml");
@@ -475,6 +475,32 @@ mod tests {
         let snapshot = live.snapshot();
         assert_eq!(snapshot.config().api_keys, []);
         assert_eq!(snapshot.merged.origins.deleted_api_keys, ["laptop"]);
+    }
+
+    #[tokio::test]
+    async fn users_changed_by_another_process_are_noticed_with_their_keys() {
+        let (live, _dir) = live().await;
+        live.db.add_user("bob", "", Role::Standard).await.unwrap();
+        assert!(live.refresh().await.unwrap());
+        let id = live.snapshot().config().users[0].id;
+        live.change(&[Change::PutKey(ApiKeyRow {
+            id: "bob-phone".into(),
+            key_sha256: Some("a".repeat(64)),
+            user_id: Some(id),
+            ..ApiKeyRow::default()
+        })])
+        .await
+        .unwrap();
+        assert!(live.snapshot().config().api_keys[1].is_enabled());
+        live.db.set_user_disabled("bob", true).await.unwrap();
+        assert!(live.refresh().await.unwrap());
+        assert!(!live.snapshot().config().api_keys[1].is_enabled());
+        // A login is no change.
+        live.db.note_login(id).await.unwrap();
+        assert!(!live.refresh().await.unwrap());
+        live.db.remove_user("bob").await.unwrap();
+        assert!(live.refresh().await.unwrap());
+        assert_eq!(live.snapshot().config().api_keys.len(), 1);
     }
 
     #[tokio::test]

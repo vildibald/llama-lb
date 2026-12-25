@@ -1,4 +1,4 @@
-//! Credentials of admins and API clients.
+//! Credentials of users and API clients.
 
 pub mod api_key;
 mod basic;

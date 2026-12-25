@@ -1,27 +1,28 @@
 //! SQLite storage.
 
-mod admins;
 mod events;
 mod log;
 mod media;
 mod overrides;
 mod responses;
 mod slots;
+mod users;
 
 use std::{
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sqlx::{
     Sqlite, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-pub use admins::Admin;
-pub use log::{LogFilter, MINUTE_MS, OwnRequest, Period, Stats, TimedRequest, minute_of};
+pub use log::{
+    LogFilter, MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, TimedRequest, minute_of,
+};
 pub use media::{COMFYUI, JobPage, MediaJob, VIDEO};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};
 pub use responses::{
@@ -30,6 +31,7 @@ pub use responses::{
 #[allow(unused_imports)]
 pub use responses::{NewResponseItem, Pruned};
 pub use slots::{SlotFilter, SlotMinute, SlotUsage};
+pub use users::{NewUser, Role, User, UserRow, check_username};
 
 /// The time format of every table: Unix milliseconds.
 pub fn now_ms() -> i64 {
@@ -250,6 +252,15 @@ impl Db {
         let pool = SqlitePool::connect_with(options)
             .await
             .with_context(|| format!("opening the database {}", path.display()))?;
+        let version: Option<i64> = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .context("reading the version of the database")?;
+        let latest = sqlx::migrate!().iter().map(|m| m.version).max();
+        ensure!(
+            version >= latest,
+            "the database is from an older version; starting the server updates it"
+        );
         Ok(Self { pool })
     }
 
@@ -322,18 +333,51 @@ mod tests {
     use super::{testing::temp_db, *};
 
     #[tokio::test]
+    async fn users_and_keys_of_an_older_version_stay_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        sqlx::migrate!().run_to(16, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO admin_users (username, password_hash, created_at) VALUES ('old', 'h', 1)",
+            "DELETE FROM admin_users",
+            "INSERT INTO admin_users (username, password_hash, created_at) VALUES ('a', 'h', 1)",
+            "INSERT INTO api_keys (id, key_sha256, created_at) VALUES ('phone', 'x', 1)",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
+        let error = Db::open_read_only(&path).await.unwrap_err();
+        assert!(error.to_string().contains("older version"), "{error}");
+
+        let db = Db::open(&path).await.unwrap();
+        let stored = db.stored_config().await.unwrap();
+        assert_eq!(stored.api_keys[0].user_id, None);
+        let user = &stored.users[0];
+        assert_eq!((user.role, user.disabled), (Role::Admin, false));
+        // Ids are still never used again.
+        db.remove_user("a").await.unwrap();
+        db.add_user("a", "h", Role::Standard).await.unwrap();
+        let users = db.users().await.unwrap();
+        assert_eq!((users[0].id, users[0].role), (user.id + 1, Role::Standard));
+        db.close().await;
+        assert!(Db::open_read_only(&path).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn opens_a_new_and_an_existing_file() {
         let (db, dir) = temp_db().await;
-        sqlx::query(
-            "INSERT INTO admin_users (username, password_hash, created_at) VALUES ('a', 'h', 1)",
-        )
-        .execute(&db.pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO users (username, password_hash, created_at) VALUES ('a', 'h', 1)")
+            .execute(&db.pool)
+            .await
+            .unwrap();
         db.close().await;
 
         let db = Db::open(&dir.path().join("test.sqlite")).await.unwrap();
-        let users: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_users")
+        let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
             .fetch_one(&db.pool)
             .await
             .unwrap();

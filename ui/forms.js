@@ -18,8 +18,8 @@ const CONTROLS = {
     return { element: input, get: () => (input.value === "" ? null : Number(input.value)) };
   },
   /** The server never sends the secret, so an empty field means no change. */
-  secret(value, _, id) {
-    const input = h("input", { id, type: "password", autocomplete: "new-password", placeholder: value ? `${value}, leave empty to keep it` : "" });
+  secret(value, { required, minlength }, id) {
+    const input = h("input", { id, type: "password", autocomplete: "new-password", required, minlength, placeholder: value ? `${value}, leave empty to keep it` : "" });
     const remove = h("input", { type: "checkbox" });
     return {
       element: h("div", {}, input, value && h("label", { class: "check" }, remove, "Remove the stored key")),

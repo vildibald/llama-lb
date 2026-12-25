@@ -4,9 +4,28 @@
 
 The admin UI is at `/admin/`. Create a user first with `llama-lb admin add NAME`. It is part of the binary and loads nothing from other servers. It works below a sub-path too.
 
+## Users and roles
+
+| Role | |
+|---|---|
+| admin | manages everything, including the users |
+| standard | issues their own API keys and sees their own usage, nothing else |
+
+Both log in at `/admin/`. An admin adds users on the Users page or with `llama-lb admin add NAME --role standard`. Users that existed before there were roles are admins.
+
+An admin can limit a standard user: the models, the number of slots, the fallback to other models and to OpenRouter, and the OpenRouter account and model. Without limits, a user may use everything. The limits apply to all keys of the user, and a change applies at once:
+
+- The number of slots is shared by all keys of the user, so more keys do not give more slots.
+- A user can restrict a key further, but not beyond the limits. A key for all models means all that the user may use.
+- The OpenRouter account and model are set for the user only, not for a key.
+
+The keys belong to the user. Disabling the user stops them and enabling brings them back. Deleting the user deletes them for good, while the request history stays. To block a user, disable the user and not a key, because users can enable their own keys and issue new ones.
+
+Keys that an admin creates on the API keys page, on the command line or in the YAML file belong to nobody, and these limits do not apply to them.
+
 ## Usage page for API key holders
 
-At `/usage/`, holders of an API key can see how many slots of each model are in use, and the speeds of their own requests. The browser asks for a login: the password is the API key, the username can be anything or empty. The page does not name other keys or the backends. The totals include everyone's requests, though, so a holder can work out how much all others use together.
+At `/usage/`, holders of an API key can see how many slots of each model are in use, and the speeds of their own requests. The browser asks for a login: the password is the API key, the username can be anything or empty. The login form at `/admin/`, where `/` leads too, also takes the name of a key with the key as the password, and then opens this page. The page does not name other keys or the backends. The totals include everyone's requests, though, so a holder can work out how much all others use together.
 
 Requests are kept for `retention.request_log_days`, so the page does not go back further than that.
 
@@ -18,26 +37,31 @@ Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Doc
 
 | Command | |
 |---|---|
-| `llama-lb admin add NAME` | add a user of the admin UI |
+| `llama-lb admin add NAME` | add an admin, or another user with `--role standard` |
+| `llama-lb admin role NAME ROLE` | make a user `admin` or `standard` |
 | `llama-lb admin passwd NAME` | change the password |
-| `llama-lb admin disable NAME`, `enable NAME` | lock a user out, or let them in again |
-| `llama-lb admin remove NAME` | delete a user |
+| `llama-lb admin disable NAME`, `enable NAME` | lock a user out and stop their API keys, or undo that |
+| `llama-lb admin remove NAME` | delete a user and their API keys |
 | `llama-lb admin list` | |
 | `llama-lb apikey create --name NAME` | create an API key and print it once |
 | `llama-lb apikey list` | |
 | `llama-lb apikey revoke ID` | disable a key |
 
-`admin add` and `admin passwd` ask for a password of at least 12 characters. When the input is a pipe, they read it from the first line. `passwd`, `disable` and `remove` also end all sessions of that user.
+`admin add` and `admin passwd` ask for a password of at least 12 characters. When the input is a pipe, they read it from the first line. `passwd`, `role`, `disable` and `remove` also end all sessions of that user.
 
 `apikey create` also takes `--models model-a,model-b`, `--openrouter-account` and `--openrouter-model`. Only a hash of the key is stored, so a lost key has to be replaced. A running server accepts new keys and rejects revoked ones within two seconds.
 
 ## Admin API
 
-The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": …, "password": …}` returns a token for scripts, to be sent as `Authorization: Bearer`, and sets a cookie for browsers. A session lasts `security.jwt_ttl_hours`. After five failed logins from one address, that address has to wait 15 minutes.
+The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": …, "password": …}` returns a token for scripts, to be sent as `Authorization: Bearer`, and sets a cookie for browsers. A session lasts `security.jwt_ttl_hours`. After five failed logins from one address, that address has to wait 15 minutes. With the name of an API key and the key as the password, the answer is only `{"redirect": "../usage/"}`, without a session.
 
 The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, set `server.trusted_proxies`, or all clients share the address of the proxy and with it the login limit. Changes made with the cookie need the header `X-Requested-With: llama-lb`.
 
 Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
+
+`/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there.
+
+Standard users can only use `me`, `password`, `logout` and what is under `/admin/api/my`: `my/keys` for their own API keys, `my/usage/models` and `my/usage/performance` for their usage. Everything else answers 403.
 
 Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked, and `/admin/api/config/diff` what differs from the YAML file. The UI shows that with "Diff" on an entry and "Compare with YAML" in the settings.
 

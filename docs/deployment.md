@@ -37,7 +37,7 @@ volumes:
   data:
 ```
 
-Check the config, start, and create a user of the admin UI and an API key:
+Check the config, start, and create an admin and an API key:
 
 ```sh
 docker compose run --rm llama-lb config check
@@ -96,7 +96,7 @@ server {
 
 Below a sub-path, such as `https://example.com/llm/`, nothing has to be set when the proxy removes the path. When it passes the path on, set `server.public_base_path: /llm`.
 
-To offer only the client API to the internet, let the proxy pass on `/v1/` alone. `/admin/` and `/usage/` are then only reachable from inside.
+To offer only the client API to the internet, let the proxy pass on `/v1/` alone. `/`, `/admin/` and `/usage/` are then only reachable from inside.
 
 ## Operation
 

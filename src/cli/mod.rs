@@ -51,7 +51,7 @@ enum Command {
     /// Work with the configuration
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Manage the users of the admin UI
+    /// Manage the users of the web UI, admins and others
     #[command(subcommand)]
     Admin(admin::Command),
     /// Manage the API keys of clients
@@ -328,7 +328,7 @@ mod tests {
             let cli = Cli::try_parse_from(args).unwrap();
             let matches_username = match cli.command {
                 Command::Admin(
-                    admin::Command::Add { username }
+                    admin::Command::Add { username, .. }
                     | admin::Command::Passwd { username }
                     | admin::Command::Disable { username }
                     | admin::Command::Enable { username }
@@ -567,7 +567,7 @@ mod tests {
             .run()
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "there is no admin user nope");
+        assert_eq!(error.to_string(), "there is no user nope");
         // The database is closed even when the command fails, so a later command still works.
         cli_with_config(&path, &["admin", "list"])
             .run()

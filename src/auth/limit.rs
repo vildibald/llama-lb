@@ -43,9 +43,13 @@ impl Limiter {
             .is_some_and(|(count, since)| *count >= MAX_FAILURES && since.elapsed() < WINDOW)
     }
 
+    /// Takes back the attempt. Failures before it still count, or anyone with an account could
+    /// guess the password of someone else without a limit.
     pub fn succeeded(&self, client: IpAddr) {
         let mut attempts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        attempts.remove(&network(client));
+        if let Some((count, _)) = attempts.get_mut(&network(client)) {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
@@ -97,11 +101,12 @@ mod tests {
         for _ in 0..4 {
             assert!(limiter.try_attempt(ip("1.2.3.4")));
         }
-        // A success starts over.
-        limiter.succeeded(ip("1.2.3.4"));
+        // A success does not count, but does not forgive the failures either.
         for _ in 0..5 {
             assert!(limiter.try_attempt(ip("1.2.3.4")));
+            limiter.succeeded(ip("1.2.3.4"));
         }
+        assert!(limiter.try_attempt(ip("1.2.3.4")));
         assert!(!limiter.try_attempt(ip("1.2.3.4")));
         assert!(limiter.try_attempt(ip("1.2.3.5")));
         tokio::time::advance(WINDOW).await;

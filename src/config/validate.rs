@@ -16,6 +16,7 @@ impl Config {
         self.check_backends(&mut out);
         self.check_openrouter(&mut out);
         self.check_api_keys(&mut out);
+        self.check_users(&mut out);
         for path in &self.comfyui.allowed_paths {
             // One segment at least, or everything would be allowed.
             if !path.starts_with('/') || path.trim_matches('/').is_empty() {
@@ -203,6 +204,19 @@ impl Config {
                     .check_account(&format!("{at}.openrouter_account"), id, out);
             }
             if key.max_slots.is_some_and(|limit| limit == 0) {
+                out.push(format!("{at}.max_slots: must be at least 1"));
+            }
+        }
+    }
+
+    fn check_users(&self, out: &mut Vec<String>) {
+        for user in &self.users {
+            let at = format!("users.{}", user.username);
+            if let Some(id) = &user.limits.openrouter_account {
+                self.openrouter
+                    .check_account(&format!("{at}.openrouter_account"), id, out);
+            }
+            if user.limits.max_slots.is_some_and(|limit| limit == 0) {
                 out.push(format!("{at}.max_slots: must be at least 1"));
             }
         }

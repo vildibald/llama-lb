@@ -5800,8 +5800,13 @@ async fn prompt_progress_reports_the_slot_prompt_while_the_stream_is_held() {
     upstream.hold(true);
     let server = with_progress_backend(&upstream).await;
     // Log in as admin so the overview can be read over HTTP.
-    server.app.db.add_admin("viliam", "").await.unwrap();
-    let admin = server.app.db.admin_by_name("viliam").await.unwrap();
+    server
+        .app
+        .db
+        .add_user("viliam", "", crate::db::Role::Admin)
+        .await
+        .unwrap();
+    let admin = server.app.db.user_by_name("viliam").await.unwrap();
     let token = server.app.sessions.issue(&admin.unwrap(), 60).unwrap();
     let mut body = chat("model-a", true);
     body["return_progress"] = json!(false);

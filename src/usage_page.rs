@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use crate::{
     admin_api::{AdminError, PeriodQuery},
     auth::{basic, limit::client_ip},
-    db::{MINUTE_MS, OwnRequest, Period, Stats, now_ms},
+    db::{MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, now_ms},
+    live::Snapshot,
     state::{App, Caller},
     ui,
 };
@@ -88,6 +89,13 @@ fn password(headers: &HeaderMap) -> Option<String> {
 /// Slots of every model, also of those the key may not use.
 async fn models(Extension(holder): Extension<Arc<Caller>>) -> Json<Value> {
     let Caller { snapshot, key } = &*holder;
+    Json(models_report(snapshot, &key.name, |model| {
+        key.allows(model)
+    }))
+}
+
+/// `name` is of whoever asks, and `allows` tells which models they may use.
+pub fn models_report(snapshot: &Snapshot, name: &str, allows: impl Fn(&str) -> bool) -> Value {
     let models: Vec<_> = snapshot
         .enabled_models()
         .map(|model| {
@@ -100,17 +108,17 @@ async fn models(Extension(holder): Extension<Arc<Caller>>) -> Json<Value> {
                 });
             json!({
                 "name": model.name,
-                "allowed": key.allows(&model.name),
+                "allowed": allows(&model.name),
                 "slots": slots,
                 "in_use": in_use,
             })
         })
         .collect();
-    Json(json!({
-        "key": key.name,
+    json!({
+        "key": name,
         "models": models,
         "days": snapshot.config().retention.request_log_days,
-    }))
+    })
 }
 
 /// Speeds of one model during one step, with the names the admin API uses.
@@ -137,15 +145,21 @@ async fn performance(
     Extension(holder): Extension<Arc<Caller>>,
     Query(period): Query<PeriodQuery>,
 ) -> Result<Json<Value>, AdminError> {
+    let of = RequestsOf::Key(&holder.key.id);
+    Ok(Json(performance_report(&app, of, period).await?))
+}
+
+pub async fn performance_report(
+    app: &App,
+    of: RequestsOf<'_>,
+    period: PeriodQuery,
+) -> Result<Value, AdminError> {
     let now = now_ms();
     // There is nothing before that.
-    let days = holder.snapshot.config().retention.request_log_days;
+    let days = app.live.snapshot().config().retention.request_log_days;
     let period = period.since(now - i64::from(days) * DAY_MS).resolve(now)?;
-    let key = &holder.key.id;
-    let requests = app.db.own_requests(key, period.from, period.to).await?;
-    Ok(Json(
-        json!({"period": period, "points": points(period, &requests)}),
-    ))
+    let requests = app.db.own_requests(of, period.from, period.to).await?;
+    Ok(json!({"period": period, "points": points(period, &requests)}))
 }
 
 fn points(period: Period, requests: &[OwnRequest]) -> Vec<Point> {
@@ -254,7 +268,7 @@ mod tests {
         assert_eq!(get(&server, "/usage/", "", OTHER).await.status(), 200);
         crate::keys::revoke(live, "phone-id").await.unwrap();
         assert_eq!(get(&server, "/usage/", "", OTHER).await.status(), 401);
-        crate::keys::delete(live, "laptop").await.unwrap();
+        crate::keys::delete(live, None, "laptop").await.unwrap();
         assert_eq!(get(&server, "/usage/", "", KEY).await.status(), 401);
     }
 

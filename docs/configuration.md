@@ -30,7 +30,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `server.log_format` | `json` | or `pretty`; `RUST_LOG` sets the level |
 | `database.path` | `/data/llama-lb.sqlite` | |
 | `security.secret` | required | at least 32 random bytes as base64, `openssl rand -base64 32` |
-| `security.jwt_ttl_hours` | 12 | length of an admin session |
+| `security.jwt_ttl_hours` | 12 | length of a session in the web UI |
 | `health.interval_secs` | 60 | time between checks of a healthy backend |
 | `health.dead_interval_secs` | 10 | time between checks of a dead backend |
 | `health.timeout_secs` | 5 | |

@@ -209,8 +209,7 @@ impl<'a> Plan<'a> {
             let (backend, pool) = self
                 .usable()
                 .find(|(backend, _)| backend.id == backend_id)?;
-            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)
-            {
+            if let Some(slot) = pool.try_acquire(self.key.into(), &self.model.name) {
                 return Some(Choice {
                     backend,
                     slot,
@@ -235,7 +234,7 @@ impl<'a> Plan<'a> {
         let pools = self.snapshot.pools();
         let home = pools.affinity.home(session, Instant::now())?;
         let (backend, pool) = self.usable().find(|(backend, _)| backend.id == home)?;
-        let slot = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)?;
+        let slot = pool.try_acquire(self.key.into(), &self.model.name)?;
         Some(Choice {
             backend,
             slot,
@@ -251,8 +250,7 @@ impl<'a> Plan<'a> {
             let mut wake = pin!(pools.released.notified());
             wake.as_mut().enable();
             let (backend, pool) = self.usable().find(|(backend, _)| backend.id == home)?;
-            if let Some(slot) = pool.try_acquire(&self.key.id, &self.model.name, self.key.max_slots)
-            {
+            if let Some(slot) = pool.try_acquire(self.key.into(), &self.model.name) {
                 return Some(Choice {
                     backend,
                     slot,
@@ -297,8 +295,7 @@ impl<'a> Plan<'a> {
                 self.api,
                 self.endpoint,
                 &self.skipped(),
-                &self.key.id,
-                self.key.max_slots,
+                self.key.into(),
                 &sessions,
             )?;
             // Another model is only a stand-in, so the session does not move there.
@@ -340,7 +337,7 @@ impl<'a> Plan<'a> {
         }
         let config = self.snapshot.config();
         let mut models = vec![(self.model.name.as_str(), RouteKind::Primary)];
-        if !config.routing.model_fallback || !self.key.allow_model_fallback {
+        if !config.routing.model_fallback || !self.key.may_fall_back() {
             return models;
         }
         // Sizes, steps and adapters fit one media model only, so another one has to be named.
@@ -388,7 +385,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Config, testing::config},
-        router::Pools,
+        router::{Pools, claim},
     };
 
     fn snapshot(edit: impl FnOnce(&mut Config)) -> Snapshot {
@@ -432,8 +429,7 @@ mod tests {
                     Api::OpenAi,
                     EndpointKind::ChatCompletions,
                     &[],
-                    "laptop",
-                    None,
+                    claim("laptop", None),
                     &HashMap::new(),
                 )
                 .unwrap()
@@ -489,7 +485,11 @@ mod tests {
         let model = snapshot.model("model-a").unwrap();
         let pools = snapshot.pools().sync(snapshot.config());
         let guards: Vec<_> = (0..pools[0].capacity())
-            .map(|_| pools[0].try_acquire(&key.id, &model.name, None).unwrap())
+            .map(|_| {
+                pools[0]
+                    .try_acquire(claim(&key.id, None), &model.name)
+                    .unwrap()
+            })
             .collect();
         let plan = Plan::new(
             &snapshot,

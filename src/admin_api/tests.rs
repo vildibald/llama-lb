@@ -18,8 +18,13 @@ impl Admin {
     }
 
     async fn on(server: TestServer) -> Self {
-        server.app.db.add_admin("viliam", "").await.unwrap();
-        let admin = server.app.db.admin_by_name("viliam").await.unwrap();
+        server
+            .app
+            .db
+            .add_user("viliam", "", crate::db::Role::Admin)
+            .await
+            .unwrap();
+        let admin = server.app.db.user_by_name("viliam").await.unwrap();
         let token = server.app.sessions.issue(&admin.unwrap(), 60).unwrap();
         Self { server, token }
     }
@@ -724,7 +729,7 @@ async fn the_log_stream_ends_when_the_session_ends() {
         .server
         .app
         .db
-        .admin_by_name("viliam")
+        .user_by_name("viliam")
         .await
         .unwrap()
         .unwrap();
@@ -735,7 +740,7 @@ async fn the_log_stream_ends_when_the_session_ends() {
         .server
         .app
         .db
-        .set_admin_disabled("viliam", true)
+        .set_user_disabled("viliam", true)
         .await
         .unwrap();
     response.text().await.unwrap();
@@ -979,4 +984,371 @@ async fn slot_usage_adds_up_for_every_step_and_counts_idle_time() {
         3
     );
     assert_eq!(get(1, "backend=b1").await["items"], json!([]));
+}
+
+/// Adds a user and returns their id and a session.
+async fn add_user(admin: &Admin, fields: Value) -> (i64, String) {
+    let (status, user) = admin.post("/users", fields).await;
+    assert_eq!(status, 201, "{user}");
+    (user["id"].as_i64().unwrap(), session_of(admin, &user).await)
+}
+
+async fn session_of(admin: &Admin, user: &Value) -> String {
+    let app = &admin.server.app;
+    let name = user["username"].as_str().unwrap();
+    let user = app.db.user_by_name(name).await.unwrap().unwrap();
+    app.sessions.issue(&user, 60).unwrap()
+}
+
+async fn as_user(
+    admin: &Admin,
+    token: &str,
+    method: Method,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
+    let url = admin.server.url(&format!("/admin/api{path}"));
+    let request = admin.server.http.request(method, url).bearer_auth(token);
+    let response = request.json(&body).send().await.unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn models_with(admin: &Admin, key: &str) -> (u16, String) {
+    let request = admin.server.http.get(admin.server.url("/v1/models"));
+    let response = request.bearer_auth(key).send().await.unwrap();
+    (response.status().as_u16(), response.text().await.unwrap())
+}
+
+fn bob() -> Value {
+    json!({"username": "bob", "password": "a long password", "models": ["model-a"], "max_slots": 2})
+}
+
+#[tokio::test]
+async fn a_standard_user_reaches_nothing_but_their_own() {
+    let admin = Admin::start().await;
+    let (id, token) = add_user(&admin, bob()).await;
+    let (_, me) = as_user(&admin, &token, Method::GET, "/me", Value::Null).await;
+    assert_eq!(
+        (&me["username"], &me["role"]),
+        (&json!("bob"), &json!("standard"))
+    );
+
+    // Every other route of the documented ones.
+    let spec: Value = serde_json::from_str(include_str!("../../openapi/openapi.json")).unwrap();
+    let mut refused = 0;
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        let Some(path) = path.strip_prefix("/admin/api") else {
+            continue;
+        };
+        let is_open = ["/login", "/me", "/password", "/logout"].contains(&path);
+        if is_open || path.starts_with("/my/") {
+            continue;
+        }
+        let path = path.replace(concat!("{", "id}"), &id.to_string());
+        for method in item.as_object().unwrap().keys() {
+            let method = method.to_uppercase().parse().unwrap();
+            let (status, _) = as_user(&admin, &token, method, &path, json!({})).await;
+            assert_eq!(status, 403, "{path}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 30, "{refused}");
+
+    // Keys of others look as if they did not exist, also the one of the YAML file.
+    let (_, other) = admin.post("/my/keys", json!({"name": "mine"})).await;
+    assert_eq!(other["id"], "viliam-mine");
+    for id in ["laptop", "viliam-mine", "nope"] {
+        let path = format!("/my/keys/{id}");
+        let changed = as_user(&admin, &token, Method::PATCH, &path, json!({"name": "x"})).await;
+        let deleted = as_user(&admin, &token, Method::DELETE, &path, Value::Null).await;
+        assert_eq!((changed.0, deleted.0), (404, 404), "{id}");
+    }
+    let (_, keys) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(keys["items"], json!([]));
+}
+
+#[tokio::test]
+async fn own_keys_stay_within_the_limits_of_the_user() {
+    let admin = Admin::start().await;
+    let (id, token) = add_user(&admin, bob()).await;
+    for bad in [
+        json!({"name": "a", "models": ["model-b"]}),
+        json!({"name": "a", "max_slots": 3}),
+        json!({"name": "a", "openrouter_account": "personal"}),
+        json!({"name": "a", "openrouter_model": "expensive"}),
+        json!({"name": "a", "user": 1}),
+        json!({"models": ["*"]}),
+    ] {
+        let (status, _) = as_user(&admin, &token, Method::POST, "/my/keys", bad.clone()).await;
+        assert_eq!(status, 400, "{bad}");
+    }
+    let body = json!({"name": "Phone", "max_slots": 1});
+    let (status, new) = as_user(&admin, &token, Method::POST, "/my/keys", body).await;
+    assert_eq!((status, &new["id"]), (201, &json!("bob-phone")));
+    let key = new["key"].as_str().unwrap();
+    let path = "/my/keys/bob-phone";
+    let wider = json!({"models": ["*", "model-b"]});
+    assert_eq!(
+        as_user(&admin, &token, Method::PATCH, path, wider).await.0,
+        400
+    );
+    assert_eq!(admin.item("/keys", "bob-phone").await["user"], "bob");
+
+    // The key says "all models", which means all that the user may use.
+    let (status, models) = models_with(&admin, key).await;
+    assert!(status == 200 && models.contains("model-a") && !models.contains("model-b"));
+    let users = format!("/users/{id}");
+    assert_eq!(
+        admin.patch(&users, json!({"models": ["model-b"]})).await,
+        204
+    );
+    let (_, models) = models_with(&admin, key).await;
+    assert!(models.contains("model-b") && !models.contains("model-a"));
+
+    // The other limits, as the router and the proxy ask for them.
+    let limits = json!({
+        "allow_model_fallback": false, "openrouter_fallback": false,
+        "openrouter_account": "personal", "openrouter_model": "cheap",
+    });
+    assert_eq!(admin.patch(&users, limits).await, 204);
+    let of_bob = || {
+        let snapshot = admin.server.app.live.snapshot();
+        let mut keys = snapshot.config().api_keys.iter();
+        keys.find(|key| key.id == "bob-phone").cloned().unwrap()
+    };
+    let held = of_bob();
+    assert!(!held.may_fall_back() && !held.may_use_openrouter());
+    assert_eq!(held.openrouter_account().unwrap(), "personal");
+    assert_eq!(held.openrouter_model().unwrap(), "cheap");
+    // Limits are for standard users only.
+    assert_eq!(admin.patch(&users, json!({"role": "admin"})).await, 204);
+    let held = of_bob();
+    assert!(held.may_fall_back() && held.may_use_openrouter() && held.allows("model-a"));
+
+    for bad in [
+        json!({"openrouter_account": "nope"}),
+        json!({"max_slots": 0}),
+        json!({"typo": 1}),
+    ] {
+        assert_eq!(admin.patch(&users, bad.clone()).await, 422, "{bad}");
+    }
+    assert_eq!(admin.patch(&users, json!({"models": ["nope"]})).await, 404);
+}
+
+#[tokio::test]
+async fn all_keys_of_a_user_share_their_slots() {
+    let mock = Mock::start().await;
+    mock.hold(true);
+    let url = mock.url();
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        for backend in &mut c.backends {
+            backend.base_url.clone_from(&url);
+        }
+    })
+    .await;
+    let admin = Admin::on(server).await;
+    let (_, token) = add_user(&admin, bob()).await;
+    let mut keys = Vec::new();
+    for name in ["a", "b", "c"] {
+        let body = json!({"name": name});
+        let (_, new) = as_user(&admin, &token, Method::POST, "/my/keys", body).await;
+        keys.push(new["key"].as_str().unwrap().to_owned());
+    }
+    let ask = |key: &str| {
+        let url = admin.server.url("/v1/messages");
+        let request = admin.server.http.post(url).bearer_auth(key);
+        request.json(&chat("model-a", true)).send()
+    };
+    let first = ask(&keys[0]).await.unwrap();
+    let second = ask(&keys[1]).await.unwrap();
+    assert_eq!(
+        (first.status(), second.status()),
+        (reqwest::StatusCode::OK, reqwest::StatusCode::OK)
+    );
+    let third = ask(&keys[2]).await.unwrap();
+    assert!(!third.status().is_success(), "{}", third.status());
+    drop((first, second));
+}
+
+#[tokio::test]
+async fn keys_stop_with_their_user() {
+    let admin = Admin::start().await;
+    let (id, token) = add_user(&admin, bob()).await;
+    let body = json!({"name": "a"});
+    let (_, new) = as_user(&admin, &token, Method::POST, "/my/keys", body).await;
+    let key = new["key"].as_str().unwrap();
+    let user = format!("/users/{id}");
+    assert_eq!(models_with(&admin, key).await.0, 200);
+    assert_eq!(admin.patch(&user, json!({"enabled": false})).await, 204);
+    assert_eq!(models_with(&admin, key).await.0, 401);
+    let me = as_user(&admin, &token, Method::GET, "/me", Value::Null).await;
+    assert_eq!(me.0, 401);
+    assert_eq!(admin.patch(&user, json!({"enabled": true})).await, 204);
+    assert_eq!(models_with(&admin, key).await.0, 200);
+
+    // A request of the past, and one of somebody else.
+    let start = minute_of(now_ms()) - 10 * MINUTE_MS;
+    let mut own = record(start, Some("a1"), Some(100.0));
+    own.api_key_id = "bob-a".into();
+    let foreign = record(start, Some("a1"), Some(777.0));
+    admin
+        .server
+        .app
+        .db
+        .add_requests(&[own, foreign])
+        .await
+        .unwrap();
+    let token = session_of(&admin, &json!({"username": "bob"})).await;
+    assert_eq!(
+        as_user(
+            &admin,
+            &token,
+            Method::DELETE,
+            "/my/keys/bob-a",
+            Value::Null
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(models_with(&admin, key).await.0, 401);
+    let path = format!("/my/usage/performance?from={start}");
+    let (_, usage) = as_user(&admin, &token, Method::GET, &path, Value::Null).await;
+    assert_eq!(usage["points"].as_array().unwrap().len(), 1);
+    assert_eq!(usage["points"][0]["prefill_avg"], 100.0);
+    let (_, busy) = as_user(&admin, &token, Method::GET, "/my/usage/models", Value::Null).await;
+    assert_eq!(busy["models"][0]["allowed"], true);
+    assert_eq!(busy["models"][1]["allowed"], false);
+
+    let body = json!({"name": "b"});
+    let (_, new) = as_user(&admin, &token, Method::POST, "/my/keys", body).await;
+    let key = new["key"].as_str().unwrap();
+    assert_eq!(admin.delete(&user).await, 204);
+    assert_eq!(models_with(&admin, key).await.0, 401);
+    // Somebody new with the same name gets neither the keys nor their history.
+    let (_, token) = add_user(&admin, bob()).await;
+    let (_, keys) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(keys["items"], json!([]));
+    let (_, usage) = as_user(&admin, &token, Method::GET, &path, Value::Null).await;
+    assert_eq!(usage["points"], json!([]));
+    assert_eq!(
+        admin.get("/logs?key=bob-a").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_key_of_the_file_is_not_changed_by_a_users_key_with_its_id() {
+    let admin = Admin::start().await;
+    let (id, _) = add_user(&admin, bob()).await;
+    let row = crate::db::ApiKeyRow {
+        id: "laptop".into(),
+        key_sha256: Some("a".repeat(64)),
+        patch: serde_json::from_value(json!({"name": "stolen"})).unwrap(),
+        user_id: Some(id),
+        ..crate::db::ApiKeyRow::default()
+    };
+    let live = &admin.server.app.live;
+    let snapshot = live
+        .change(&[crate::db::Change::PutKey(row)])
+        .await
+        .unwrap();
+    let [laptop] = &snapshot.config().api_keys[..] else {
+        panic!("expected one key");
+    };
+    assert!(laptop.user.is_none() && laptop.name != "stolen");
+}
+
+#[tokio::test]
+async fn admins_manage_users_but_cannot_lock_themselves_out() {
+    let admin = Admin::start().await;
+    let own = admin.get("/me").await["id"].as_i64().unwrap();
+    let own = format!("/users/{own}");
+    for change in [json!({"role": "standard"}), json!({"enabled": false})] {
+        assert_eq!(admin.patch(&own, change).await, 400);
+    }
+    assert_eq!(admin.delete(&own).await, 400);
+    let password = json!({"password": "another password"});
+    assert_eq!(
+        admin
+            .post(&format!("{own}/password"), password.clone())
+            .await
+            .0,
+        400
+    );
+
+    for (bad, status) in [
+        (
+            json!({"username": "two words", "password": "a long password"}),
+            400,
+        ),
+        (json!({"username": "eve", "password": "short"}), 400),
+        (
+            json!({"username": "viliam", "password": "a long password"}),
+            409,
+        ),
+        (
+            json!({"username": "eve", "password": "a long password", "role": "root"}),
+            422,
+        ),
+        (
+            json!({"username": "eve", "password": "a long password", "max_slots": 0}),
+            422,
+        ),
+    ] {
+        assert_eq!(admin.post("/users", bad.clone()).await.0, status, "{bad}");
+    }
+    assert_eq!(
+        admin.patch("/users/999", json!({"enabled": true})).await,
+        404
+    );
+    assert_eq!(admin.delete("/users/999").await, 404);
+
+    // Another role or password ends the sessions.
+    let (id, token) = add_user(&admin, bob()).await;
+    let alive = async |token: &str| {
+        as_user(&admin, token, Method::GET, "/me", Value::Null)
+            .await
+            .0
+    };
+    assert_eq!(
+        admin
+            .patch(&format!("/users/{id}"), json!({"max_slots": null}))
+            .await,
+        204
+    );
+    assert_eq!(alive(&token).await, 200);
+    assert_eq!(
+        admin
+            .patch(&format!("/users/{id}"), json!({"role": "admin"}))
+            .await,
+        204
+    );
+    assert_eq!(alive(&token).await, 401);
+    let token = session_of(&admin, &json!({"username": "bob"})).await;
+    assert_eq!(
+        as_user(&admin, &token, Method::GET, "/overview", Value::Null)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        admin
+            .post(&format!("/users/{id}/password"), password)
+            .await
+            .0,
+        204
+    );
+    assert_eq!(alive(&token).await, 401);
+
+    let list = admin.get("/users").await;
+    assert_eq!(list["items"][0]["username"], "bob");
+    assert_eq!(list["items"][0]["models"], json!(["model-a"]));
+    assert!(!list.to_string().contains("argon2"));
 }

@@ -13,7 +13,7 @@ publish = false
 anyhow = "1"
 # The config in use, read by every request and swapped on a change.
 arc-swap = "1.9"
-# Password hashes of admin users.
+# Password hashes of users.
 argon2 = "0.6"
 # HTTP server and routing.
 axum = { version = "0.8", features = ["ws"] }

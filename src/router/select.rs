@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use super::{EndpointKind, Pool, SlotGuard};
+use super::{Claim, EndpointKind, Pool, SlotGuard};
 use crate::{
     config::{Api, Backend, Engine},
     live::Snapshot,
@@ -13,22 +13,18 @@ use crate::{
 ///
 /// Backends in `tried` already failed for this request. `sessions` is the number of sessions per
 /// backend, which decides between equally loaded ones; leave it empty when they do not matter.
-#[allow(clippy::too_many_arguments)]
 pub fn pick<'a>(
     snapshot: &'a Snapshot,
     model: &str,
     api: Api,
     endpoint: EndpointKind,
     tried: &[String],
-    api_key_id: &str,
-    max_slots: Option<u32>,
+    claim: Claim<'_>,
     sessions: &HashMap<String, u32>,
 ) -> Option<(&'a Backend, SlotGuard)> {
     sorted(snapshot, model, api, endpoint, tried, sessions)
         .into_iter()
-        .find_map(|(backend, pool)| {
-            Some((backend, pool.try_acquire(api_key_id, model, max_slots)?))
-        })
+        .find_map(|(backend, pool)| Some((backend, pool.try_acquire(claim, model)?)))
 }
 
 /// The backends that could serve a request, in the order of the config, whether or not a slot is
@@ -124,7 +120,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Config, testing::config},
-        router::Pools,
+        router::{Pools, claim},
     };
 
     fn snapshot(edit: impl FnOnce(&mut Config)) -> Snapshot {
@@ -142,8 +138,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::ChatCompletions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
         })
@@ -169,8 +164,7 @@ mod tests {
                         Api::OpenAi,
                         EndpointKind::ChatCompletions,
                         &[],
-                        "laptop",
-                        None,
+                        claim("laptop", None),
                         &HashMap::new(),
                     )
                     .unwrap()
@@ -185,8 +179,7 @@ mod tests {
                     Api::OpenAi,
                     EndpointKind::ChatCompletions,
                     &[],
-                    "laptop",
-                    None,
+                    claim("laptop", None),
                     &HashMap::new()
                 )
                 .is_none()
@@ -205,8 +198,7 @@ mod tests {
                     Api::OpenAi,
                     EndpointKind::ChatCompletions,
                     &[],
-                    "laptop",
-                    None,
+                    claim("laptop", None),
                     &HashMap::new(),
                 )
                 .unwrap()
@@ -231,8 +223,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::ChatCompletions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new()
             )
             .is_none()
@@ -244,8 +235,7 @@ mod tests {
                 Api::Anthropic,
                 EndpointKind::Messages,
                 &["a2".into()],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
             .is_none()
@@ -257,8 +247,7 @@ mod tests {
                 Api::Anthropic,
                 EndpointKind::Messages,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new()
             )
             .unwrap()
@@ -273,8 +262,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::ChatCompletions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new()
             )
             .is_none()
@@ -296,8 +284,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::Completions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
             .is_none()
@@ -309,8 +296,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::ChatCompletions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
             .is_some()
@@ -327,8 +313,7 @@ mod tests {
                 Api::Responses,
                 EndpointKind::Responses,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
             .is_none()
@@ -345,8 +330,7 @@ mod tests {
                 Api::Responses,
                 EndpointKind::Responses,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &HashMap::new(),
             )
             .unwrap()
@@ -367,8 +351,7 @@ mod tests {
                 Api::OpenAi,
                 EndpointKind::ChatCompletions,
                 &[],
-                "laptop",
-                None,
+                claim("laptop", None),
                 &sessions,
             )
             .unwrap()

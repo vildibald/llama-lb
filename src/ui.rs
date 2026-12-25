@@ -3,7 +3,7 @@
 use axum::{
     Router,
     body::Body,
-    extract::Path,
+    extract::{OriginalUri, Path},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -19,6 +19,7 @@ struct Files;
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
+        .route("/", get(home))
         // Relative, so that it also works when a proxy adds a path that this server does not know.
         .route("/admin", get(|| async { redirect("admin/") }))
         .route("/usage", get(|| async { redirect("usage/") }))
@@ -32,6 +33,16 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
                 |Path(path): Path<String>, headers: HeaderMap| async move { file(&path, &headers) },
             ),
         )
+}
+
+/// To the login. Below a base path, the URL may come without the slash at the end, and the link then
+/// has to repeat the last part.
+pub async fn home(OriginalUri(uri): OriginalUri) -> Response {
+    let to = match uri.path().rsplit('/').next() {
+        None | Some("") => "admin/".to_owned(),
+        Some(last) => format!("{last}/admin/"),
+    };
+    (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response()
 }
 
 fn redirect(to: &'static str) -> Response {
@@ -100,6 +111,19 @@ mod tests {
         }
         for path in ["/admin/nope.js", "/admin/../Cargo.toml", "/admin/api/nope"] {
             assert_eq!(server.get(path).await.status(), 404, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_root_leads_to_the_login() {
+        let server = TestServer::start(|c| c.server.public_base_path = "/a/llm".into()).await;
+        for (path, login) in [
+            ("/", "/admin/"),
+            ("/a/llm", "/a/llm/admin/"),
+            ("/a/llm/", "/a/llm/admin/"),
+        ] {
+            let page = server.get(path).await;
+            assert_eq!((page.status().as_u16(), page.url().path()), (200, login));
         }
     }
 

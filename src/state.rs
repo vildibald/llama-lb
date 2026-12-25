@@ -575,7 +575,7 @@ impl App {
     pub fn key_holder(&self, key: &str) -> Option<Caller> {
         let snapshot = self.live.snapshot();
         let key = snapshot.api_key(&api_key::hash(key))?.clone();
-        key.enabled.then_some(Caller { snapshot, key })
+        key.is_enabled().then_some(Caller { snapshot, key })
     }
 
     /// Notes that a key is in use, without making the request wait for the database.

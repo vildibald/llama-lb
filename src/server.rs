@@ -34,7 +34,11 @@ pub fn app(app: Arc<App>) -> Router {
     let routes = if base.is_empty() {
         routes
     } else {
-        routes.clone().nest(base, routes)
+        // Nesting leaves out the base path with a slash at the end.
+        routes
+            .clone()
+            .nest(base, routes)
+            .route(&format!("{base}/"), get(ui::home))
     };
     routes.with_state(app)
 }

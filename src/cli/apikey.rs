@@ -59,7 +59,7 @@ impl Command {
                 if let Some(max_slots) = max_slots {
                     fields.insert("max_slots".into(), json!(max_slots));
                 }
-                let (id, key) = keys::create(live, fields).await?;
+                let (id, key) = keys::create(live, None, fields).await?;
                 writeln!(out, "created {id}; this is the only time the key is shown:")?;
                 writeln!(out, "{key}")?;
             }
@@ -75,17 +75,25 @@ impl Command {
                         [
                             key.id.clone(),
                             key.name.clone(),
+                            key.user
+                                .as_ref()
+                                .map_or_else(|| "-".to_owned(), |user| user.username.clone()),
                             row.and_then(|r| r.key_prefix.clone())
                                 .map_or_else(|| "-".to_owned(), |prefix| prefix + "…"),
                             key.models.join(","),
-                            if key.enabled { "active" } else { "revoked" }.to_owned(),
+                            if key.is_enabled() {
+                                "active"
+                            } else {
+                                "revoked"
+                            }
+                            .to_owned(),
                             time(row.and_then(|r| r.last_used_at)),
                         ]
                     })
                     .collect();
                 table(
                     out,
-                    ["ID", "NAME", "KEY", "MODELS", "STATUS", "LAST USED"],
+                    ["ID", "NAME", "USER", "KEY", "MODELS", "STATUS", "LAST USED"],
                     &rows,
                 )?;
             }
