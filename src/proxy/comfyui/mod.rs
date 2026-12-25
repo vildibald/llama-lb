@@ -3,6 +3,10 @@
 //! `ComfyUI` knows no users: queue, history and files are shared by everyone. So every session of an
 //! API key stays on one server, where its uploads and results are, and sees only its own prompts.
 
+mod emulated;
+mod nodes;
+mod workflow;
+
 use std::{collections::HashSet, sync::Arc};
 
 use axum::{
@@ -34,7 +38,7 @@ use super::{
     videos::is_plain,
 };
 use crate::{
-    config::{Api, Backend, Model},
+    config::{Api, Backend, Engine, Model},
     db::{COMFYUI, MediaJob, now_ms},
     error::ApiError,
     jobs,
@@ -101,6 +105,11 @@ impl Visit {
             session,
             home,
         })
+    }
+
+    /// Whether llama-lb plays the server, because `WanGP` does the work.
+    fn is_emulated(&self) -> bool {
+        self.home.engine == Engine::Wan2gp
     }
 
     /// Sends a request to the home server.
@@ -300,12 +309,20 @@ async fn handle(
     let result = async {
         let visit = Visit::new(&app, &headers, &model).await?;
         let path = format!("/{path}");
-        let allowed = &visit.caller.snapshot.config().comfyui.allowed_paths;
+        // Those are for custom nodes of real servers.
+        let allowed = if visit.is_emulated() {
+            &[][..]
+        } else {
+            &visit.caller.snapshot.config().comfyui.allowed_paths
+        };
         let action = action(&method, &path, allowed).ok_or_else(|| {
             ApiError::Forbidden(format!("{method} {path} is not available through llama-lb"))
         })?;
         let body = read_bytes(&visit.caller, body).await?;
         let query = uri.query();
+        if visit.is_emulated() && action != Action::Prompt {
+            return emulated::handle(&visit, action, &path, query, &headers, body).await;
+        }
         match action {
             Action::Pass => pass(&visit, method, &path, query, &headers, body).await,
             Action::Prompt => prompt(visit, &body).await,
@@ -488,11 +505,16 @@ async fn start(
         return Err(media::refused(recording, error));
     };
     recording.sent_to(&home.id, &visit.model, RouteKind::Primary);
-    let sent = visit.send(Method::POST, "/api/prompt", |r| r.json(&body));
-    let upstream = match sent.await {
-        Ok(upstream) if upstream.status().is_success() => upstream,
+    let sent = if visit.is_emulated() {
+        emulated::queue(&visit, &body).await
+    } else {
+        let sent = visit.send(Method::POST, "/api/prompt", |r| r.json(&body));
+        sent.await.map(|sent| (sent, json!({"status": "pending"})))
+    };
+    let (upstream, state) = match sent {
+        Ok((upstream, state)) if upstream.status().is_success() => (upstream, state),
         // Usually the workflow is not valid, and the answer says why.
-        Ok(upstream) => return Ok(media::respond(upstream, choice.slot, recording)),
+        Ok((upstream, _)) => return Ok(media::respond(upstream, choice.slot, recording)),
         Err(error) => return Err(media::refused(recording, error)),
     };
     recording.record.status = upstream.status().as_u16();
@@ -512,9 +534,10 @@ async fn start(
         backend_base_url: home.base_url.clone(),
         requested_model: visit.model.clone(),
         session: visit.session.clone(),
-        job: json!({"status": "pending"}).into(),
+        job: state.into(),
         created_at: now_ms(),
         finished_at: None,
+        engine: home.engine.as_str().to_owned(),
     };
     if let Err(error) = app.db.add_media_job(&job).await {
         let error = database(&error);
@@ -681,6 +704,9 @@ async fn list_jobs(visit: &Visit, query: Option<&str>) -> Result<Response, ApiEr
 }
 
 async fn cancel(app: &App, job: &MediaJob) -> Result<bool, ApiError> {
+    if jobs::is_wan2gp(job) {
+        return emulated::cancel(app, job).await;
+    }
     let path = format!("/api/jobs/{}/cancel", job.id);
     app.jobs.removing(&job.id, "cancelled");
     let response = ask(app, job, Method::POST, &path, None).await?;
@@ -710,15 +736,21 @@ async fn socket(
 ) -> Response {
     let result = async {
         let visit = Visit::new(&app, &headers, &model).await?;
-        connect(&visit.home, uri.query()).await
-    };
-    match result.await {
-        Ok(upstream) => {
-            let shutdown = app.shutdown.subscribe();
-            upgrade.on_upgrade(move |client| relay(client, upstream, shutdown))
+        let shutdown = app.shutdown.subscribe();
+        if visit.is_emulated() {
+            let mut query = pairs(uri.query()).into_iter();
+            let id = query.find(|(name, id)| name == "clientId" && !id.is_empty());
+            let id = id.map(|(_, id)| id);
+            return Ok(
+                upgrade.on_upgrade(move |client| emulated::events(client, visit, id, shutdown))
+            );
         }
-        Err(error) => error.response(Api::ComfyUi),
-    }
+        let upstream = connect(&visit.home, uri.query()).await?;
+        Ok(upgrade.on_upgrade(move |client| relay(client, upstream, shutdown)))
+    };
+    result
+        .await
+        .unwrap_or_else(|error: ApiError| error.response(Api::ComfyUi))
 }
 
 async fn connect(home: &Backend, query: Option<&str>) -> Result<Upstream, ApiError> {
@@ -1023,6 +1055,7 @@ mod tests {
             job: json!({"status": "completed"}).into(),
             created_at: now_ms(),
             finished_at: Some(now_ms()),
+            engine: String::new(),
         };
         server.app.db.add_media_job(&job).await.unwrap();
         prompt(&server, OTHER).await;

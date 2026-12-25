@@ -10,34 +10,50 @@ use anyhow::Result;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::{
-    sync::oneshot,
+    sync::{broadcast, oneshot},
     time::{Instant, sleep},
 };
 
 use crate::{
-    config::Api,
+    config::{Api, Engine},
     db::{COMFYUI, MediaJob, now_ms},
     metrics::Recording,
     router::{RouteKind, SlotGuard},
     state::App,
 };
 
-const POLL_INTERVAL: Duration = if cfg!(test) {
+pub const POLL_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(20)
 } else {
     Duration::from_secs(2)
 };
-const POLL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const POLL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a backend may be out of reach before its jobs count as lost.
-const LOST_AFTER: Duration = if cfg!(test) {
+pub const LOST_AFTER: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
     Duration::from_mins(5)
 };
 
+/// How many states a slow listener can be behind.
+const NEWS: usize = 256;
+
 /// The jobs being followed.
-#[derive(Debug, Default)]
-pub struct Jobs(Mutex<HashMap<String, Running>>);
+#[derive(Debug)]
+pub struct Jobs {
+    running: Mutex<HashMap<String, Running>>,
+    /// Every new state of a job.
+    news: broadcast::Sender<Arc<Value>>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            running: Mutex::default(),
+            news: broadcast::channel(NEWS).0,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Running {
@@ -51,7 +67,7 @@ struct Running {
 
 impl Jobs {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The current state of a running job.
@@ -59,10 +75,34 @@ impl Jobs {
         self.lock().get(id).map(|job| job.latest.clone())
     }
 
+    fn add(&self, id: &str, job: Running) {
+        let news = Arc::new(job.latest.clone());
+        self.lock().insert(id.to_owned(), job);
+        // Usually nobody listens.
+        let _ = self.news.send(news);
+    }
+
     fn update(&self, id: &str, latest: Value) {
+        let news = Arc::new(latest.clone());
         if let Some(job) = self.lock().get_mut(id) {
             job.latest = latest;
         }
+        let _ = self.news.send(news);
+    }
+
+    /// Hears of every new state of any job.
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Value>> {
+        self.news.subscribe()
+    }
+
+    /// The states of the running jobs that are wanted.
+    pub fn states(&self, is_wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+        self.lock()
+            .values()
+            .map(|job| &job.latest)
+            .filter(|state| is_wanted(state))
+            .cloned()
+            .collect()
     }
 
     /// Call this before a client's wish to remove a job is passed on to the backend, which then
@@ -109,7 +149,7 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
         removed_as: None,
         _stop: stop,
     };
-    app.jobs.lock().insert(job.id.clone(), running);
+    app.jobs.add(&job.id, running);
     let app = Arc::clone(app);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
@@ -160,7 +200,9 @@ pub async fn resume(app: &Arc<App>) -> Result<()> {
 
 /// Asks the backend until the job has ended, and returns its last state.
 async fn follow(app: &App, job: &MediaJob) -> Value {
-    let path = if job.kind == COMFYUI {
+    let path = if is_wan2gp(job) {
+        format!("/jobs/{}", job.id)
+    } else if job.kind == COMFYUI {
         format!("/api/jobs/{}", job.id)
     } else {
         format!("/v1/videos/{}", job.id)
@@ -199,8 +241,29 @@ async fn follow(app: &App, job: &MediaJob) -> Value {
     }
 }
 
+/// Whether the backend of a job is `WanGP`, which speaks none of the formats of the clients.
+pub fn is_wan2gp(job: &MediaJob) -> bool {
+    job.engine == Engine::Wan2gp.as_str()
+}
+
 /// Shows a job under the name of the model the client asked for.
 fn for_client(state: &mut Value, job: &MediaJob) {
+    if is_wan2gp(job) {
+        let news = std::mem::replace(state, job.job.0.clone());
+        for field in ["status", "progress", "phase"] {
+            state[field] = news[field].clone();
+        }
+        if job.kind == COMFYUI {
+            state["files"] = news["files"].clone();
+        }
+        if has_ended(state) {
+            state["completed_at"] = (now_ms() / 1000).into();
+        }
+        if let Some(message) = news["error"]["message"].as_str() {
+            state["error"] = json!({"code": "generation_failed", "message": message});
+        }
+        return;
+    }
     if job.kind == COMFYUI {
         // Clients read it from ComfyUI, and with the whole workflow it is large.
         let message = &state["execution_error"]["exception_message"];
