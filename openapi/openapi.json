@@ -374,7 +374,7 @@
                 },
                 "capabilities": {
                   "type": "object",
-                  "description": "What an image model can do, as reported by Radiance. Absent for text models, and until the engine has reported it."
+                  "description": "What an image or video model can do, as reported by Radiance. Absent for text models, and until the engine has reported it."
                 }
               }
             }
@@ -1349,12 +1349,306 @@
         }
       }
     },
+    "/v1/videos": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "List the videos of this key",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Start a video (OpenAI)",
+        "externalDocs": {
+          "description": "OpenAI Videos",
+          "url": "https://platform.openai.com/docs/api-reference/videos"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The job, which holds a slot until it ends.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ClientServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/ClientGatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/videos/{id}": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Get the state of a video",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Cancel or delete a video",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The video is gone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/videos/{id}/content": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Download a video",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "variant",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "video",
+                "thumbnail"
+              ],
+              "default": "video"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
     "/v1/loras": {
       "get": {
         "tags": [
           "Client"
         ],
-        "summary": "List the adapters of an image model (Radiance)",
+        "summary": "List the adapters of an image or video model (Radiance)",
         "security": [
           {
             "ApiKeyAuth": []

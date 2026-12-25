@@ -233,6 +233,7 @@ pub struct Recording {
     pub meter: Meter,
     pub record: Record,
     finished: bool,
+    discarded: bool,
     /// The local slot this request holds, for live prompt-token display.
     slot: Option<(Arc<Usage>, u64)>,
     /// The last prompt-token count reported, so unchanged events are skipped.
@@ -263,6 +264,7 @@ impl Recording {
                 error: None,
             },
             finished: false,
+            discarded: false,
             slot: None,
             reported_prompt: None,
             reported_at: None,
@@ -331,10 +333,27 @@ impl Recording {
         self.finished = true;
         self.record.error = error;
     }
+
+    /// Continues the recording of a request that arrived before a restart.
+    pub fn started_at(&mut self, ts: i64) {
+        let ago = u64::try_from(now_ms() - ts).unwrap_or(0);
+        if let Some(arrived) = self.arrived.checked_sub(Duration::from_millis(ago)) {
+            self.arrived = arrived;
+            self.record.ts = ts;
+        }
+    }
+
+    /// Ends without a record, for a request that will be recorded later.
+    pub fn discard(mut self) {
+        self.discarded = true;
+    }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
+        if self.discarded {
+            return;
+        }
         let mut record = self.record.clone();
         if !self.finished {
             record.status = CLIENT_CLOSED;

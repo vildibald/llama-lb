@@ -2,6 +2,7 @@
 //! pictures.
 
 use std::{
+    collections::BTreeMap,
     io,
     sync::{Arc, Mutex},
     time::Duration,
@@ -34,6 +35,8 @@ struct Shared {
     /// The reasoning efforts the model accepts; any when `None`. `disabled` is thinking switched
     /// off.
     efforts: Mutex<Option<&'static [&'static str]>>,
+    /// The videos, by id.
+    videos: Mutex<BTreeMap<String, Value>>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
     hold: watch::Sender<bool>,
 }
@@ -66,6 +69,7 @@ impl Mock {
             }),
             health: Mutex::new((200, Value::Null)),
             efforts: Mutex::new(None),
+            videos: Mutex::default(),
             hold: watch::Sender::new(false),
         });
         let app = Router::new()
@@ -82,6 +86,9 @@ impl Mock {
             .route("/v1/images/generations", post(image))
             .route("/v1/images/edits", post(image))
             .route("/v1/images/mask", post(image))
+            .route("/v1/videos", post(create_video))
+            .route("/v1/videos/{id}", get(video).delete(delete_video))
+            .route("/v1/videos/{id}/content", get(video_content))
             .route("/v1/loras", get(loras))
             .route("/health", get(health))
             .route("/v1/models", get(async || "[]"))
@@ -126,6 +133,23 @@ impl Mock {
 
     pub fn fail_after(&self, requests: usize) {
         self.shared.behaviour.lock().unwrap().fail_after = requests;
+    }
+
+    /// Changes the status of all videos.
+    pub fn videos(&self, status: &str) {
+        for video in self.shared.videos.lock().unwrap().values_mut() {
+            video["status"] = status.into();
+        }
+    }
+
+    /// The ids of the videos it has.
+    pub fn video_ids(&self) -> Vec<String> {
+        self.shared.videos.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// What a restart does.
+    pub fn forget_videos(&self) {
+        self.shared.videos.lock().unwrap().clear();
     }
 
     /// Any other reasoning effort is rejected.
@@ -204,6 +228,42 @@ async fn image(
         return ([(header::CONTENT_TYPE, "text/event-stream")], event).into_response();
     }
     Json(json!({"created": 0, "data": [{"b64_json": PICTURE}]})).into_response()
+}
+
+async fn create_video(
+    State(shared): State<Arc<Shared>>,
+    uri: OriginalUri,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    let response = image(State(Arc::clone(&shared)), uri, headers, bytes).await;
+    if !response.status().is_success() {
+        return response;
+    }
+    let id = format!("video_{:032x}", rand::random::<u128>());
+    let video = json!({
+        "id": id, "object": "video", "model": "upstream", "status": "in_progress", "progress": 0,
+    });
+    shared.videos.lock().unwrap().insert(id, video.clone());
+    Json(video).into_response()
+}
+
+async fn video(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Response {
+    let video = shared.videos.lock().unwrap().get(&id).cloned();
+    video.map_or_else(
+        || StatusCode::NOT_FOUND.into_response(),
+        |video| Json(video).into_response(),
+    )
+}
+
+async fn delete_video(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> StatusCode {
+    let removed = shared.videos.lock().unwrap().remove(&id);
+    removed.map_or(StatusCode::NOT_FOUND, |_| StatusCode::OK)
+}
+
+async fn video_content(Path(id): Path<String>, OriginalUri(uri): OriginalUri) -> Response {
+    let body = format!("{id}?{}", uri.query().unwrap_or_default());
+    ([(header::CONTENT_TYPE, "video/mp4")], body).into_response()
 }
 
 const TOKENS: usize = 3;

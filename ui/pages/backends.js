@@ -43,7 +43,7 @@ export function backends(main, context) {
       { name: "base_url", label: "Address", type: "text", required: true, placeholder: "http://192.168.1.10:8080" },
       { name: "slots", label: "Slots", type: "number", min: 1, initial: 1, hint: "How many requests it handles at the same time." },
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
-      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images"], initial: ["openai", "anthropic"] },
+      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"] },
       { name: "upstream_model", label: "Model name on the backend", type: "text", hint: "Only if it differs from the model's name here." },
       { name: "api_key", label: "Key of the backend", type: "secret" },
       { name: "health_path", label: "Path of the health check", type: "text", initial: "/health", required: true },

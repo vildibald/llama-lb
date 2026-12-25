@@ -2,14 +2,14 @@
 
 A disabled model takes no requests and is no fallback; its backends get none.
 
-Every backend has a fixed number of slots. A request takes one slot from the moment it is sent until its answer is complete or the client disconnects. llama-lb does the counting itself, so nothing else may send requests to the backends.
+Every backend has a fixed number of slots. A request takes one slot from the moment it is sent until its answer is complete or the client disconnects. A video keeps its slot until it is rendered, see [media.md](media.md#videos). llama-lb does the counting itself, so nothing else may send requests to the backends.
 
 ## Order
 
 A request of a known session goes to the session's own backend, see [Sessions](#sessions). All others:
 
 1. **Requested model.** Among its backends with a free slot, the one with the lowest share of slots in use. If the shares are equal, the one with more free slots, then in turns.
-2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model. Image requests only fall back to models named in `fallback_order`, and never to OpenRouter.
+2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model. Image and video requests only fall back to models named in `fallback_order`, and never to OpenRouter.
 3. **Waiting.** With `routing.queue_wait_ms` set, llama-lb waits up to that long for a slot and tries steps 1 and 2 again on every slot that becomes free.
 4. **OpenRouter** (`route: openrouter`). Needs `routing.openrouter_fallback` and the API key's `openrouter_fallback`. The account is the key's `openrouter_account`, or else `openrouter.default_account`. The model is the key's `openrouter_model`, or else the account's `default_model`. Requests are passed on in the format of the client. This includes `POST /v1/responses`; see below for stored ones.
 5. **429** with `Retry-After: 1` when all slots are taken, or when the key is at its `max_slots` limit (after the queue wait and any OpenRouter fallback above), or **502** when no backend can be reached.

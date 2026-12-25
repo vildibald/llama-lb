@@ -1,4 +1,5 @@
-//! Image generation. Requests are JSON, or forms with pictures.
+//! Image generation, and what it shares with video generation. Requests are JSON, or forms with
+//! pictures.
 
 use std::{convert::Infallible, sync::Arc};
 
@@ -15,6 +16,7 @@ use http_body_util::LengthLimitError;
 use reqwest::multipart;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 use super::{
     forward::{
@@ -23,7 +25,7 @@ use super::{
     relay::{self, Format},
 };
 use crate::{
-    config::{Api, Model},
+    config::{Api, Backend, Model},
     error::ApiError,
     health,
     live::Snapshot,
@@ -63,7 +65,7 @@ fn images(path: &'static str) -> MethodRouter<Arc<App>> {
     )
 }
 
-/// What the engines say about a model that makes pictures.
+/// What the engines say about a model that makes pictures or videos.
 pub fn capabilities(snapshot: &Snapshot, model: &Model) -> Option<Value> {
     snapshot
         .backends()
@@ -76,7 +78,7 @@ pub fn capabilities(snapshot: &Snapshot, model: &Model) -> Option<Value> {
 
 /// One field or file of a form.
 #[derive(Debug, Clone)]
-struct Part {
+pub struct Part {
     name: String,
     file_name: Option<String>,
     content_type: Option<String>,
@@ -85,13 +87,13 @@ struct Part {
 
 /// A request body, of which only the model's name is changed.
 #[derive(Debug)]
-enum MediaBody {
+pub enum MediaBody {
     Json(Map<String, Value>),
     Form(Vec<Part>),
 }
 
 impl MediaBody {
-    async fn read(caller: &Caller, headers: &HeaderMap, body: Body) -> Result<Self, ApiError> {
+    pub async fn read(caller: &Caller, headers: &HeaderMap, body: Body) -> Result<Self, ApiError> {
         let limit = caller.snapshot.config().server.max_body_mb << 20;
         let bytes = to_bytes(body, limit).await.map_err(|error| {
             if error.into_inner().is::<LengthLimitError>() {
@@ -134,7 +136,7 @@ impl MediaBody {
     }
 
     /// The value of a text field.
-    fn text(&self, name: &str) -> Option<&str> {
+    pub fn text(&self, name: &str) -> Option<&str> {
         match self {
             Self::Json(body) => body.get(name)?.as_str(),
             Self::Form(parts) => {
@@ -207,25 +209,43 @@ async fn forward(
     if let Some(name) = body.text("model") {
         recording.requested_model(name);
     }
-    match generate(app, &caller, endpoint, headers, body, &mut recording).await {
-        Ok((upstream, slot)) => Ok(respond(upstream, slot, recording)),
-        Err(error) => {
-            recording.record.status = error.status().as_u16();
-            recording.finish(Some(error.message()));
-            Err(error)
-        }
+    match generate(app, &caller, endpoint, headers, body, &mut recording, None).await {
+        Ok((upstream, slot, _)) => Ok(respond(upstream, slot, recording)),
+        Err(error) => Err(refused(recording, error)),
+    }
+}
+
+/// Records why a request got no answer from a backend.
+pub fn refused(mut recording: Recording, error: ApiError) -> ApiError {
+    recording.record.status = error.status().as_u16();
+    recording.finish(Some(error.message()));
+    error
+}
+
+/// Its sender is dropped when the client leaves.
+pub type Client = watch::Receiver<()>;
+
+async fn gone(client: &mut Option<Client>) {
+    match client {
+        // Nothing is ever sent.
+        Some(client) => while client.changed().await.is_ok() {},
+        None => std::future::pending().await,
     }
 }
 
 /// Finds a backend that answers. There is no `OpenRouter` fallback, whose accounts name a text model.
-async fn generate(
+///
+/// `client` is for requests that start a job and are handled apart from the connection: they are
+/// given up only while they wait for a slot, and not sent twice once a backend may have the job.
+pub async fn generate(
     app: &App,
     caller: &Caller,
     endpoint: Endpoint,
     headers: &HeaderMap,
     mut body: MediaBody,
     recording: &mut Recording,
-) -> Result<(reqwest::Response, SlotGuard), ApiError> {
+    mut client: Option<Client>,
+) -> Result<(reqwest::Response, SlotGuard, Backend), ApiError> {
     let model = model_named(caller, body.text("model"))?;
     let config = caller.snapshot.config();
     let max_attempts = config.routing.max_attempts as usize;
@@ -239,7 +259,14 @@ async fn generate(
     );
     let mut failure = None;
     while plan.tried.len() < max_attempts {
-        let Some(choice) = plan.next().await else {
+        let choice = tokio::select! {
+            biased;
+            () = gone(&mut client) => {
+                return Err(ApiError::BadRequest("the client disconnected".to_owned()));
+            }
+            choice = plan.next() => choice,
+        };
+        let Some(choice) = choice else {
             break;
         };
         let target = Target::local(choice.backend, endpoint);
@@ -247,7 +274,7 @@ async fn generate(
         body.set_model(target.model);
         let request = body.attach(app.http.post(&target.url))?;
         let error = match send_request(request, &target, headers).await {
-            Ok(response) => return Ok((response, choice.slot)),
+            Ok(response) => return Ok((response, choice.slot, choice.backend.clone())),
             Err(error) => error,
         };
         tracing::warn!(to = target.name, "request failed: {error}");
@@ -256,9 +283,13 @@ async fn generate(
         {
             health::report(app, choice.slot.pool(), &Err(reason.clone())).await;
         }
-        let timed_out = matches!(error, SendError::TimedOut);
+        let is_final = match error {
+            SendError::TimedOut => true,
+            SendError::Lost(_) => client.is_some(),
+            SendError::Connect(_) | SendError::Status(_) => false,
+        };
         failure = Some(error);
-        if timed_out {
+        if is_final {
             break;
         }
         plan.tried.push(choice.backend.id.clone());
@@ -270,7 +301,7 @@ async fn generate(
     })
 }
 
-fn respond(upstream: reqwest::Response, slot: SlotGuard, mut recording: Recording) -> Response {
+pub fn respond(upstream: reqwest::Response, slot: SlotGuard, mut recording: Recording) -> Response {
     let record = &mut recording.record;
     record.status = upstream.status().as_u16();
     let mut response = head(
@@ -313,13 +344,10 @@ async fn list_loras(
     let caller = app.authenticate(headers)?;
     let model = model_named(&caller, model)?;
     let mut result = Err(unavailable(model));
-    for (backend, _) in router::candidates(
-        &caller.snapshot,
-        &model.name,
-        endpoint.api,
-        endpoint.kind,
-        &[],
-    ) {
+    let backends = [Api::Images, Api::Videos]
+        .into_iter()
+        .flat_map(|api| router::candidates(&caller.snapshot, &model.name, api, endpoint.kind, &[]));
+    for (backend, _) in backends {
         let target = Target::local(backend, endpoint);
         let request = app.http.get(&target.url).query(&[("model", target.model)]);
         match send_request(request, &target, headers).await {

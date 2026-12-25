@@ -26,6 +26,7 @@ pub enum EndpointKind {
     Messages,
     CountTokens,
     Images,
+    Videos,
 }
 
 /// How a request came to its target.

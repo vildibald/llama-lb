@@ -281,6 +281,11 @@ impl Db {
                 "DELETE FROM request_log WHERE finished_at < ?",
                 before(log_days),
             ),
+            // Unfinished jobs have no such time and stay.
+            (
+                "DELETE FROM media_job WHERE finished_at < ?",
+                before(log_days),
+            ),
             (
                 "DELETE FROM perf_minute WHERE minute < ?",
                 before(stats_days),
