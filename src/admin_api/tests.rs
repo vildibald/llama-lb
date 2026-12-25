@@ -103,6 +103,30 @@ async fn a_changed_backend_is_used_at_once_and_can_be_reset() {
 }
 
 #[tokio::test]
+async fn backend_tags_are_shown_with_their_defaults_and_can_be_set() {
+    let admin = Admin::start().await;
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["input"], json!(["text", "image"]));
+    assert_eq!(backend["output"], json!(["text"]));
+
+    let patch = json!({"input": ["audio", "text"], "output": ["text", "audio"]});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["input"], json!(["text", "audio"]));
+    assert_eq!(backend["output"], json!(["text", "audio"]));
+
+    let patch = json!({"input": ["smell"]});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 422);
+
+    // None at all means the default again.
+    let patch = json!({"input": [], "output": []});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["input"], json!(["text", "image"]));
+    assert_eq!(backend["output"], json!(["text"]));
+}
+
+#[tokio::test]
 async fn items_are_created_and_deleted() {
     let admin = Admin::start().await;
     let backend = json!({"id": "c1", "model": "model-c", "base_url": "http://c", "slots": 1});

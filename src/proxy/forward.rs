@@ -20,6 +20,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     effort::{self, Effort, Step},
+    modality,
     relay::{self, Format},
     responses,
 };
@@ -319,7 +320,8 @@ async fn generate(
         endpoint.api,
         endpoint.kind,
         session,
-    );
+    )
+    .requiring(modality::of_text(&body));
     if let Some(backend) = stateful.and_then(|state| state.backend_id.as_deref()) {
         plan = plan.with_pinned_backend(backend.to_owned());
         if Target::openrouter(caller, endpoint).is_some() {
@@ -404,7 +406,7 @@ async fn generate(
     Err(match failure {
         Some(error) => error.for_client(model),
         None if plan.is_only_full() => ApiError::Busy,
-        None => unavailable(model),
+        None => plan.unsupported().unwrap_or_else(|| unavailable(model)),
     })
 }
 
@@ -2444,7 +2446,8 @@ async fn admit_background(
         endpoint.api,
         endpoint.kind,
         session,
-    );
+    )
+    .requiring(modality::of_text(body));
     let fallback = Target::openrouter(caller, endpoint).is_some();
     if let Some(backend) = state.backend_id.as_deref() {
         plan = plan.with_pinned_backend(backend.to_owned());
@@ -2460,7 +2463,7 @@ async fn admit_background(
         return Err(if plan.is_only_full() {
             ApiError::Busy
         } else {
-            unavailable(model)
+            plan.unsupported().unwrap_or_else(|| unavailable(model))
         });
     };
     Ok(Some(Admission {

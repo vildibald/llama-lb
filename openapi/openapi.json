@@ -448,6 +448,22 @@
               "type": "string"
             }
           },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain.",
+            "items": {
+              "type": "string",
+              "enum": ["text", "image", "audio", "video"]
+            }
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain.",
+            "items": {
+              "type": "string",
+              "enum": ["text", "image", "audio", "video"]
+            }
+          },
           "engine": {
             "type": "string"
           },

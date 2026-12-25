@@ -5,6 +5,7 @@ pub mod effort;
 mod forward;
 mod mcp;
 mod media;
+mod modality;
 // The relay's Responses capture remains self-contained for its tests. Forwarding
 // uses the forward-local capture so terminal persistence can fail closed.
 #[allow(dead_code)]
@@ -163,11 +164,14 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         })
         .flat_map(|model| {
             let capabilities = media::capabilities(&caller.snapshot, model);
+            let (input, output) = modality::of_model(&caller.snapshot, model);
             std::iter::once(&model.name)
                 .chain(&model.aliases)
                 .map(move |id| {
-                    let mut entry =
-                        json!({"id": id, "object": "model", "created": 0, "owned_by": "llama-lb"});
+                    let mut entry = json!({
+                        "id": id, "object": "model", "created": 0, "owned_by": "llama-lb",
+                        "input_modalities": input, "output_modalities": output,
+                    });
                     if let Some(capabilities) = &capabilities {
                         entry["capabilities"] = capabilities.clone();
                     }

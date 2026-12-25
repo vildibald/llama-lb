@@ -10,7 +10,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{Api, Config, OpenRouterAccount, Secret},
+    config::{Api, Config, Modality, OpenRouterAccount, Secret},
     db::{
         ApiKeyRow, Change, Kind, NewConversation, NewConversationItem, NewResponse,
         NewResponseItem, Override,
@@ -3177,7 +3177,14 @@ async fn conversation_initial_items_are_replayed() {
 #[tokio::test]
 async fn conversation_replays_stored_audio_and_hosted_items_directly() {
     let mock = Mock::start().await;
-    let server = with_responses_backends([&mock; 3]).await;
+    let server = TestServer::start(|c| {
+        for backend in &mut c.backends {
+            backend.base_url = mock.url();
+            backend.api.push(Api::Responses);
+            backend.input = [Modality::Text, Modality::Audio].into();
+        }
+    })
+    .await;
     let audio = json!({
         "id": "audio-1",
         "type": "message",
@@ -6030,4 +6037,69 @@ async fn a_session_moves_for_good_when_its_backend_refuses_the_connection() {
     assert!(pool.health.is_down());
     pool.health.set(&Ok(()));
     assert_eq!(session_target(&server, session, &body).await, "a2");
+}
+
+fn picture_chat(model: &str) -> Value {
+    json!({"model": model, "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]}]})
+}
+
+fn sound_chat(model: &str) -> Value {
+    json!({"model": model, "messages": [{"role": "user", "content": [
+        {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+    ]}]})
+}
+
+#[tokio::test]
+async fn requests_go_only_to_backends_tagged_for_their_content() {
+    let (first, second) = (Mock::start().await, Mock::start().await);
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.backends[0].base_url = first.url();
+        c.backends[0].input = [Modality::Text].into();
+        c.backends[1].base_url = second.url();
+        c.backends[2].input = [Modality::Text].into();
+    })
+    .await;
+    for _ in 0..3 {
+        let response = server
+            .post("/v1/chat/completions", &picture_chat("model-a"))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+    }
+    assert!(first.requests().is_empty());
+
+    // Another model stands in only if it can take the content.
+    let response = server
+        .post("/v1/chat/completions", &picture_chat("model-b"))
+        .await;
+    assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+
+    let response = server
+        .post("/v1/chat/completions", &sound_chat("model-a"))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body["error"]["message"],
+        "no backend of \"model-a\" accepts audio input"
+    );
+}
+
+#[tokio::test]
+async fn lists_what_the_backends_of_a_model_take_and_make() {
+    let server = TestServer::start(|c| {
+        c.backends[1].input = [Modality::Audio].into();
+    })
+    .await;
+    let body: Value = server.get("/v1/models").await.json().await.unwrap();
+    let data = &body["data"];
+    assert_eq!(
+        data[0]["input_modalities"],
+        json!(["text", "image", "audio"])
+    );
+    assert_eq!(data[0]["output_modalities"], json!(["text"]));
+    assert_eq!(data[2]["input_modalities"], json!(["text", "image"]));
 }

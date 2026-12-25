@@ -136,24 +136,30 @@ impl Config {
             if backend.slots == 0 {
                 out.push(format!("{at}.slots: must be at least 1"));
             }
-            if backend.api.is_empty() {
-                out.push(format!("{at}.api: needs at least one format"));
+            if !backend.engine.has_comfyui_api() {
+                if backend.api.contains(&Api::ComfyUi) {
+                    out.push(format!(
+                        "{at}.api: comfyui is not a format, set engine: comfyui"
+                    ));
+                } else if backend.api.is_empty() {
+                    out.push(format!("{at}.api: needs at least one format"));
+                }
             }
             if !backend.health_path.starts_with('/') {
                 out.push(format!("{at}.health_path: must start with /"));
             }
             if backend.engine == Engine::Wan2gp {
-                for api in backend.api.iter().filter(|api| !api.is_media()) {
+                for api in backend.formats().filter(|api| !api.is_media()) {
                     out.push(format!("{at}.api: WanGP has no {}", api.as_str()));
                 }
                 // A workflow for one of them does not work on the other.
-                if self.backends.iter().any(|other| {
-                    other.engine != Engine::Wan2gp
-                        && other.model == backend.model
-                        && [backend, other].map(|b| b.api.contains(&Api::ComfyUi)) == [true; 2]
-                }) {
+                if self
+                    .backends
+                    .iter()
+                    .any(|other| other.engine == Engine::ComfyUi && other.model == backend.model)
+                {
                     out.push(format!(
-                        "{at}.api: comfyui needs another model than that of ComfyUI servers"
+                        "{at}.model: needs another model than that of ComfyUI servers"
                     ));
                 }
             }
@@ -299,11 +305,14 @@ mod tests {
             => "backends.b1.api: WanGP has no openai", "backends.b1.api: WanGP has no anthropic";
         wan2gp_among_comfyui_servers: |c| {
             for backend in &mut c.backends[..2] {
-                backend.api = vec![crate::config::Api::ComfyUi];
+                backend.engine = crate::config::Engine::ComfyUi;
             }
             c.backends[0].engine = crate::config::Engine::Wan2gp;
+            c.backends[0].api = vec![crate::config::Api::Images];
         }
-            => "backends.a1.api: comfyui needs another model than that of ComfyUI servers";
+            => "backends.a1.model: needs another model than that of ComfyUI servers";
+        comfyui_as_format: |c| c.backends[0].api = vec![crate::config::Api::ComfyUi]
+            => "backends.a1.api: comfyui is not a format, set engine: comfyui";
         relative_health_path: |c| c.backends[0].health_path = "health".into()
             => "backends.a1.health_path: must start with /";
         account_without_key: |c| c.openrouter.accounts[0].api_key = None

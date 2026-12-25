@@ -17,13 +17,13 @@ backends:
     base_url: http://10.0.0.24:7990
     engine: wan2gp
     upstream_model: ltx2_22B_distilled   # WanGP's model_type
-    api: [videos, comfyui]
+    api: [videos]
     api_key: ${WAN_KEY}                  # LLAMA_LB_WAN2GP_KEY
     slots: 1
 ```
 
 - `upstream_model` is the `model_type` in WanGP's settings files. `/v1/models` shows what the model can do.
-- `api` can have `images`, `videos` and `comfyui`, whichever the model makes. WanGP does not answer chats.
+- `api` can have `images` and `videos`, whichever the model makes. WanGP does not answer chats.
 - WanGP does one job at a time, so `slots` is the length of its queue. Several models of one WanGP are several backends, which wait for each other there. Jobs from WanGP's own interface make them wait too.
 - `server.request_timeout_secs` does not limit the wait for a picture, but clients and reverse proxies may have limits of their own.
 
@@ -49,7 +49,7 @@ A picture job is cancelled when its client leaves. The files stay in WanGP's out
 
 ## ComfyUI
 
-With `comfyui` in `api`, clients of ComfyUI's API use `http://llama-lb.example:8080/comfyui/wan-video` as their server, with an API key as Bearer token or as password. There is no ComfyUI behind it: llama-lb reads the workflow, and WanGP does the work. That is possible for the usual workflows with one sampler and one output, made of these nodes:
+Clients of ComfyUI's API use `http://llama-lb.example:8080/comfyui/wan-video` as their server, with an API key as Bearer token or as password. There is no ComfyUI behind it: llama-lb reads the workflow, and WanGP does the work. That is possible for the usual workflows with one sampler and one output, made of these nodes:
 
 | | |
 |---|---|

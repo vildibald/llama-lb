@@ -4,6 +4,7 @@ import { entries } from "../entries.js";
 import { onOverview } from "../live.js";
 import { state } from "./dashboard.js";
 
+const MODALITIES = ["text", "image", "audio", "video"];
 const ENGINES = [["generic", "Other"], ["basalt", "basalt"], ["radiance", "radiance"], ["strata", "strata"], ["comfyui", "ComfyUI"], ["wan2gp", "WanGP"]];
 
 export function backends(main, context) {
@@ -35,6 +36,7 @@ export function backends(main, context) {
       { title: "Backend", cell: (b) => b.id },
       { title: "Model", cell: (b) => b.model },
       { title: "State", cell: (b) => h("span", { "data-live": b.id }, "–") },
+      { title: "Takes → makes", cell: (b) => `${b.input.join(", ")} → ${b.output.join(", ")}` },
       { title: "Address", cell: (b) => b.base_url },
     ],
     fields: ({ models }, item) => [
@@ -43,7 +45,9 @@ export function backends(main, context) {
       { name: "base_url", label: "Address", type: "text", required: true, placeholder: "http://192.168.1.10:8080" },
       { name: "slots", label: "Slots", type: "number", min: 1, initial: 1, hint: "How many requests it handles at the same time." },
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
-      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos", "comfyui"], initial: ["openai", "anthropic"] },
+      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"], hint: "ComfyUI servers need none. ComfyUI and WanGP serve ComfyUI's API by themselves." },
+      { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain. Nothing checked: the preset of the engine, text and image." },
+      { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: the preset of the engine. ComfyUI and WanGP make image and video, the others what their formats say." },
       { name: "upstream_model", label: "Model name on the backend", type: "text", hint: "Only if it differs from the model's name here." },
       { name: "api_key", label: "Key of the backend", type: "secret" },
       { name: "health_path", label: "Path of the health check", type: "text", initial: "/health", required: true },

@@ -20,6 +20,8 @@ backends:
     slots: 1
 ```
 
+A backend that takes videos, such as a video upscaler, needs `input: [text, image, video]`, see [routing.md](routing.md#input-and-output).
+
 Set `api` to `[images]` or `[videos]`, or to both for a model that serves both, such as an upscaler. Without it, a backend counts as a text model and gets chats. `minimax-h3` needs an entry in `models` too.
 
 | Endpoint | |
@@ -82,7 +84,6 @@ backends:
     model: comfy
     base_url: http://10.0.0.23:8188
     engine: comfyui
-    api: [comfyui]
     slots: 4
 comfyui:
   allowed_paths: [/api/etn/]   # for Krita AI Diffusion

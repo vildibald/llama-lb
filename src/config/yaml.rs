@@ -133,6 +133,9 @@ mod tests {
         assert_eq!(config.server.log_format, LogFormat::Json);
         assert_eq!(config.backends[0].engine, Engine::Radiance);
         assert_eq!(config.backends[0].api, [Api::OpenAi, Api::Anthropic]);
+        // a2 sets no tags.
+        let backend = &config.backends[1];
+        assert!(backend.input.is_empty() && backend.output.is_empty());
     }
 
     #[test]
