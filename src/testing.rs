@@ -18,7 +18,7 @@ use crate::{
     state::App,
 };
 
-pub use mock::Mock;
+pub use mock::{Mock, PICTURE};
 
 /// The API key of the test config.
 pub const KEY: &str = "test";

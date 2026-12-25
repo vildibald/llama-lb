@@ -221,6 +221,8 @@ pub enum Api {
     OpenAi,
     Anthropic,
     Responses,
+    /// Image generation: `/v1/images/*`.
+    Images,
 }
 
 impl Api {
@@ -229,7 +231,19 @@ impl Api {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
             Self::Responses => "responses",
+            Self::Images => "images",
         }
+    }
+
+    /// Whether this format carries pictures rather than text. Models are not interchangeable there.
+    pub const fn is_media(self) -> bool {
+        matches!(self, Self::Images)
+    }
+}
+
+impl Backend {
+    pub fn serves_media(&self) -> bool {
+        self.api.iter().any(|api| api.is_media())
     }
 }
 

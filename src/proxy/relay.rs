@@ -39,6 +39,11 @@ pub enum Format {
         /// before the last chunk is passed on.
         held: Bytes,
     },
+    /// Passed on unread: pictures are large and say nothing about speed.
+    Opaque {
+        /// As in `Whole`.
+        held: Bytes,
+    },
 }
 
 impl Format {
@@ -47,6 +52,10 @@ impl Format {
             collected: Vec::new(),
             held: Bytes::new(),
         }
+    }
+
+    pub const fn opaque() -> Self {
+        Self::Opaque { held: Bytes::new() }
     }
 }
 
@@ -616,6 +625,7 @@ impl<S> Relay<S> {
                 }
                 std::mem::replace(held, chunk)
             }
+            Format::Opaque { held } => std::mem::replace(held, chunk),
             Format::Events {
                 splitter,
                 hide_usage,
@@ -661,6 +671,7 @@ impl<S> Relay<S> {
                 }
                 std::mem::take(held)
             }
+            Format::Opaque { held } => std::mem::take(held),
             Format::Events { splitter, .. } => splitter.finish().into(),
             Format::Responses { splitter, capture } => {
                 let rest = splitter.finish();

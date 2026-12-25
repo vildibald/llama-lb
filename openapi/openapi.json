@@ -371,6 +371,10 @@
                 },
                 "owned_by": {
                   "type": "string"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "description": "What an image model can do, as reported by Radiance. Absent for text models, and until the engine has reported it."
                 }
               }
             }
@@ -1118,6 +1122,279 @@
           },
           "504": {
             "$ref": "#/components/responses/ClientGatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/images/generations": {
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Generate images (OpenAI)",
+        "externalDocs": {
+          "description": "OpenAI Images",
+          "url": "https://platform.openai.com/docs/api-reference/images"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pictures, or an SSE stream.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ClientServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/ClientGatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/images/edits": {
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Edit images (OpenAI)",
+        "externalDocs": {
+          "description": "OpenAI Images",
+          "url": "https://platform.openai.com/docs/api-reference/images"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pictures, or an SSE stream.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ClientServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/ClientGatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/images/mask": {
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Cut out the subject of an image (Radiance)",
+        "externalDocs": {
+          "description": "OpenAI Images",
+          "url": "https://platform.openai.com/docs/api-reference/images"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pictures, or an SSE stream.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ClientServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/ClientGatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/loras": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "List the adapters of an image model (Radiance)",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The adapters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }

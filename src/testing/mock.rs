@@ -1,4 +1,5 @@
-//! A stand-in for an engine, which speaks the OpenAI, Anthropic, and Responses formats.
+//! A stand-in for an engine, which speaks the OpenAI, Anthropic, and Responses formats and makes
+//! pictures.
 
 use std::{
     io,
@@ -9,7 +10,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{OriginalUri, State},
+    extract::{DefaultBodyLimit, OriginalUri, Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -78,8 +79,14 @@ impl Mock {
                 "/v1/messages/count_tokens",
                 post(async || Json(json!({"input_tokens": 10}))),
             )
+            .route("/v1/images/generations", post(image))
+            .route("/v1/images/edits", post(image))
+            .route("/v1/images/mask", post(image))
+            .route("/v1/loras", get(loras))
             .route("/health", get(health))
             .route("/v1/models", get(async || "[]"))
+            .route("/v1/models/{*id}", get(card))
+            .layer(DefaultBodyLimit::disable())
             .with_state(Arc::clone(&shared));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -141,6 +148,62 @@ impl Drop for Mock {
 async fn health(State(shared): State<Arc<Shared>>) -> Response {
     let (status, body) = shared.health.lock().unwrap().clone();
     (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+}
+
+/// The picture every image request is answered with.
+pub const PICTURE: &str = "cGljdHVyZQ==";
+
+async fn card(Path(id): Path<String>) -> Json<Value> {
+    Json(json!({"id": id, "capabilities": {"image_generation": true, "described": id}}))
+}
+
+async fn loras(OriginalUri(uri): OriginalUri) -> Json<Value> {
+    Json(json!({"object": "list", "data": [], "query": uri.query()}))
+}
+
+/// Keeps a form as a list of its parts.
+async fn image(
+    State(shared): State<Arc<Shared>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    let content_type = headers[header::CONTENT_TYPE].to_str().unwrap();
+    let body = if let Ok(boundary) = multer::parse_boundary(content_type) {
+        let bytes = stream::iter([Ok::<_, io::Error>(bytes)]);
+        let mut form = multer::Multipart::new(bytes, boundary);
+        let mut parts = Vec::new();
+        while let Some(field) = form.next_field().await.unwrap() {
+            let (name, file) = (field.name().map(str::to_owned), field.file_name());
+            let (file, kind) = (
+                file.map(str::to_owned),
+                field.content_type().map(ToString::to_string),
+            );
+            let data = field.bytes().await.unwrap().to_vec();
+            parts.push(json!({"name": name, "file": file, "type": kind, "data": data}));
+        }
+        Value::Array(parts)
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let streamed = body["stream"] == true;
+    shared.seen.lock().unwrap().push(Seen {
+        path: uri.path().to_owned(),
+        headers,
+        body,
+    });
+    let behaviour = *shared.behaviour.lock().unwrap();
+    if behaviour.status != 200 {
+        let status = StatusCode::from_u16(behaviour.status).unwrap();
+        return (status, "mock error").into_response();
+    }
+    released(&shared).await;
+    if streamed {
+        let event = json!({"type": "image_generation.completed", "b64_json": PICTURE});
+        let event = format!("event: image_generation.completed\ndata: {event}\n\n");
+        return ([(header::CONTENT_TYPE, "text/event-stream")], event).into_response();
+    }
+    Json(json!({"created": 0, "data": [{"b64_json": PICTURE}]})).into_response()
 }
 
 const TOKENS: usize = 3;

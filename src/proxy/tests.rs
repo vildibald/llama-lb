@@ -62,6 +62,14 @@ async fn accepts_the_key_in_both_headers_only_when_valid() {
             format!("Basic {KEY}"),
             StatusCode::UNAUTHORIZED,
         ),
+        // user:test, test: and user:wrong
+        ("authorization", "Basic dXNlcjp0ZXN0".into(), StatusCode::OK),
+        ("authorization", "Basic dGVzdDo=".into(), StatusCode::OK),
+        (
+            "authorization",
+            "Basic dXNlcjp3cm9uZw==".into(),
+            StatusCode::UNAUTHORIZED,
+        ),
         ("x-other", KEY.to_owned(), StatusCode::UNAUTHORIZED),
     ] {
         let request = server.http.get(server.url("/v1/models"));

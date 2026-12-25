@@ -247,6 +247,10 @@ impl<'a> Plan<'a> {
         if !config.routing.model_fallback || !self.key.allow_model_fallback {
             return models;
         }
+        // Sizes, steps and adapters fit one media model only, so another one has to be named.
+        if self.api.is_media() && self.model.fallback_order.is_empty() {
+            return models;
+        }
         let mut fallback: Vec<&str> = if self.model.fallback_order.is_empty() {
             let others = self.snapshot.enabled_models().map(|m| m.name.as_str());
             others.filter(|name| *name != self.model.name).collect()
