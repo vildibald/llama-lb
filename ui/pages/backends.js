@@ -24,6 +24,7 @@ export function backends(main, context) {
 
   return entries(main, context, {
     path: "backends",
+    kind: "backend",
     id: "id",
     noun: "backend",
     load: async (signal) => {

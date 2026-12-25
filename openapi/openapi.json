@@ -412,6 +412,9 @@
           },
           "ttft_ms": {
             "$ref": "#/components/schemas/Stats"
+          },
+          "summed": {
+            "$ref": "#/components/schemas/Summed"
           }
         }
       },
@@ -469,6 +472,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "A disabled model is not offered to clients."
           },
           "origin": {
             "$ref": "#/components/schemas/Origin"
@@ -625,6 +633,9 @@
                 },
                 "speeds": {
                   "$ref": "#/components/schemas/Speeds"
+                },
+                "model_enabled": {
+                  "type": "boolean"
                 }
               }
             }
@@ -690,7 +701,7 @@
       },
       "SlotPrompt": {
         "type": "object",
-        "description": "One slot in use. prompt_tokens is null until the engine reports it (early for Anthropic, at the end for most OpenAI streams).",
+        "description": "One slot in use, oldest first. Numbers are null until they are known.",
         "properties": {
           "api_key_id": {
             "type": "string"
@@ -709,6 +720,36 @@
               "integer",
               "null"
             ]
+          },
+          "started_at": {
+            "type": "integer",
+            "description": "Unix milliseconds."
+          },
+          "completion_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prefill_tps": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "tg_tps": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "prefill_estimated": {
+            "type": "boolean",
+            "description": "llama-lb worked the speed out; the engine did not report it."
+          },
+          "tg_estimated": {
+            "type": "boolean",
+            "description": "llama-lb counted the generated pieces; the engine did not report the speed."
           }
         }
       },
@@ -862,6 +903,24 @@
                 "type": "string"
               }
             }
+          }
+        }
+      },
+      "Summed": {
+        "type": "object",
+        "description": "Speeds of requests that ran at the same moment added up, averaged over the time at least one ran, in tokens per second.",
+        "properties": {
+          "prefill": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "tg": {
+            "type": [
+              "number",
+              "null"
+            ]
           }
         }
       }
@@ -3177,6 +3236,81 @@
         }
       }
     },
+    "/admin/api/config/diff": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "What the database changes compared with the YAML file",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per model, backend, OpenRouter account, API key and settings section that differs. Secrets are masked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "model",
+                              "backend",
+                              "openrouter_account",
+                              "api_key",
+                              "settings"
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "changed",
+                              "added",
+                              "deleted"
+                            ]
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "field": {
+                                  "type": "string"
+                                },
+                                "yaml": {},
+                                "current": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
     "/admin/api/overview": {
       "get": {
         "tags": [
@@ -3307,6 +3441,162 @@
                       "items": {
                         "type": "object"
                       }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/admin/api/throughput": {
+      "get": {
+        "tags": [
+          "Monitoring"
+        ],
+        "summary": "Summed speeds over time, from the request log",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "backend",
+                "model"
+              ]
+            },
+            "description": "One line per backend (the default) or per model."
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lines and the total of all local backends.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "period": {
+                      "type": "object"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "target": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "points": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "ts": {
+                                  "type": "integer"
+                                },
+                                "prefill": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "tg": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "overall": {
+                            "$ref": "#/components/schemas/Summed"
+                          }
+                        }
+                      }
+                    },
+                    "total": {
+                      "type": "object",
+                      "properties": {
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "ts": {
+                                "type": "integer"
+                              },
+                              "prefill": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "tg": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "overall": {
+                          "$ref": "#/components/schemas/Summed"
+                        }
+                      }
+                    },
+                    "kept_from": {
+                      "type": "integer",
+                      "description": "The request log goes back to about this time."
                     }
                   }
                 }

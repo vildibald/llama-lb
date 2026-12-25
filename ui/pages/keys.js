@@ -22,6 +22,7 @@ function created({ id, key }) {
 export function keys(main, context) {
   return entries(main, context, {
     path: "keys",
+    kind: "api_key",
     id: "id",
     noun: "API key",
     load: async (signal) => {

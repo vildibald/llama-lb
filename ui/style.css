@@ -219,3 +219,14 @@ button { flex: none; }
 pre { margin: 8px 0 0; font-size: 12px; }
 .card > button { margin-top: 12px; }
 main > .card { margin-top: 16px; }
+
+.diff { width: min(820px, 94vw); max-height: 85vh; padding: 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; }
+.diff::backdrop { background: rgba(0, 0, 0, 0.45); }
+.diff h3 { margin-top: 12px; }
+.diff th, .diff td { overflow-wrap: anywhere; }
+
+.clickable { cursor: pointer; }
+.clickable .link { padding: 0; margin-top: 8px; }
+.cards > .open { grid-column: 1 / -1; }
+.slot-details { margin-top: 8px; cursor: auto; }
+.chart .row { flex-wrap: wrap; }

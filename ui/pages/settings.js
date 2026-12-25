@@ -1,4 +1,5 @@
 import { api, query } from "../api.js";
+import { showDiff } from "../diff.js";
 import { h, message } from "../dom.js";
 import { form } from "../forms.js";
 
@@ -50,7 +51,8 @@ export async function settings(main, { signal }) {
   const config = h("pre", { class: "scroll" });
   const viewer = h("details", { class: "card", ontoggle: () => viewer.open && showConfig() },
     h("summary", {}, "Show the configuration in use, with secrets masked"), config);
-  main.append(note, content, viewer);
+  const compare = h("div", {}, h("button", { type: "button", onclick: () => showDiff() }, "Compare with YAML"));
+  main.append(compare, note, content, viewer);
 
   async function showConfig() {
     try {

@@ -98,9 +98,7 @@ fn password(headers: &HeaderMap) -> Option<String> {
 async fn models(Extension(holder): Extension<Arc<Caller>>) -> Json<Value> {
     let Caller { snapshot, key } = &*holder;
     let models: Vec<_> = snapshot
-        .config()
-        .models
-        .iter()
+        .enabled_models()
         .map(|model| {
             // All enabled backends: leaving out the ones that are down would tell about them.
             let (slots, in_use) = snapshot

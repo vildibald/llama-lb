@@ -11,11 +11,15 @@ export function performance(main, { params, signal, remember }) {
     by: params.get("by") === "model" ? "model" : "backend",
     kind: params.get("kind") === "p50" ? "p50" : "avg",
     model: params.get("model") ?? "",
+    // How each speed chart counts.
+    tg: params.get("tg") === "sum" ? "sum" : "request",
+    prefill: params.get("prefill") === "sum" ? "sum" : "request",
   };
   const set = (name) => (value) => {
     filters[name] = value;
     remember(filters);
-    if (name === "range") load();
+    // Summed speeds come from the server for one grouping and model.
+    if (["range", "by", "model"].includes(name)) load();
     else show();
   };
   const model = select("Model", set("model"));
@@ -32,16 +36,18 @@ export function performance(main, { params, signal, remember }) {
 
   async function load() {
     content.classList.add("loading");
-    const { range } = filters;
+    const { range, by, model: chosen } = filters;
     try {
-      const [stats, backends, models] = await Promise.all([
-        api(`stats${query({ from: Date.now() - RANGES[range].ms })}`, { signal }),
+      const from = Date.now() - RANGES[range].ms;
+      const [stats, throughput, backends, models] = await Promise.all([
+        api(`stats${query({ from })}`, { signal }),
+        api(`throughput${query({ from, by, model: chosen })}`, { signal }),
         api("backends", { signal }),
         api("models", { signal }),
       ]);
-      // Another range was chosen in the meantime.
-      if (range !== filters.range) return;
-      data = { ...stats, backends: backends.items.map((b) => b.id), models: models.items.map((m) => m.name) };
+      // Something else was chosen in the meantime.
+      if (range !== filters.range || by !== filters.by || chosen !== filters.model) return;
+      data = { ...stats, throughput, by, backends: backends.items.map((b) => b.id), models: models.items.map((m) => m.name) };
       show();
     } catch (error) {
       if (!signal.aborted) content.replaceChildren(message("error", error.message));
@@ -50,7 +56,8 @@ export function performance(main, { params, signal, remember }) {
   }
 
   function show() {
-    if (!data) return;
+    // Until the answer for another grouping is here, the old one does not fit the lines.
+    if (!data || data.by !== filters.by) return;
     charts.abort();
     charts = new AbortController();
     const { period, points } = data;
@@ -72,6 +79,11 @@ export function performance(main, { params, signal, remember }) {
       kind: filters.kind,
       first: filters.by === "backend" ? "Backend" : "Model",
       signal: charts.signal,
+      summed: {
+        data: { ...data.throughput, lines: new Map(data.throughput.lines.map((line) => [name(line), line])) },
+        modes: { tg: filters.tg, prefill: filters.prefill },
+        choose: (key, mode) => set(key)(mode),
+      },
     }));
   }
 

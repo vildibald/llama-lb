@@ -186,6 +186,9 @@ pub struct Model {
     /// Models to fall back to, in order. Empty: any other model, most free slots first.
     #[serde(default)]
     pub fallback_order: Vec<String>,
+    /// A disabled model is not offered to clients. Its names are free for other models.
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -153,6 +153,27 @@ impl Db {
         .context("reading the performance history")
     }
 
+    /// The requests that ran on a target in the period, at least in part, with their speeds.
+    pub async fn timed_requests(
+        &self,
+        period: Period,
+        model: Option<&str>,
+    ) -> Result<Vec<TimedRequest>> {
+        sqlx::query_as(
+            "SELECT target, served_model AS model, finished_at, duration_ms, ttft_ms,
+                 completion_tokens, prefill_tps, tg_tps
+             FROM request_log
+             WHERE finished_at >= ?1 AND ts < ?2 AND target IS NOT NULL
+                 AND served_model IS NOT NULL AND (?3 IS NULL OR served_model = ?3)",
+        )
+        .bind(period.from)
+        .bind(period.to)
+        .bind(model)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading the request log")
+    }
+
     /// The successful requests of an API key that finished in `from..to`.
     pub async fn own_requests(&self, key: &str, from: i64, to: i64) -> Result<Vec<OwnRequest>> {
         sqlx::query_as(
@@ -320,6 +341,19 @@ pub struct PerfPoint {
     pub ttft_p50: Option<f64>,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+}
+
+/// What a request log entry says about speeds and times.
+#[derive(Debug, FromRow)]
+pub struct TimedRequest {
+    pub target: String,
+    pub model: String,
+    pub finished_at: i64,
+    pub duration_ms: i64,
+    pub ttft_ms: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub prefill_tps: Option<f64>,
+    pub tg_tps: Option<f64>,
 }
 
 /// A successful request of one API key.

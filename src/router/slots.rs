@@ -79,7 +79,7 @@ impl Pool {
     }
 
     #[cfg(test)]
-    pub fn live_slots(&self) -> Vec<(Holder, Option<u32>)> {
+    pub fn live_slots(&self) -> Vec<super::usage::LiveSlot> {
         self.usage.live_slots()
     }
 

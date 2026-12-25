@@ -1,6 +1,6 @@
 //! What happened before.
 
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json,
@@ -17,7 +17,8 @@ use tokio::time::{MissedTickBehavior, interval};
 
 use super::{AdminError, session::Session};
 use crate::{
-    db::{LogFilter, MINUTE_MS, Period, minute_of, now_ms},
+    db::{LogFilter, MINUTE_MS, Period, TimedRequest, minute_of, now_ms},
+    metrics::{Summed, Work, summed, summed_over},
     state::App,
 };
 
@@ -95,6 +96,99 @@ pub async fn stats(
         .perf(period, filter.target.as_deref(), filter.model.as_deref())
         .await?;
     Ok(Json(json!({"period": period, "points": points})))
+}
+
+#[derive(Deserialize)]
+pub struct ThroughputQuery {
+    /// `backend` (the default) or `model`.
+    by: Option<String>,
+    model: Option<String>,
+}
+
+const OPENROUTER: &str = "openrouter:";
+
+/// Summed speeds over time, one line per backend or model and one for all local backends.
+pub async fn throughput(
+    State(app): State<Arc<App>>,
+    Query(period): Query<PeriodQuery>,
+    Query(query): Query<ThroughputQuery>,
+) -> Result<Json<Value>, AdminError> {
+    let now = now_ms();
+    let period = period.resolve(now)?;
+    let by_model = match query.by.as_deref() {
+        None | Some("backend") => false,
+        Some("model") => true,
+        Some(_) => return Err(AdminError::bad_request("by must be backend or model")),
+    };
+    let requests = app
+        .db
+        .timed_requests(period, query.model.as_deref())
+        .await?;
+
+    // A line is named like a point of `stats`: by its target, or by its model and whether
+    // OpenRouter served it.
+    let mut lines: BTreeMap<(String, String), Vec<Work>> = BTreeMap::new();
+    let mut local = Vec::new();
+    for request in requests {
+        let work = work(&request);
+        let is_openrouter = request.target.starts_with(OPENROUTER);
+        if !is_openrouter {
+            local.push(work);
+        }
+        let line = if by_model {
+            let target = if is_openrouter { OPENROUTER } else { "" };
+            (target.to_owned(), request.model)
+        } else {
+            (request.target, String::new())
+        };
+        lines.entry(line).or_default().push(work);
+    }
+
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|((target, model), work)| {
+            let mut line = series(&work, period);
+            line["target"] = json!(target);
+            line["model"] = json!(model);
+            line
+        })
+        .collect();
+    let days = app.live.snapshot().config().retention.request_log_days;
+    Ok(Json(json!({
+        "period": period,
+        "lines": lines,
+        "total": series(&local, period),
+        // The request log, which these numbers come from, goes back this far.
+        "kept_from": now - i64::from(days) * 24 * HOUR_MS,
+    })))
+}
+
+const fn work(request: &TimedRequest) -> Work {
+    Work {
+        finished_at: request.finished_at,
+        duration_ms: request.duration_ms,
+        ttft_ms: request.ttft_ms,
+        completion_tokens: request.completion_tokens,
+        prefill_tps: request.prefill_tps,
+        tg_tps: request.tg_tps,
+    }
+}
+
+/// The values of every step, and over the whole period.
+fn series(work: &[Work], period: Period) -> Value {
+    let points: Vec<_> = summed(work.iter().copied(), period)
+        .into_iter()
+        .map(|(ts, summed)| SummedPoint { ts, summed })
+        .collect();
+    let overall = summed_over(work.iter().copied(), period.from, period.to);
+    json!({"points": points, "overall": overall})
+}
+
+#[derive(serde::Serialize)]
+struct SummedPoint {
+    ts: i64,
+    #[serde(flatten)]
+    summed: Summed,
 }
 
 #[derive(Deserialize)]

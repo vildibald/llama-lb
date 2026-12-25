@@ -291,6 +291,46 @@ async fn settings_are_changed_and_reset_by_field() {
 }
 
 #[tokio::test]
+async fn the_diff_lists_what_differs_from_the_yaml_file() {
+    let admin = Admin::start().await;
+    assert_eq!(admin.get("/config/diff").await["entries"], json!([]));
+
+    let patch = json!({"slots": 9, "api_key": "a-new-key-0123456789"});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    // Stored, but the same as in the file.
+    assert_eq!(admin.patch("/backends/b1", json!({"slots": 4})).await, 204);
+    assert_eq!(admin.delete("/backends/a2").await, 204);
+    assert_eq!(
+        admin.post("/models", json!({"name": "model-c"})).await.0,
+        201
+    );
+    let routing = json!({"routing": {"queue_wait_ms": 500}});
+    assert_eq!(admin.patch("/settings", routing).await, 204);
+
+    let entries = admin.get("/config/diff").await["entries"].take();
+    let find = |kind: &str, id: &str| {
+        let mut all = entries.as_array().unwrap().iter();
+        all.find(|e| e["kind"] == kind && e["id"] == id).cloned()
+    };
+    let a1 = find("backend", "a1").unwrap();
+    assert_eq!(a1["status"], "changed");
+    assert_eq!(
+        a1["fields"],
+        json!([
+            {"field": "slots", "yaml": 4, "current": 9},
+            {"field": "api_key", "yaml": "****6789", "current": "****6789"},
+        ])
+    );
+    assert_eq!(find("backend", "b1"), None);
+    assert_eq!(find("backend", "a2").unwrap()["status"], "deleted");
+    assert_eq!(find("model", "model-c").unwrap()["status"], "added");
+    assert_eq!(
+        find("settings", "routing").unwrap()["fields"],
+        json!([{"field": "queue_wait_ms", "yaml": 0, "current": 500}])
+    );
+}
+
+#[tokio::test]
 async fn the_effective_config_has_no_secrets() {
     let admin = Admin::start().await;
     let config = admin.get("/config/effective").await.to_string();
@@ -690,6 +730,42 @@ async fn stats_are_averaged_over_steps_by_request_count() {
     assert_eq!(count(&format!("to={to}")).await, 2);
     let refused = admin.call(Method::GET, "/stats?step=1", Value::Null).await;
     assert_eq!(refused.0, 400);
+}
+
+#[tokio::test]
+async fn throughput_adds_up_requests_that_ran_together() {
+    let admin = Admin::start().await;
+    let start = minute_of(now_ms()) - 10 * MINUTE_MS + 30_000;
+    let mut together = Vec::new();
+    for (target, speed) in [("a1", 100_u32), ("a2", 100), ("openrouter:personal", 500)] {
+        let mut record = record(start, Some(target), Some(speed.into()));
+        record.duration_ms = 2000;
+        record.sample.ttft_ms = Some(1000);
+        record.sample.completion_tokens = Some(speed);
+        record.sample.tg_tps = Some(speed.into());
+        together.push(record);
+    }
+    admin.server.app.db.add_requests(&together).await.unwrap();
+
+    let found = admin.get("/throughput").await;
+    let lines = found["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["target"], "a1");
+    assert_eq!(lines[0]["overall"], json!({"prefill": 100.0, "tg": 100.0}));
+    // The two backends add up, and OpenRouter is not a local one.
+    assert_eq!(
+        found["total"]["overall"],
+        json!({"prefill": 200.0, "tg": 200.0})
+    );
+    assert_eq!(found["total"]["points"].as_array().unwrap().len(), 1);
+
+    let by_model = admin.get("/throughput?by=model").await;
+    assert_eq!(by_model["lines"][0]["model"], "model-a");
+    assert_eq!(by_model["lines"][0]["overall"]["tg"], 200.0);
+    let (status, _) = admin
+        .call(Method::GET, "/throughput?by=key", Value::Null)
+        .await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]

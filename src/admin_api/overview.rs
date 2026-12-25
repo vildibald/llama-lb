@@ -38,6 +38,7 @@ fn overview(app: &App) -> Value {
                 "id": backend.id,
                 "model": backend.model,
                 "enabled": backend.enabled,
+                "model_enabled": snapshot.model_named(&backend.model).is_some(),
                 "slots": pool.capacity(),
                 "in_flight": pool.in_flight(),
                 "health": pool.health.get(),

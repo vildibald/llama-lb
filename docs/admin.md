@@ -39,9 +39,13 @@ The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, s
 
 Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
 
-Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked.
+Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked, and `/admin/api/config/diff` what differs from the YAML file. The UI shows that with "Diff" on an entry and "Compare with YAML" in the settings.
 
 For monitoring, there are `overview` with the current slots, health and speeds of the last five minutes, and `events` with the same every two seconds as server-sent events. `stats` has the speeds over time, `logs` the requests and `backend-events` the outages. Times are Unix milliseconds. `stats` takes `from`, `to`, `step`, `target` and `model`; `logs` takes `key`, `target`, `model`, `route`, `status`, `from`, `to` and `limit`, and `before` with the `next` of the previous page. `logs/stream` sends only entries newer than `after` as server-sent events, for the live log page.
+
+`throughput` has summed speeds: the speeds of requests that ran at the same moment are added, averaged over the time at least one ran. It takes `from`, `to`, `step`, `by` (`backend` or `model`) and `model`. It is computed from the request log, so it goes back `retention.request_log_days`. The dashboard shows the same over the last five minutes, and the Performance page has it as "Summed" on the speed charts.
+
+A backend card on the dashboard shows the requests in its slots with their numbers so far. Speeds marked ≈ are estimated by llama-lb. Requests without streaming report them only when they end.
 
 `slot-usage/live` shows which API key holds how many slots right now, and `slot-usage` the history: average and peak slots, slot-hours and requests per key, backend and serving model. It takes `from`, `to`, `step`, `key`, `backend` and `model`. Averages include idle time, and steps without any use are left out. OpenRouter has no slots, so its requests are not part of it.
 
