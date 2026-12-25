@@ -119,6 +119,8 @@ mod tests {
         ("/v1/loras", &["get"]),
         ("/comfyui/{model}/{path}", &["get", "post"]),
         ("/comfyui/{model}/ws", &["get"]),
+        ("/mcp", &["post"]),
+        ("/mcp/files/{token}", &["get", "put"]),
         ("/v1/messages", &["post"]),
         ("/v1/messages/count_tokens", &["post"]),
         ("/v1/responses", &["post"]),

@@ -42,6 +42,8 @@ pub struct Server {
     pub listen: SocketAddr,
     /// Path the reverse proxy serves llama-lb under, when it is not the root.
     pub public_base_path: String,
+    /// The address clients use, for links. Without it, they lead where the request came to.
+    pub public_url: Option<String>,
     /// Peers whose `X-Forwarded-For` is believed.
     pub trusted_proxies: Vec<IpNet>,
     /// Longest time an upstream may stay silent, before and between response bytes.
@@ -55,6 +57,7 @@ impl Default for Server {
         Self {
             listen: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 8080)),
             public_base_path: "/".to_owned(),
+            public_url: None,
             trusted_proxies: Vec::new(),
             request_timeout_secs: 600,
             max_body_mb: 32,

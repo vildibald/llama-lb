@@ -4,6 +4,7 @@
 server:
   listen: 0.0.0.0:8080
   public_base_path: /              # set when the reverse proxy serves llama-lb under a sub-path
+  # public_url: https://ai.example.com   # for links of the MCP server; default: the address of the request
   trusted_proxies: [127.0.0.1/32, 172.16.0.0/12]   # whose X-Forwarded-For is believed
   request_timeout_secs: 600        # longest silence of a backend
   max_body_mb: 32

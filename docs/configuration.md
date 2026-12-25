@@ -23,6 +23,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 |---|---|---|
 | `server.listen` | `0.0.0.0:8080` | |
 | `server.public_base_path` | `/` | path the reverse proxy serves llama-lb under |
+| `server.public_url` | none | address of llama-lb for clients, with the path, for the links of the [MCP server](mcp.md) |
 | `server.trusted_proxies` | none | networks whose `X-Forwarded-For` is believed |
 | `server.request_timeout_secs` | 600 | longest silence of a backend, before and between response bytes |
 | `server.max_body_mb` | 32 | largest request body |

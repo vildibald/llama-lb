@@ -19,7 +19,7 @@ use crate::{
     jobs::Jobs,
     live::{Live, Snapshot},
     metrics::Metrics,
-    proxy::effort::Refusals,
+    proxy::{Pictures, effort::Refusals},
 };
 
 /// A machine in the local network or a VPN either answers within this time or is down.
@@ -471,6 +471,8 @@ pub struct App {
     pub refusals: Refusals,
     /// Media jobs that backends are working on.
     pub jobs: Jobs,
+    /// Pictures of the MCP tools.
+    pub pictures: Pictures,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -500,6 +502,7 @@ impl App {
             key_logins: Limiter::default(),
             refusals: Refusals::default(),
             jobs: Jobs::default(),
+            pictures: Pictures::default(),
             live,
             db: db.clone(),
             http,
