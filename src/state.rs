@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    auth::{api_key, limit::Limiter, session::Sessions},
+    auth::{api_key, basic, limit::Limiter, session::Sessions},
     config::ApiKey,
     db::{Db, NewResponse},
     error::ApiError,
@@ -541,17 +541,20 @@ impl App {
         self.responses.drain().await
     }
 
-    /// Identifies the client by `Authorization: Bearer` or `x-api-key`.
+    /// Identifies the client by `Authorization: Bearer`, `x-api-key` or HTTP Basic auth.
     pub fn authenticate(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok()?.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
             .map(|(_, key)| key.trim());
-        let key = bearer
-            .or_else(|| headers.get("x-api-key")?.to_str().ok())
-            .ok_or(ApiError::Unauthorized)?;
-        self.caller(key).ok_or(ApiError::Unauthorized)
+        if let Some(key) = bearer.or_else(|| headers.get("x-api-key")?.to_str().ok()) {
+            return self.caller(key).ok_or(ApiError::Unauthorized);
+        }
+        // Clients that only know a server URL put the key there: http://user:KEY@host.
+        let (user, password) = basic(headers).ok_or(ApiError::Unauthorized)?;
+        let key = if password.is_empty() { user } else { password };
+        self.caller(&key).ok_or(ApiError::Unauthorized)
     }
 
     /// The owner of an API key, if the key is valid and enabled.

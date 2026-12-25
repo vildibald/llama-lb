@@ -12,13 +12,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     admin_api::{AdminError, PeriodQuery},
-    auth::limit::client_ip,
+    auth::{basic, limit::client_ip},
     db::{MINUTE_MS, OwnRequest, Period, Stats, now_ms},
     state::{App, Caller},
     ui,
@@ -83,15 +82,7 @@ async fn require_key(
 }
 
 fn password(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, credentials) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return None;
-    }
-    let decoded = BASE64_STANDARD.decode(credentials.trim()).ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
-    let (_, password) = decoded.split_once(':')?;
-    Some(password.to_owned())
+    basic(headers).map(|(_, password)| password)
 }
 
 /// Slots of every model, also of those the key may not use.

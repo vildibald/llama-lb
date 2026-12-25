@@ -12,7 +12,7 @@ pub use affinity::{Affinity, Session};
 pub use health::{Health, State};
 pub use plan::Plan;
 pub use select::{candidates, pick, usable};
-pub use slots::{Pool, Pools, SlotGuard};
+pub use slots::{Card, Pool, Pools, SlotGuard};
 pub use usage::{Holder, SlotNumbers, Usage};
 
 /// The client endpoint being routed.
@@ -25,6 +25,7 @@ pub enum EndpointKind {
     ResponsesCompact,
     Messages,
     CountTokens,
+    Images,
 }
 
 /// How a request came to its target.

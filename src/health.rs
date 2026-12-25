@@ -12,7 +12,7 @@ use tokio::{
 
 use crate::{
     config::{Backend, Engine},
-    router::Pool,
+    router::{Card, Pool},
     state::App,
 };
 
@@ -52,8 +52,53 @@ pub async fn run(app: Arc<App>) {
 /// Checks one backend now and records the result.
 pub async fn check(app: &App, backend: &Backend, pool: &Pool) {
     let timeout = app.live.snapshot().config().health.timeout_secs;
-    let result = probe(&app.http, backend, Duration::from_secs(timeout)).await;
+    let timeout = Duration::from_secs(timeout);
+    let result = probe(&app.http, backend, timeout).await;
+    if result.is_ok() && backend.engine == Engine::Radiance && backend.serves_media() {
+        read_card(&app.http, backend, pool, timeout).await;
+    }
     report(app, pool, &result.map_err(|error| format!("{error:#}"))).await;
+}
+
+/// Where an engine describes the model of a backend.
+pub fn card_url(backend: &Backend) -> Option<String> {
+    let base = format!("{}/v1/models", backend.base_url.trim_end_matches('/'));
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    let model = backend.upstream_model.as_ref().unwrap_or(&backend.model);
+    // Names may contain slashes, which separate path segments for the engine too.
+    url.path_segments_mut().ok()?.extend(model.split('/'));
+    Some(url.into())
+}
+
+/// Reads what the model can do. Radiance answers this without loading the model.
+async fn read_card(http: &reqwest::Client, backend: &Backend, pool: &Pool, timeout: Duration) {
+    let Some(url) = card_url(backend) else {
+        return;
+    };
+    let read = async {
+        let mut request = http.get(&url).timeout(timeout);
+        if let Some(key) = &backend.api_key {
+            request = request.bearer_auth(key.expose());
+        }
+        request
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    match read.await {
+        // Absent while the model was never loaded and its config declares nothing.
+        Ok(mut card) if card["capabilities"].is_object() => pool.set_card(Card {
+            url,
+            capabilities: card["capabilities"].take(),
+        }),
+        Ok(_) => {}
+        Err(error) => {
+            let error = error.without_url();
+            tracing::debug!(backend = backend.id, "model card not read: {error}");
+        }
+    }
 }
 
 /// Records whether a backend answers, and tells the operator when that changed.
