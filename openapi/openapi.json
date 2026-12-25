@@ -1693,6 +1693,205 @@
         }
       }
     },
+    "/comfyui/{model}/{path}": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Read from a ComfyUI server",
+        "description": "`{model}` names ComfyUI servers. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths.",
+        "externalDocs": {
+          "description": "ComfyUI routes",
+          "url": "https://docs.comfy.org/development/comfyui-server/comms_routes"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer of ComfyUI.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "403": {
+            "description": "llama-lb does not offer this path."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Queue a prompt, upload a file or change the queue of a ComfyUI server",
+        "description": "`{model}` names ComfyUI servers. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths.",
+        "externalDocs": {
+          "description": "ComfyUI routes",
+          "url": "https://docs.comfy.org/development/comfyui-server/comms_routes"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer of ComfyUI.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassThrough"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "403": {
+            "description": "llama-lb does not offer this path."
+          }
+        }
+      }
+    },
+    "/comfyui/{model}/ws": {
+      "get": {
+        "tags": [
+          "Client"
+        ],
+        "summary": "Receive events of a ComfyUI server",
+        "description": "A WebSocket with progress and previews. Takes ComfyUI's `clientId` in the query.",
+        "externalDocs": {
+          "description": "ComfyUI routes",
+          "url": "https://docs.comfy.org/development/comfyui-server/comms_routes"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "The connection becomes a WebSocket."
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "403": {
+            "description": "llama-lb does not offer this path."
+          }
+        }
+      }
+    },
     "/v1/messages": {
       "post": {
         "tags": [

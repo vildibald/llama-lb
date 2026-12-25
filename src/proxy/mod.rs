@@ -1,5 +1,6 @@
 //! The API for clients.
 
+mod comfyui;
 pub mod effort;
 mod forward;
 mod media;
@@ -41,6 +42,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .merge(media::routes())
         .merge(videos::routes())
+        .merge(comfyui::routes())
         .route("/v1/models", get(models))
         .route(
             "/v1/chat/completions",
@@ -151,7 +153,9 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let data: Vec<_> = caller
         .snapshot
         .enabled_models()
-        .filter(|model| caller.key.allows(&model.name))
+        .filter(|model| {
+            caller.key.allows(&model.name) && !comfyui::is_pool(&caller.snapshot, model)
+        })
         .flat_map(|model| {
             let capabilities = media::capabilities(&caller.snapshot, model);
             std::iter::once(&model.name)

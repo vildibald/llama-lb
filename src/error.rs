@@ -26,6 +26,8 @@ pub enum ApiError {
     ResponseNotFound,
     /// The video does not exist or belongs to another API key.
     VideoNotFound(String),
+    /// The gateway does not offer this path of a backend.
+    Forbidden(String),
     /// The stored state cannot accept this operation.
     ResponseConflict(String),
     /// Saved prompt templates are no longer accepted by the Responses API.
@@ -40,6 +42,7 @@ impl ApiError {
                 StatusCode::NOT_FOUND
             }
             Self::BadRequest(_) | Self::SavedPromptsDeprecated => StatusCode::BAD_REQUEST,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Busy => StatusCode::TOO_MANY_REQUESTS,
             Self::Unavailable(_) => StatusCode::BAD_GATEWAY,
@@ -54,6 +57,7 @@ impl ApiError {
                 format!("the model {model:?} does not exist or this API key may not use it")
             }
             Self::BadRequest(message)
+            | Self::Forbidden(message)
             | Self::Unavailable(message)
             | Self::ResponseConflict(message) => message.clone(),
             Self::SavedPromptsDeprecated => {
@@ -73,7 +77,9 @@ impl ApiError {
                 let (kind, code) = match self {
                     Self::Unauthorized => ("invalid_request_error", Some("invalid_api_key")),
                     Self::ModelNotFound(_) => ("invalid_request_error", Some("model_not_found")),
-                    Self::BadRequest(_) | Self::BodyTooLarge => ("invalid_request_error", None),
+                    Self::BadRequest(_) | Self::Forbidden(_) | Self::BodyTooLarge => {
+                        ("invalid_request_error", None)
+                    }
                     Self::SavedPromptsDeprecated => {
                         ("invalid_request_error", Some("saved_prompts_deprecated"))
                     }
@@ -87,6 +93,10 @@ impl ApiError {
                 let param = matches!(self, Self::SavedPromptsDeprecated).then_some("prompt");
                 json!({"error": {"message": message, "type": kind, "param": param, "code": code}})
             }
+            Api::ComfyUi => json!({
+                "error": {"type": "gateway_error", "message": message, "details": "", "extra_info": {}},
+                "node_errors": {},
+            }),
             Api::Anthropic => {
                 let kind = match self {
                     Self::Unauthorized => "authentication_error",
@@ -96,6 +106,7 @@ impl ApiError {
                     Self::BadRequest(_)
                     | Self::ResponseConflict(_)
                     | Self::SavedPromptsDeprecated => "invalid_request_error",
+                    Self::Forbidden(_) => "permission_error",
                     Self::BodyTooLarge => "request_too_large",
                     Self::Busy => "rate_limit_error",
                     Self::Unavailable(_) => "api_error",

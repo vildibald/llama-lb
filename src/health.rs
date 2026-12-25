@@ -138,7 +138,12 @@ async fn probe(http: &reqwest::Client, backend: &Backend, timeout: Duration) -> 
         };
         result.map_err(reqwest::Error::without_url)
     };
-    let response = get(&backend.health_path).await?;
+    let health_path = match backend.engine {
+        // It has no /health.
+        Engine::ComfyUi if backend.health_path == "/health" => "/api/system_stats",
+        _ => &backend.health_path,
+    };
+    let response = get(health_path).await?;
     if response.status() == StatusCode::NOT_FOUND {
         // Not every engine has a health endpoint, but all of them list their models.
         let status = get("/v1/models").await?.status();
@@ -146,11 +151,7 @@ async fn probe(http: &reqwest::Client, backend: &Backend, timeout: Duration) -> 
         return Ok(());
     }
     let status = response.status();
-    ensure!(
-        status.is_success(),
-        "{} answered {status}",
-        backend.health_path
-    );
+    ensure!(status.is_success(), "{health_path} answered {status}");
     if backend.engine == Engine::Basalt {
         // It answers 200 even when it has no model in memory.
         let body: Value = response.json().await.context("reading the health answer")?;
