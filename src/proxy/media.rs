@@ -128,6 +128,10 @@ impl Part {
         &self.name
     }
 
+    pub fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+
     pub const fn is_file(&self) -> bool {
         self.file_name.is_some()
     }

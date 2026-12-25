@@ -10,7 +10,7 @@ use anyhow::Result;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::{
-    sync::oneshot,
+    sync::{broadcast, oneshot},
     time::{Instant, sleep},
 };
 
@@ -35,9 +35,25 @@ pub const LOST_AFTER: Duration = if cfg!(test) {
     Duration::from_mins(5)
 };
 
+/// How many states a slow listener can be behind.
+const NEWS: usize = 256;
+
 /// The jobs being followed.
-#[derive(Debug, Default)]
-pub struct Jobs(Mutex<HashMap<String, Running>>);
+#[derive(Debug)]
+pub struct Jobs {
+    running: Mutex<HashMap<String, Running>>,
+    /// Every new state of a job.
+    news: broadcast::Sender<Arc<Value>>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            running: Mutex::default(),
+            news: broadcast::channel(NEWS).0,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Running {
@@ -51,7 +67,7 @@ struct Running {
 
 impl Jobs {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Running>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The current state of a running job.
@@ -59,10 +75,34 @@ impl Jobs {
         self.lock().get(id).map(|job| job.latest.clone())
     }
 
+    fn add(&self, id: &str, job: Running) {
+        let news = Arc::new(job.latest.clone());
+        self.lock().insert(id.to_owned(), job);
+        // Usually nobody listens.
+        let _ = self.news.send(news);
+    }
+
     fn update(&self, id: &str, latest: Value) {
+        let news = Arc::new(latest.clone());
         if let Some(job) = self.lock().get_mut(id) {
             job.latest = latest;
         }
+        let _ = self.news.send(news);
+    }
+
+    /// Hears of every new state of any job.
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Value>> {
+        self.news.subscribe()
+    }
+
+    /// The states of the running jobs that are wanted.
+    pub fn states(&self, is_wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+        self.lock()
+            .values()
+            .map(|job| &job.latest)
+            .filter(|state| is_wanted(state))
+            .cloned()
+            .collect()
     }
 
     /// Call this before a client's wish to remove a job is passed on to the backend, which then
@@ -109,7 +149,7 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
         removed_as: None,
         _stop: stop,
     };
-    app.jobs.lock().insert(job.id.clone(), running);
+    app.jobs.add(&job.id, running);
     let app = Arc::clone(app);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();

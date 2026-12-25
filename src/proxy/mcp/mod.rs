@@ -32,8 +32,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, interval};
 
-pub use files::Pictures;
-use files::{Picture, Purpose};
+pub use files::{Picture, Pictures, content_type};
+
+use files::Purpose;
 
 use super::{
     forward::shutdown_error,

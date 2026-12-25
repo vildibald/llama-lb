@@ -18,6 +18,8 @@ OTHERS = ("video_length", "loras")
 FILES = {"image_start": False, "image_end": False, "image_guide": False, "image_refs": True}
 KINDS = ("image", "video")
 MAX_REFERENCES = 16
+# WanGP passes seeds on to numpy, which takes no larger ones. ComfyUI's have 64 bits.
+SEEDS = 1 << 32
 
 
 class Invalid(Exception):
@@ -88,6 +90,12 @@ class Engine:
                 self._models[model_type] = known
             return known
 
+    def loras(self, model_type):
+        """The names of the LoRAs for a model."""
+        if not self.model(model_type)["capabilities"]["loras"]:
+            return []
+        return list(self.session().list_loras(model_type)["loras"])
+
     @staticmethod
     def _describe(session, model_type):
         definition = session.get_model_def(model_type)
@@ -142,6 +150,8 @@ class Engine:
                 task[name] = _number(name, value)
             elif name not in OTHERS:
                 raise Invalid(f'"{name}" is not a known setting')
+        if task.get("seed", -1) >= SEEDS:
+            task["seed"] %= SEEDS
         if not task.get("prompt", "").strip():
             raise Invalid('"prompt" must not be empty')
         # Otherwise, WanGP makes a request of its own out of every paragraph.
@@ -195,7 +205,7 @@ class Engine:
         if not model["capabilities"]["loras"]:
             raise Invalid("this model has no LoRAs")
         # WanGP would download other names if they are addresses.
-        known = self.session().list_loras(task["model_type"])["loras"]
+        known = self.loras(task["model_type"])
         names, multipliers = [], []
         for lora in loras:
             name = lora.get("name") if isinstance(lora, dict) else None
@@ -243,11 +253,10 @@ def _number(name, value, kind=None):
     try:
         number = float(value)
         if kind is int:
-            # Exact also for numbers that a float cannot hold.
-            whole = int(value)
-            if whole != number and not isinstance(value, str):
+            if isinstance(value, float) and not value.is_integer():
                 raise ValueError
-            return whole
+            # Not from the float, which cannot hold every large number.
+            return int(value)
     except (ValueError, OverflowError) as error:
         raise Invalid(message) from error
     if number != number or number in (float("inf"), float("-inf")):
