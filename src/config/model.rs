@@ -277,8 +277,23 @@ pub enum Engine {
     Basalt,
     Strata,
     ComfyUi,
+    /// `WanGP` with the plugin in `integrations/wan2gp`.
+    Wan2gp,
     #[default]
     Generic,
+}
+
+impl Engine {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Radiance => "radiance",
+            Self::Basalt => "basalt",
+            Self::Strata => "strata",
+            Self::ComfyUi => "comfyui",
+            Self::Wan2gp => "wan2gp",
+            Self::Generic => "generic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

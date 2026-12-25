@@ -515,6 +515,7 @@ async fn start(
         job: json!({"status": "pending"}).into(),
         created_at: now_ms(),
         finished_at: None,
+        engine: home.engine.as_str().to_owned(),
     };
     if let Err(error) = app.db.add_media_job(&job).await {
         let error = database(&error);
@@ -1023,6 +1024,7 @@ mod tests {
             job: json!({"status": "completed"}).into(),
             created_at: now_ms(),
             finished_at: Some(now_ms()),
+            engine: String::new(),
         };
         server.app.db.add_media_job(&job).await.unwrap();
         prompt(&server, OTHER).await;

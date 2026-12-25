@@ -23,9 +23,10 @@ use super::{
         Endpoint, SendError, Target, head, model_named, send_request, shutdown_error, unavailable,
     },
     relay::{self, Format},
+    wan2gp,
 };
 use crate::{
-    config::{Api, Backend, Model},
+    config::{Api, Backend, Engine, Model},
     error::ApiError,
     health,
     live::Snapshot,
@@ -121,6 +122,18 @@ impl Part {
             content_type: Some(content_type),
             data,
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub const fn is_file(&self) -> bool {
+        self.file_name.is_some()
+    }
+
+    pub const fn data(&self) -> &Bytes {
+        &self.data
     }
 }
 
@@ -306,9 +319,14 @@ pub async fn generate(
         };
         let target = Target::local(choice.backend, endpoint);
         recording.sent_to(&target.name, target.model, choice.route);
-        body.set_model(target.model);
-        let request = body.attach(app.http.post(&target.url))?;
-        let error = match send_request(request, &target, headers).await {
+        let sent = if choice.backend.engine == Engine::Wan2gp {
+            wan2gp::generate(app, choice.backend, endpoint, &body).await?
+        } else {
+            body.set_model(target.model);
+            let request = body.attach(app.http.post(&target.url))?;
+            send_request(request, &target, headers).await
+        };
+        let error = match sent {
             Ok(response) => return Ok((response, choice.slot, choice.backend.clone())),
             Err(error) => error,
         };
@@ -383,6 +401,11 @@ async fn list_loras(
         .into_iter()
         .flat_map(|api| router::candidates(&caller.snapshot, &model.name, api, endpoint.kind, &[]));
     for (backend, _) in backends {
+        if backend.engine == Engine::Wan2gp {
+            let message = "the LoRAs of this model cannot be listed";
+            result = Err(ApiError::BadRequest(message.to_owned()));
+            continue;
+        }
         let target = Target::local(backend, endpoint);
         let request = app.http.get(&target.url).query(&[("model", target.model)]);
         match send_request(request, &target, headers).await {
@@ -402,10 +425,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        config::Engine,
-        testing::{KEY, Mock, PICTURE, TestServer, chat, dead_url, eventually},
-    };
+    use crate::testing::{KEY, Mock, PICTURE, TestServer, chat, dead_url, eventually};
 
     /// a1 and a2 make pictures for model-a, b1 answers chats for model-b. Fallback is open to all.
     async fn server(urls: [String; 3]) -> TestServer {
