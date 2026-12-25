@@ -24,6 +24,8 @@ pub enum ApiError {
     Unavailable(String),
     /// A stored response or conversation does not exist for this API key.
     ResponseNotFound,
+    /// The video does not exist or belongs to another API key.
+    VideoNotFound(String),
     /// The stored state cannot accept this operation.
     ResponseConflict(String),
     /// Saved prompt templates are no longer accepted by the Responses API.
@@ -34,7 +36,9 @@ impl ApiError {
     pub const fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::ModelNotFound(_) | Self::ResponseNotFound => StatusCode::NOT_FOUND,
+            Self::ModelNotFound(_) | Self::ResponseNotFound | Self::VideoNotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
             Self::BadRequest(_) | Self::SavedPromptsDeprecated => StatusCode::BAD_REQUEST,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Busy => StatusCode::TOO_MANY_REQUESTS,
@@ -57,6 +61,7 @@ impl ApiError {
             }
             Self::BodyTooLarge => "the request body is too large".to_owned(),
             Self::Busy => "all slots are in use, try again shortly".to_owned(),
+            Self::VideoNotFound(id) => format!("there is no video {id:?}"),
             Self::ResponseNotFound => "the response or conversation was not found".to_owned(),
         }
     }
@@ -64,7 +69,7 @@ impl ApiError {
     pub fn response(&self, api: Api) -> Response {
         let message = self.message();
         let body = match api {
-            Api::OpenAi | Api::Responses | Api::Images => {
+            Api::OpenAi | Api::Responses | Api::Images | Api::Videos => {
                 let (kind, code) = match self {
                     Self::Unauthorized => ("invalid_request_error", Some("invalid_api_key")),
                     Self::ModelNotFound(_) => ("invalid_request_error", Some("model_not_found")),
@@ -74,7 +79,9 @@ impl ApiError {
                     }
                     Self::Busy => ("rate_limit_error", Some("no_free_slot")),
                     Self::Unavailable(_) => ("server_error", None),
-                    Self::ResponseNotFound => ("invalid_request_error", Some("resource_not_found")),
+                    Self::ResponseNotFound | Self::VideoNotFound(_) => {
+                        ("invalid_request_error", Some("resource_not_found"))
+                    }
                     Self::ResponseConflict(_) => ("invalid_request_error", Some("conflict")),
                 };
                 let param = matches!(self, Self::SavedPromptsDeprecated).then_some("prompt");
@@ -83,7 +90,9 @@ impl ApiError {
             Api::Anthropic => {
                 let kind = match self {
                     Self::Unauthorized => "authentication_error",
-                    Self::ModelNotFound(_) | Self::ResponseNotFound => "not_found_error",
+                    Self::ModelNotFound(_) | Self::ResponseNotFound | Self::VideoNotFound(_) => {
+                        "not_found_error"
+                    }
                     Self::BadRequest(_)
                     | Self::ResponseConflict(_)
                     | Self::SavedPromptsDeprecated => "invalid_request_error",

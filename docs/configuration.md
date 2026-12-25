@@ -40,13 +40,13 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `routing.affinity_wait_ms` | 30000 | wait for a free slot on the session's own backend before going elsewhere |
 | `routing.model_fallback` | true | use other local models when the requested one is full |
 | `routing.openrouter_fallback` | true | use OpenRouter when no local slot is free |
-| `retention.request_log_days` | 14 | |
+| `retention.request_log_days` | 14 | also for the list of finished videos |
 | `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
 
 **Models** have a `name`, optional `aliases`, an optional `fallback_order` and `enabled` (default `true`). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.
 
-**Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: `openai` and `anthropic`), `api_key`, `health_path` (`/health`), `engine` (`generic`: `radiance`, `basalt`, `strata` or `generic`) and `enabled`. Add `responses` to `api` only for a backend that supports `POST /v1/responses`; Responses is opt-in. A backend with an image model has `api: [images]`, see [media.md](media.md).
+**Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: `openai` and `anthropic`), `api_key`, `health_path` (`/health`), `engine` (`generic`: `radiance`, `basalt`, `strata` or `generic`) and `enabled`. Add `responses` to `api` only for a backend that supports `POST /v1/responses`; Responses is opt-in. A backend with an image or video model has `api: [images]` or `[videos]`, see [media.md](media.md).
 
 For Strata, use the canonical Python server and set `base_url` to its root, for example `http://127.0.0.1:8080`; llama-lb appends the API paths. Set `upstream_model` to the Strata model ID or alias and `slots` to its effective concurrency. Strata supports lazy loading, so a successful `/health` response keeps the backend eligible even when `loaded` is false. Strata supports OpenAI Chat Completions, Anthropic Messages, and the Responses API at `/v1/responses`; enable the `responses` format in the backend's `api` list to use it through llama-lb. Raw `/v1/completions` is not a Strata endpoint and is excluded for Strata backends. Responses requests can fall back to OpenRouter; see [routing.md](routing.md). The gateway can emulate stateful Responses with its SQLite store; see [routing.md](routing.md).
 

@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     config::{self, Config},
     db::Db,
-    health, healthcheck,
+    health, healthcheck, jobs,
     live::Live,
     logging,
     metrics::{self, Metrics},
@@ -120,6 +120,7 @@ impl Cli {
         let writer = tokio::spawn(metrics::write_log(db.clone(), records, stopped));
         let app = Arc::new(App::new(live, db.clone(), metrics)?);
         let maintenance = tokio::spawn(metrics::maintain(Arc::clone(&app)));
+        jobs::resume(&app).await?;
         let health = tokio::spawn(health::run(Arc::clone(&app)));
         let result = server::serve(listen, Arc::clone(&app)).await;
         watcher.abort();

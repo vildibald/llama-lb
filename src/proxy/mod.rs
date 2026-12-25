@@ -10,6 +10,7 @@ mod relay;
 mod responses;
 #[cfg(test)]
 mod tests;
+mod videos;
 
 use std::{future::Future, sync::Arc};
 
@@ -39,6 +40,7 @@ use crate::{
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .merge(media::routes())
+        .merge(videos::routes())
         .route("/v1/models", get(models))
         .route(
             "/v1/chat/completions",
