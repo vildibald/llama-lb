@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    auth::{api_key, basic, limit::Limiter, session::Sessions},
+    auth::{api_key, basic, limit::Limiter, oidc::Provider, session::Sessions},
     config::ApiKey,
     db::{Db, NewResponse},
     error::ApiError,
@@ -462,6 +462,8 @@ pub struct App {
     pub http: reqwest::Client,
     pub metrics: Arc<Metrics>,
     pub sessions: Sessions,
+    /// Where users log in, if not here.
+    pub oidc: Option<Provider>,
     pub(crate) responses: Arc<ResponseRegistry>,
     /// Failed logins to the admin UI.
     pub logins: Limiter,
@@ -498,6 +500,7 @@ impl App {
             .context("creating the HTTP client")?;
         Ok(Self {
             sessions: Sessions::new(&live.keys.jwt)?,
+            oidc: Provider::from_config(live.snapshot().config())?,
             logins: Limiter::default(),
             key_logins: Limiter::default(),
             refusals: Refusals::default(),

@@ -8,7 +8,7 @@ llama-lb reads one YAML file. Its path comes from `--config`, then `LLAMA_LB_CON
 
 Changes are stored in the database and applied on top of the file, field by field. Fields that were never changed keep following the file. An entry can also be added or deleted without touching the file.
 
-- `SIGHUP` makes the server read the file again. Changes to `server`, `database` and `security` need a restart.
+- `SIGHUP` makes the server read the file again. Changes to `server`, `database`, `security` and `oidc` need a restart.
 - The server notices changes made with the CLI within two seconds.
 - A config with errors is never used. The previous one stays active and the errors are logged.
 - Changing `security.secret` makes stored backend and OpenRouter keys unreadable, and llama-lb then refuses to start.
@@ -45,6 +45,11 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
 | `comfyui.allowed_paths` | none | more paths of ComfyUI servers that clients may use, see [media.md](media.md#comfyui-servers); only in the YAML file |
+| `oidc.issuer` | none | address of an OpenID Connect provider for [single sign-on](oidc.md); without `oidc`, users log in with passwords only |
+| `oidc.client_id`, `oidc.client_secret` | required | of the client at the provider |
+| `oidc.name` | `Single sign-on` | text of the button on the login page |
+| `oidc.admin_role`, `oidc.standard_role` | `llama-lb:admin`, `llama-lb:standard` | the roles at the provider that make a user an admin or a standard user |
+| `oidc.rauthy_api_key` | none | `NAME$SECRET` of an API key of Rauthy, to move users there |
 
 **Models** have a `name`, optional `aliases`, an optional `fallback_order`, `input` and `output` as defaults for their backends (see [routing.md](routing.md#input-and-output)), and `enabled` (default `true`). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.
 

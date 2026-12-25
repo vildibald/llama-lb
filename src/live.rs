@@ -92,13 +92,14 @@ impl Live {
         let mut file = self.file.lock().await;
         let mut new = config::load(&self.path)?;
         // These are in use since the start: the listener, the open database, the derived keys.
-        if (&new.server, &new.database, &new.security)
-            != (&file.server, &file.database, &file.security)
+        if (&new.server, &new.database, &new.security, &new.oidc)
+            != (&file.server, &file.database, &file.security, &file.oidc)
         {
-            tracing::warn!("changes to server, database and security apply after a restart");
+            tracing::warn!("changes to server, database, security and oidc apply after a restart");
             new.server = file.server.clone();
             new.database = file.database.clone();
             new.security = file.security.clone();
+            new.oidc.clone_from(&file.oidc);
         }
         let accepted = Accepted::new(&new, &self.db.stored_config().await?, &self.keys)?;
         *file = new;

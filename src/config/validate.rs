@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use url::Url;
+use url::{Host, Url};
 
-use super::{Api, Config, Engine, OpenRouter};
+use super::{Api, Config, Engine, Oidc, OpenRouter};
 
 const MIN_SECRET_BYTES: usize = 32;
 
@@ -17,6 +17,9 @@ impl Config {
         self.check_openrouter(&mut out);
         self.check_api_keys(&mut out);
         self.check_users(&mut out);
+        if let Some(oidc) = &self.oidc {
+            oidc.check(self.server.public_url.as_deref(), &mut out);
+        }
         for path in &self.comfyui.allowed_paths {
             // One segment at least, or everything would be allowed.
             if !path.starts_with('/') || path.trim_matches('/').is_empty() {
@@ -227,6 +230,49 @@ impl Config {
     }
 }
 
+impl Oidc {
+    fn check(&self, public_url: Option<&str>, out: &mut Vec<String>) {
+        match Url::parse(&self.issuer) {
+            Ok(url) if url.scheme() == "https" => {}
+            // Without TLS, anyone on the way could log in as anyone.
+            Ok(url) if url.scheme() == "http" && is_loopback(&url) => {}
+            Ok(_) => out.push("oidc.issuer: must be an https URL".to_owned()),
+            Err(error) => out.push(format!("oidc.issuer: {error}")),
+        }
+        if public_url.is_none() {
+            out.push("server.public_url: needed for oidc, which sends users back there".to_owned());
+        }
+        let needed = [
+            ("client_id", self.client_id.as_str()),
+            ("client_secret", self.client_secret.expose()),
+            ("admin_role", &self.admin_role),
+            ("standard_role", &self.standard_role),
+        ];
+        for (field, value) in needed {
+            if value.is_empty() {
+                out.push(format!("oidc.{field}: must not be empty"));
+            }
+        }
+        if self.admin_role == self.standard_role {
+            out.push("oidc.standard_role: must differ from admin_role".to_owned());
+        }
+        if let Some(key) = self.rauthy_api_key()
+            && !key.expose().contains('$')
+        {
+            out.push("oidc.rauthy_api_key: must look like name$secret".to_owned());
+        }
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 impl OpenRouter {
     fn check_account(&self, field: &str, id: &str, out: &mut Vec<String>) {
         if !self.accounts.iter().any(|a| a.id == id) {
@@ -260,9 +306,42 @@ fn check_url(field: &str, value: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::{Config, yaml::parse};
+    use crate::config::{Config, Oidc, Secret, yaml::parse};
 
     const VALID: &str = include_str!("../../tests/fixtures/config.yaml");
+
+    /// Turns on single sign-on, with one thing changed.
+    fn oidc(edit: impl FnOnce(&mut Oidc)) -> impl FnOnce(&mut Config) {
+        |config| {
+            let mut oidc = Oidc {
+                issuer: "https://auth.example/auth/v1/".into(),
+                client_id: "llama-lb".into(),
+                client_secret: Secret::new("secret"),
+                name: "SSO".into(),
+                admin_role: "llama-lb:admin".into(),
+                standard_role: "llama-lb:standard".into(),
+                rauthy_api_key: Some(Secret::new("")),
+            };
+            edit(&mut oidc);
+            config.oidc = Some(oidc);
+            config.server.public_url = Some("https://ai.example".into());
+        }
+    }
+
+    #[test]
+    fn accepts_single_sign_on() {
+        assert_eq!(problems(oidc(|_| {})), Vec::<String>::new());
+        for issuer in [
+            "http://localhost:8080/auth/v1/",
+            "http://127.0.0.1:1",
+            "http://[::1]:1",
+        ] {
+            assert_eq!(
+                problems(oidc(|o| o.issuer = issuer.into())),
+                Vec::<String>::new()
+            );
+        }
+    }
 
     fn problems(edit: impl FnOnce(&mut Config)) -> Vec<String> {
         let mut config = parse(VALID, |_| None).unwrap();
@@ -287,6 +366,16 @@ mod tests {
             => "security.secret: needs at least 32 bytes, has 5";
         public_url_without_scheme: |c| c.server.public_url = Some("ai.example".into())
             => "server.public_url: must start with http:// or https://";
+        oidc_issuer_without_tls: oidc(|o| o.issuer = "http://localhost.evil.example".into())
+            => "oidc.issuer: must be an https URL";
+        oidc_without_public_url: |c| { oidc(|_| {})(c); c.server.public_url = None; }
+            => "server.public_url: needed for oidc, which sends users back there";
+        oidc_without_secret: oidc(|o| o.client_secret = Secret::new(""))
+            => "oidc.client_secret: must not be empty";
+        oidc_with_equal_roles: oidc(|o| o.standard_role = o.admin_role.clone())
+            => "oidc.standard_role: must differ from admin_role";
+        oidc_with_half_an_api_key: oidc(|o| o.rauthy_api_key = Some(Secret::new("secret")))
+            => "oidc.rauthy_api_key: must look like name$secret";
         relative_base_path: |c| c.server.public_base_path = "llm".into()
             => "server.public_base_path: must start with /";
         zero_interval: |c| c.health.interval_secs = 0

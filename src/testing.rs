@@ -3,6 +3,7 @@
 mod comfy;
 mod load;
 mod mock;
+mod oidc;
 mod wan2gp;
 
 use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
@@ -22,6 +23,7 @@ use crate::{
 
 pub use comfy::ComfyMock;
 pub use mock::{Mock, PICTURE};
+pub use oidc::OidcMock;
 pub use wan2gp::Wan2gpMock;
 
 /// The API key of the test config.

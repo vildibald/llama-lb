@@ -1,0 +1,16 @@
+# Rauthy as the single sign-on for llama-lb. Optional, see docs/oidc.md.
+# Run ./setup.sh first, it writes the files in generated/.
+services:
+  rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.5
+    container_name: rauthy
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:${RAUTHY_PORT:-8090}:8080   # for a reverse proxy on this machine
+    volumes:
+      - ./generated/config.toml:/app/config.toml:ro
+      - ./generated/bootstrap:/app/bootstrap:ro   # read only while the database is empty
+      - data:/app/data
+
+volumes:
+  data:

@@ -12,3 +12,6 @@
 .env
 *.sqlite*
 /target-*
+
+# Secrets made by oidc/setup.sh
+/oidc/generated/

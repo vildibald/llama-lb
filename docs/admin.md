@@ -13,6 +13,8 @@ The admin UI is at `/admin/`. Create a user first with `llama-lb admin add NAME`
 
 Both log in at `/admin/`. An admin adds users on the Users page or with `llama-lb admin add NAME --role standard`. Users that existed before there were roles are admins.
 
+With [single sign-on](oidc.md), users can log in at an OpenID Connect provider instead. Their password and role are then set there, and not here.
+
 An admin can limit a standard user: the models, the number of slots, the fallback to other models and to OpenRouter, and the OpenRouter account and model. Without limits, a user may use everything. The limits apply to all keys of the user, and a change applies at once:
 
 - The number of slots is shared by all keys of the user, so more keys do not give more slots.
@@ -40,6 +42,7 @@ Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Doc
 | `llama-lb admin add NAME` | add an admin, or another user with `--role standard` |
 | `llama-lb admin role NAME ROLE` | make a user `admin` or `standard` |
 | `llama-lb admin passwd NAME` | change the password |
+| `llama-lb admin unlink NAME` | let a user of the [single sign-on](oidc.md) log in with a password again |
 | `llama-lb admin disable NAME`, `enable NAME` | lock a user out and stop their API keys, or undo that |
 | `llama-lb admin remove NAME` | delete a user and their API keys |
 | `llama-lb admin list` | |
@@ -47,13 +50,13 @@ Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Doc
 | `llama-lb apikey list` | |
 | `llama-lb apikey revoke ID` | disable a key |
 
-`admin add` and `admin passwd` ask for a password of at least 12 characters. When the input is a pipe, they read it from the first line. `passwd`, `role`, `disable` and `remove` also end all sessions of that user.
+`admin add`, `admin passwd` and `admin unlink` ask for a password of at least 12 characters. When the input is a pipe, they read it from the first line. `passwd`, `unlink`, `role`, `disable` and `remove` also end all sessions of that user.
 
 `apikey create` also takes `--models model-a,model-b`, `--openrouter-account` and `--openrouter-model`. Only a hash of the key is stored, so a lost key has to be replaced. A running server accepts new keys and rejects revoked ones within two seconds.
 
 ## Admin API
 
-The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": …, "password": …}` returns a token for scripts, to be sent as `Authorization: Bearer`, and sets a cookie for browsers. A session lasts `security.jwt_ttl_hours`. After five failed logins from one address, that address has to wait 15 minutes. With the name of an API key and the key as the password, the answer is only `{"redirect": "../usage/"}`, without a session.
+The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": …, "password": …}` returns a token for scripts, to be sent as `Authorization: Bearer`, and sets a cookie for browsers. A session lasts `security.jwt_ttl_hours`. After five failed logins from one address, that address has to wait 15 minutes. With the name of an API key and the key as the password, the answer is only `{"redirect": "../usage/"}`, without a session. Users of the [single sign-on](oidc.md) have no password here, so a script needs another user.
 
 The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, set `server.trusted_proxies`, or all clients share the address of the proxy and with it the login limit. Changes made with the cookie need the header `X-Requested-With: llama-lb`.
 
@@ -61,7 +64,7 @@ Backends, models, OpenRouter accounts and API keys can be listed, created, chang
 
 `/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there.
 
-Standard users can only use `me`, `password`, `logout` and what is under `/admin/api/my`: `my/keys` for their own API keys, `my/usage/models` and `my/usage/performance` for their usage. Everything else answers 403.
+Standard users can only use `me`, `password`, `move`, `logout` and what is under `/admin/api/my`: `my/keys` for their own API keys, `my/usage/models` and `my/usage/performance` for their usage. Everything else answers 403.
 
 Changes are stored in the database and win over the YAML file, field by field. `origin.overridden` lists the changed fields, and `POST …/{id}/reset` brings back the values of the file, with `?field=` for one field only. Provider keys can be set but not read, and a new API key is shown once. `/admin/api/config/effective` is the configuration in use, with secrets masked, and `/admin/api/config/diff` what differs from the YAML file. The UI shows that with "Diff" on an entry and "Compare with YAML" in the settings.
 

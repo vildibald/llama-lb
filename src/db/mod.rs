@@ -31,7 +31,7 @@ pub use responses::{
 #[allow(unused_imports)]
 pub use responses::{NewResponseItem, Pruned};
 pub use slots::{SlotFilter, SlotMinute, SlotUsage};
-pub use users::{NewUser, Role, User, UserRow, check_username};
+pub use users::{Account, NewUser, Role, User, UserRow, check_username};
 
 /// The time format of every table: Unix milliseconds.
 pub fn now_ms() -> i64 {

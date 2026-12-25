@@ -1,5 +1,6 @@
 import { api, SIGNED_OUT } from "../api.js";
 import { h, message, time } from "../dom.js";
+import { moveCard } from "./move.js";
 
 export function account(main, { user }) {
   const current = h("input", { id: "current", type: "password", autocomplete: "current-password", required: true });
@@ -30,11 +31,12 @@ export function account(main, { user }) {
   main.append(
     h("p", {}, `Logged in as ${user.username}. Last login: ${time(user.last_login_at)}. `,
       h("button", { type: "button", onclick: logout }, "Log out")),
-    h("form", { class: "card narrow", onsubmit: change },
+    user.sso ? h("p", { class: "muted" }, "Your password and your role are set at the single sign-on.") : h("form", { class: "card narrow", onsubmit: change },
       h("h2", {}, "Change password"),
       h("label", { for: "current" }, "Current password"), current,
       h("label", { for: "new" }, "New password, at least 12 characters"), fresh,
       h("label", { for: "again" }, "New password again"), again,
       result, h("button", { class: "primary" }, "Change password")),
+    user.can_connect ? moveCard(user, { done: () => location.reload() }) : "",
   );
 }

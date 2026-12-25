@@ -1042,7 +1042,17 @@ async fn a_standard_user_reaches_nothing_but_their_own() {
         let Some(path) = path.strip_prefix("/admin/api") else {
             continue;
         };
-        let is_open = ["/login", "/me", "/password", "/logout"].contains(&path);
+        let is_open = [
+            "/login",
+            "/login-options",
+            "/oidc-login",
+            "/oidc-callback",
+            "/me",
+            "/password",
+            "/move",
+            "/logout",
+        ]
+        .contains(&path);
         if is_open || path.starts_with("/my/") {
             continue;
         }

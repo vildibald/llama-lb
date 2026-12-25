@@ -21,6 +21,9 @@ pub struct Config {
     #[serde(default)]
     pub database: Database,
     pub security: Security,
+    /// Single sign-on. Without it, users log in with a password only.
+    #[serde(default)]
+    pub oidc: Option<Oidc>,
     #[serde(default)]
     pub health: Health,
     #[serde(default)]
@@ -134,6 +137,63 @@ pub struct Security {
 
 const fn default_jwt_ttl_hours() -> u32 {
     12
+}
+
+/// The OIDC provider where users log in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Oidc {
+    /// As the provider writes it into its tokens.
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Secret,
+    /// What the login button says.
+    #[serde(default = "default_oidc_name")]
+    pub name: String,
+    /// The roles in the token that make a user an admin or a standard user.
+    #[serde(default = "default_admin_role")]
+    pub admin_role: String,
+    #[serde(default = "default_standard_role")]
+    pub standard_role: String,
+    /// `name$secret`. Lets users with a password move to Rauthy.
+    #[serde(default)]
+    pub rauthy_api_key: Option<Secret>,
+}
+
+impl Oidc {
+    /// The API key of Rauthy. An empty one, from an unset variable, is none.
+    pub fn rauthy_api_key(&self) -> Option<&Secret> {
+        self.rauthy_api_key
+            .as_ref()
+            .filter(|key| !key.expose().is_empty())
+    }
+
+    /// The name of a role at the provider.
+    pub fn role_name(&self, role: Role) -> &str {
+        match role {
+            Role::Admin => &self.admin_role,
+            Role::Standard => &self.standard_role,
+        }
+    }
+
+    /// The role that the roles of a token give, if any. The higher one wins.
+    pub fn role(&self, roles: &[String]) -> Option<Role> {
+        [Role::Admin, Role::Standard]
+            .into_iter()
+            .find(|role| roles.iter().any(|name| name == self.role_name(*role)))
+    }
+}
+
+fn default_oidc_name() -> String {
+    "Single sign-on".to_owned()
+}
+
+fn default_admin_role() -> String {
+    "llama-lb:admin".to_owned()
+}
+
+fn default_standard_role() -> String {
+    "llama-lb:standard".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
