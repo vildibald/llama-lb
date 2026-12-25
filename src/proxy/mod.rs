@@ -2,6 +2,7 @@
 
 pub mod effort;
 mod forward;
+mod media;
 // The relay's Responses capture remains self-contained for its tests. Forwarding
 // uses the forward-local capture so terminal persistence can fail closed.
 #[allow(dead_code)]
@@ -37,6 +38,7 @@ use crate::{
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
+        .merge(media::routes())
         .route("/v1/models", get(models))
         .route(
             "/v1/chat/completions",
@@ -148,8 +150,19 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         .snapshot
         .enabled_models()
         .filter(|model| caller.key.allows(&model.name))
-        .flat_map(|model| std::iter::once(&model.name).chain(&model.aliases))
-        .map(|id| json!({"id": id, "object": "model", "created": 0, "owned_by": "llama-lb"}))
+        .flat_map(|model| {
+            let capabilities = media::capabilities(&caller.snapshot, model);
+            std::iter::once(&model.name)
+                .chain(&model.aliases)
+                .map(move |id| {
+                    let mut entry =
+                        json!({"id": id, "object": "model", "created": 0, "owned_by": "llama-lb"});
+                    if let Some(capabilities) = &capabilities {
+                        entry["capabilities"] = capabilities.clone();
+                    }
+                    entry
+                })
+        })
         .collect();
     Json(json!({"object": "list", "data": data})).into_response()
 }
