@@ -37,6 +37,8 @@ jiff = "1.1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 # The web UI, inside the binary.
 rust-embed = "8.14"
+# The size of a picture that a workflow starts from.
+imagesize = "0.15"
 # API keys and nonces.
 rand = "0.10"
 # Pictures and other files in client requests.

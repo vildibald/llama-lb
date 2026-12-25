@@ -374,7 +374,7 @@
                 },
                 "capabilities": {
                   "type": "object",
-                  "description": "What an image or video model can do, as reported by Radiance. Absent for text models, and until the engine has reported it."
+                  "description": "What an image or video model can do, as reported by Radiance or WanGP. Absent for text models, and until the engine has reported it."
                 }
               }
             }
@@ -1699,7 +1699,7 @@
           "Client"
         ],
         "summary": "Read from a ComfyUI server",
-        "description": "`{model}` names ComfyUI servers. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths.",
+        "description": "`{model}` names ComfyUI servers, or WanGP, for which llama-lb translates the workflows. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths, and docs/wan2gp.md for WanGP.",
         "externalDocs": {
           "description": "ComfyUI routes",
           "url": "https://docs.comfy.org/development/comfyui-server/comms_routes"
@@ -1769,7 +1769,7 @@
           "Client"
         ],
         "summary": "Queue a prompt, upload a file or change the queue of a ComfyUI server",
-        "description": "`{model}` names ComfyUI servers. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths.",
+        "description": "`{model}` names ComfyUI servers, or WanGP, for which llama-lb translates the workflows. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths, and docs/wan2gp.md for WanGP.",
         "externalDocs": {
           "description": "ComfyUI routes",
           "url": "https://docs.comfy.org/development/comfyui-server/comms_routes"

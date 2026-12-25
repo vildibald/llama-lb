@@ -13,6 +13,7 @@ mod responses;
 #[cfg(test)]
 mod tests;
 mod videos;
+mod wan2gp;
 
 pub use mcp::Pictures;
 

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use url::Url;
 
-use super::{Config, OpenRouter};
+use super::{Api, Config, Engine, OpenRouter};
 
 const MIN_SECRET_BYTES: usize = 32;
 
@@ -142,6 +142,21 @@ impl Config {
             if !backend.health_path.starts_with('/') {
                 out.push(format!("{at}.health_path: must start with /"));
             }
+            if backend.engine == Engine::Wan2gp {
+                for api in backend.api.iter().filter(|api| !api.is_media()) {
+                    out.push(format!("{at}.api: WanGP has no {}", api.as_str()));
+                }
+                // A workflow for one of them does not work on the other.
+                if self.backends.iter().any(|other| {
+                    other.engine != Engine::Wan2gp
+                        && other.model == backend.model
+                        && [backend, other].map(|b| b.api.contains(&Api::ComfyUi)) == [true; 2]
+                }) {
+                    out.push(format!(
+                        "{at}.api: comfyui needs another model than that of ComfyUI servers"
+                    ));
+                }
+            }
         }
     }
 
@@ -237,10 +252,10 @@ mod tests {
     }
 
     macro_rules! rejects {
-        ($($name:ident: $edit:expr => $message:expr;)*) => {$(
+        ($($name:ident: $edit:expr => $($message:expr),+;)*) => {$(
             #[test]
             fn $name() {
-                assert_eq!(problems($edit), [$message]);
+                assert_eq!(problems($edit), [$($message),+]);
             }
         )*};
     }
@@ -280,6 +295,15 @@ mod tests {
             => "backends.a1.slots: must be at least 1";
         no_api: |c| c.backends[0].api.clear()
             => "backends.a1.api: needs at least one format";
+        text_from_wan2gp: |c| c.backends[2].engine = crate::config::Engine::Wan2gp
+            => "backends.b1.api: WanGP has no openai", "backends.b1.api: WanGP has no anthropic";
+        wan2gp_among_comfyui_servers: |c| {
+            for backend in &mut c.backends[..2] {
+                backend.api = vec![crate::config::Api::ComfyUi];
+            }
+            c.backends[0].engine = crate::config::Engine::Wan2gp;
+        }
+            => "backends.a1.api: comfyui needs another model than that of ComfyUI servers";
         relative_health_path: |c| c.backends[0].health_path = "health".into()
             => "backends.a1.health_path: must start with /";
         account_without_key: |c| c.openrouter.accounts[0].api_key = None

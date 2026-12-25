@@ -49,11 +49,11 @@ backends:
     base_url: http://10.0.0.11:8000
     upstream_model: qwen4-35b      # written into "model" when forwarding; default: the model's name
     api: [openai, anthropic]       # formats the engine accepts; add responses only if it supports /v1/responses,
-                                   # and use [images] or [videos] for such models, or [comfyui], see docs/media.md
+                                   # and use [images] or [videos] for such models, or [comfyui], see docs/media.md and docs/wan2gp.md
     slots: 4
     api_key: ${A1_KEY:-none}       # only if the engine needs one
     health_path: /health
-    engine: radiance               # radiance | basalt | strata | comfyui | generic
+    engine: radiance               # radiance | basalt | strata | comfyui | wan2gp | generic
   - id: a2
     model: model-a
     base_url: http://10.0.0.12:8000

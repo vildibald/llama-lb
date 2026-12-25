@@ -1,6 +1,6 @@
 # Images and videos
 
-llama-lb passes image and video requests to backends that make them, mainly [Radiance](https://codeberg.org/StillDeadcode/radiance). Any engine with OpenAI's image or video endpoints works.
+llama-lb passes image and video requests to backends that make them, mainly [Radiance](https://codeberg.org/StillDeadcode/radiance). Any engine with OpenAI's image or video endpoints works. For WanGP, which has none, llama-lb translates the requests, see [wan2gp.md](wan2gp.md).
 
 ```yaml
 models:
@@ -35,7 +35,7 @@ Set `api` to `[images]` or `[videos]`, or to both for a model that serves both, 
 
 Bodies are JSON or forms, and only `model` is changed. The other fields are described in OpenAI's documentation and in that of the engine. The Messages API of Anthropic has no image or video output, so Anthropic clients use the same endpoints, with their key as `x-api-key`, or the [MCP server](mcp.md).
 
-With `engine: radiance`, `/v1/models` lists the `capabilities` of these models, such as sizes and steps. They are read with the health checks, and are missing while Radiance does not know them itself.
+With `engine: radiance` or `wan2gp`, `/v1/models` lists the `capabilities` of these models, such as sizes and steps. They are read with the health checks, and are missing while the engine does not know them itself.
 
 ## Videos
 
@@ -94,6 +94,8 @@ Clients use `http://llama-lb.example:8080/comfyui/comfy` as the address of the s
 - **One server per session:** uploads and results exist only on the server that got them, so all requests of an API key go to the same server, also after a restart of llama-lb. It changes only when that server is down. A client that wants to use several servers sends a different `x-session-affinity` header for each.
 - **Own prompts only:** queue, history and jobs show only the prompts of the API key. Clearing them and interrupting do not affect others. `front` and `number` are ignored, so nobody can jump the queue.
 - **Known paths only:** prompts, queue, history, jobs, uploads, `/view`, `/ws`, and reading `/object_info`, `/models`, `/embeddings`, `/view_metadata`, `/system_stats` and `/features`. Everything else is refused with 403, above all ComfyUI-Manager, which can install software. `comfyui.allowed_paths` in the YAML file adds the beginnings of other paths, for custom nodes. They are passed on for all methods and without a check of the owner.
+
+For clients of ComfyUI, llama-lb can also pass the work to [WanGP](wan2gp.md#comfyui).
 
 The browser interface of ComfyUI is not available through llama-lb.
 
