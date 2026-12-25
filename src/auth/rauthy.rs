@@ -165,8 +165,8 @@ impl Rauthy {
     /// Replaces the roles of an account, and nothing else.
     pub async fn set_roles(&self, id: &str, roles: &[String]) -> Result<(), RauthyError> {
         let path = format!("users/{}", encode(id));
-        let patch = json!({"put": [{"key": "roles", "value": roles}], "del": []});
-        let answer = self.send(Method::PATCH, &path, Some(&patch)).await?;
+        let body = json!({"put": [{"key": "roles", "value": roles}], "del": []});
+        let answer = self.send(Method::PATCH, &path, Some(&body)).await?;
         parse::<RauthyUser>(answer).map(drop)
     }
 
