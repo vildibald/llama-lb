@@ -49,7 +49,7 @@ A backend card on the dashboard shows the requests in its slots with their numbe
 
 `slot-usage/live` shows which API key holds how many slots right now, and `slot-usage` the history: average and peak slots, slot-hours and requests per key, backend and serving model. It takes `from`, `to`, `step`, `key`, `backend` and `model`. Averages include idle time, and steps without any use are left out. OpenRouter has no slots, so its requests are not part of it.
 
-Per-slot prompt tokens are shown as soon as the engine reports usage — during prefill for Radiance, Basalt and Strata OpenAI streams (`return_progress`/`prompt_progress`), and early for Anthropic streams (`message_start`), but only at the end for other engines and formats. A `–` while a request is running is therefore expected, not a bug.
+Per-slot prompt tokens are shown as soon as the engine reports usage — during prefill for Radiance, Basalt, Strata and llama.cpp OpenAI streams (`return_progress`/`prompt_progress`), and early for Anthropic streams (`message_start`), but only at the end for other engines and formats. A `–` while a request is running is therefore expected, not a bug.
 
 ## API documentation
 

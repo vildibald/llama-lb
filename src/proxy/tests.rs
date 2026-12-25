@@ -5603,7 +5603,12 @@ async fn asks_supported_engines_for_prompt_progress_on_streams_only() {
     let mock = Mock::start().await;
     let url = mock.url();
     // The engines whose chat/completions streams answer `return_progress`.
-    for engine in [Engine::Radiance, Engine::Basalt, Engine::Strata] {
+    for engine in [
+        Engine::Radiance,
+        Engine::Basalt,
+        Engine::Strata,
+        Engine::LlamaCpp,
+    ] {
         let server = start(url.clone(), engine).await;
         let mut body = chat("model-a", true);
         body["return_progress"] = json!(false);
@@ -5651,22 +5656,25 @@ async fn asks_supported_engines_for_prompt_progress_on_streams_only() {
             "{engine:?}"
         );
     }
-    // A generic backend may reject an unknown field, so it is never asked.
-    let server = start(url, Engine::Generic).await;
-    server
-        .post("/v1/chat/completions", &chat("model-a", true))
-        .await
-        .text()
-        .await
-        .unwrap();
-    assert!(
-        mock.requests()
-            .pop()
-            .unwrap()
-            .body
-            .get("return_progress")
-            .is_none()
-    );
+    // Other engines may reject an unknown field, so they are never asked.
+    for engine in [Engine::Vllm, Engine::SgLang, Engine::Generic] {
+        let server = start(url.clone(), engine).await;
+        server
+            .post("/v1/chat/completions", &chat("model-a", true))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            mock.requests()
+                .pop()
+                .unwrap()
+                .body
+                .get("return_progress")
+                .is_none(),
+            "{engine:?}"
+        );
+    }
 }
 
 #[tokio::test]

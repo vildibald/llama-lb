@@ -351,6 +351,10 @@ pub enum Engine {
     ComfyUi,
     /// `WanGP` with the plugin in `integrations/wan2gp`.
     Wan2gp,
+    /// llama.cpp's `llama-server`.
+    LlamaCpp,
+    Vllm,
+    SgLang,
     #[default]
     Generic,
 }
@@ -368,6 +372,9 @@ impl Engine {
             Self::Strata => "strata",
             Self::ComfyUi => "comfyui",
             Self::Wan2gp => "wan2gp",
+            Self::LlamaCpp => "llamacpp",
+            Self::Vllm => "vllm",
+            Self::SgLang => "sglang",
             Self::Generic => "generic",
         }
     }
@@ -459,6 +466,9 @@ mod tests {
             (Engine::Generic, Api::OpenAi, false, vec![Text]),
             (Engine::Strata, Api::OpenAi, false, vec![Text]),
             (Engine::Basalt, Api::OpenAi, false, vec![Text]),
+            (Engine::LlamaCpp, Api::OpenAi, false, vec![Text]),
+            (Engine::Vllm, Api::OpenAi, false, vec![Text]),
+            (Engine::SgLang, Api::OpenAi, false, vec![Text]),
             (Engine::Radiance, Api::Images, false, vec![Image]),
             (Engine::Radiance, Api::Videos, false, vec![Video]),
             (Engine::ComfyUi, Api::OpenAi, true, vec![Image, Video]),
@@ -466,6 +476,8 @@ mod tests {
         ] {
             backend.engine = engine;
             backend.api = vec![api];
+            // The configuration names engines as `as_str` does.
+            assert_eq!(serde_json::json!(engine), engine.as_str());
             assert_eq!(backend.serves(Api::ComfyUi), serves_comfyui, "{engine:?}");
             assert_eq!(backend.serves(api), engine != Engine::ComfyUi, "{engine:?}");
             assert_eq!(backend.inputs(), [Text, Image].into(), "{engine:?}");
