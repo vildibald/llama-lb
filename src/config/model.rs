@@ -31,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub openrouter: OpenRouter,
     #[serde(default)]
+    pub comfyui: ComfyUi,
+    #[serde(default)]
     pub api_keys: Vec<ApiKey>,
 }
 
@@ -225,6 +227,8 @@ pub enum Api {
     Images,
     /// Video generation: `/v1/videos`.
     Videos,
+    /// `ComfyUI`'s own API, below `/comfyui/{model}`.
+    ComfyUi,
 }
 
 impl Api {
@@ -235,12 +239,13 @@ impl Api {
             Self::Responses => "responses",
             Self::Images => "images",
             Self::Videos => "videos",
+            Self::ComfyUi => "comfyui",
         }
     }
 
     /// Whether this format carries media rather than text. Models are not interchangeable there.
     pub const fn is_media(self) -> bool {
-        matches!(self, Self::Images | Self::Videos)
+        matches!(self, Self::Images | Self::Videos | Self::ComfyUi)
     }
 }
 
@@ -268,8 +273,16 @@ pub enum Engine {
     Radiance,
     Basalt,
     Strata,
+    ComfyUi,
     #[default]
     Generic,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ComfyUi {
+    /// Beginnings of paths that clients may use besides the usual API, for custom nodes.
+    pub allowed_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

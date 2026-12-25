@@ -27,6 +27,7 @@ pub enum EndpointKind {
     CountTokens,
     Images,
     Videos,
+    ComfyUi,
 }
 
 /// How a request came to its target.

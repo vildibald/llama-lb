@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{
     config::Api,
-    db::{MediaJob, now_ms},
+    db::{COMFYUI, MediaJob, now_ms},
     metrics::Recording,
     router::{RouteKind, SlotGuard},
     state::App,
@@ -43,6 +43,8 @@ pub struct Jobs(Mutex<HashMap<String, Running>>);
 struct Running {
     /// The job as the backend last described it.
     latest: Value,
+    /// How it ended if the backend does not know it any more, since a client removed it there.
+    removed_as: Option<&'static str>,
     /// Ends the tracking when dropped.
     _stop: oneshot::Sender<()>,
 }
@@ -61,6 +63,18 @@ impl Jobs {
         if let Some(job) = self.lock().get_mut(id) {
             job.latest = latest;
         }
+    }
+
+    /// Call this before a client's wish to remove a job is passed on to the backend, which then
+    /// says no more about it than after a restart.
+    pub fn removing(&self, id: &str, status: &'static str) {
+        if let Some(job) = self.lock().get_mut(id) {
+            job.removed_as = Some(status);
+        }
+    }
+
+    fn removed_as(&self, id: &str) -> Option<&'static str> {
+        self.lock().get(id)?.removed_as
     }
 
     /// Stops following a job and gives back its slot.
@@ -92,6 +106,7 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
     let (stop, stopped) = oneshot::channel();
     let running = Running {
         latest: job.job.0.clone(),
+        removed_as: None,
         _stop: stop,
     };
     app.jobs.lock().insert(job.id.clone(), running);
@@ -123,7 +138,12 @@ pub async fn resume(app: &Arc<App>) -> Result<()> {
             .backends()
             .find(|(backend, _)| backend.id == job.backend_id)
             .and_then(|(backend, pool)| pool.try_acquire(&job.api_key_id, &backend.model, None));
-        let mut recording = Recording::new(&app.metrics, &job.api_key_id, Api::Videos);
+        let api = if job.kind == COMFYUI {
+            Api::ComfyUi
+        } else {
+            Api::Videos
+        };
+        let mut recording = Recording::new(&app.metrics, &job.api_key_id, api);
         recording.requested_model(&job.requested_model);
         recording.sent_to(&job.backend_id, &job.requested_model, RouteKind::Primary);
         recording.record.status = StatusCode::OK.as_u16();
@@ -140,13 +160,20 @@ pub async fn resume(app: &Arc<App>) -> Result<()> {
 
 /// Asks the backend until the job has ended, and returns its last state.
 async fn follow(app: &App, job: &MediaJob) -> Value {
-    let path = format!("/v1/videos/{}", job.id);
+    let path = if job.kind == COMFYUI {
+        format!("/api/jobs/{}", job.id)
+    } else {
+        format!("/v1/videos/{}", job.id)
+    };
     let mut last_contact = Instant::now();
     loop {
         let request = upstream(app, job, Method::GET, &path).timeout(POLL_TIMEOUT);
         match request.send().await {
             Ok(response) if response.status() == StatusCode::NOT_FOUND => {
-                return lost(app, job, "the backend no longer knows this video");
+                if let Some(status) = app.jobs.removed_as(&job.id) {
+                    return json!({"status": status});
+                }
+                return lost(app, job, "the backend no longer knows this job");
             }
             Ok(response) if response.status().is_success() => {
                 if let Ok(mut state) = response.json::<Value>().await {
@@ -166,7 +193,7 @@ async fn follow(app: &App, job: &MediaJob) -> Value {
             }
         }
         if last_contact.elapsed() >= LOST_AFTER {
-            return lost(app, job, "the backend of this video cannot be reached");
+            return lost(app, job, "the backend of this job cannot be reached");
         }
         sleep(POLL_INTERVAL).await;
     }
@@ -174,6 +201,12 @@ async fn follow(app: &App, job: &MediaJob) -> Value {
 
 /// Shows a job under the name of the model the client asked for.
 fn for_client(state: &mut Value, job: &MediaJob) {
+    if job.kind == COMFYUI {
+        // Clients read it from ComfyUI, and with the whole workflow it is large.
+        let message = &state["execution_error"]["exception_message"];
+        *state = json!({"status": state["status"], "error": {"message": message}});
+        return;
+    }
     if let Some(state) = state.as_object_mut() {
         state.insert("model".to_owned(), job.requested_model.clone().into());
     }
@@ -201,10 +234,18 @@ fn lost(app: &App, job: &MediaJob, message: &str) -> Value {
 
 async fn finish(app: &App, job: &MediaJob, end: Value, mut recording: Recording) {
     let error = (end["status"] != "completed").then(|| {
+        let fallback = if end["status"] == "cancelled" {
+            "the job was cancelled"
+        } else {
+            "the job failed"
+        };
         let message = end["error"]["message"].as_str();
-        message.unwrap_or("the job failed").to_owned()
+        message.unwrap_or(fallback).to_owned()
     });
-    if let Some(error) = &error {
+    if end["status"] == "cancelled" {
+        // The same as when a client disconnects.
+        recording.record.status = 499;
+    } else if let Some(error) = &error {
         tracing::warn!(id = job.id, backend = job.backend_id, "job failed: {error}");
         // The client was told that the job was accepted, but the log is about how it ended.
         recording.record.status = StatusCode::INTERNAL_SERVER_ERROR.as_u16();

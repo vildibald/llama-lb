@@ -117,6 +117,8 @@ mod tests {
         ("/v1/videos/{id}", &["get", "delete"]),
         ("/v1/videos/{id}/content", &["get"]),
         ("/v1/loras", &["get"]),
+        ("/comfyui/{model}/{path}", &["get", "post"]),
+        ("/comfyui/{model}/ws", &["get"]),
         ("/v1/messages", &["post"]),
         ("/v1/messages/count_tokens", &["post"]),
         ("/v1/responses", &["post"]),

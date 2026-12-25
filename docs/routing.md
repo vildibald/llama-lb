@@ -2,7 +2,7 @@
 
 A disabled model takes no requests and is no fallback; its backends get none.
 
-Every backend has a fixed number of slots. A request takes one slot from the moment it is sent until its answer is complete or the client disconnects. A video keeps its slot until it is rendered, see [media.md](media.md#videos). llama-lb does the counting itself, so nothing else may send requests to the backends.
+Every backend has a fixed number of slots. A request takes one slot from the moment it is sent until its answer is complete or the client disconnects. A video keeps its slot until it is rendered, and a ComfyUI prompt until it was executed, see [media.md](media.md). llama-lb does the counting itself, so nothing else may send requests to the backends.
 
 ## Order
 
@@ -48,7 +48,7 @@ This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` an
 
 ## Health checks
 
-Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. With `engine: strata`, an unloaded model is still eligible because Strata can load it on the next request. If the path does not exist, `/v1/models` is checked instead.
+Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. With `engine: strata`, an unloaded model is still eligible because Strata can load it on the next request. If the path does not exist, `/v1/models` is checked instead. With `engine: comfyui`, `/api/system_stats` is checked unless `health_path` is set.
 
 A failed connection during a request takes a backend down at once, unless `health.mark_dead_on_connect_error` is off. A backend that is down gets no new requests until a check succeeds; running ones are left alone. After a start, backends get requests before their first check.
 
