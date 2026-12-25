@@ -26,7 +26,8 @@ Every backend is tagged with what requests to it may contain (`input`) and what 
 
 | `engine` | `input` | `output` |
 |---|---|---|
-| `strata`, `basalt`, `radiance`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
+| `strata`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
+| `radiance` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
 | `comfyui`, `wan2gp` | text, image | image, video |
 
 A request only goes to a backend, also of a fallback model, whose tags fit it: pictures, audio and video in messages, tool results and saved history need that input, `modalities` needs that output, and image and video requests need their files as input. So **tag a backend for audio or video to send it any**. Text input is not checked, and neither are token counting and ComfyUI's own API.

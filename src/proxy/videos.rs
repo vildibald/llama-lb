@@ -31,7 +31,7 @@ use crate::{
     state::{App, Caller},
 };
 
-const ENDPOINT: Endpoint = Endpoint {
+pub const ENDPOINT: Endpoint = Endpoint {
     path: "/v1/videos",
     api: Api::Videos,
     kind: EndpointKind::Videos,

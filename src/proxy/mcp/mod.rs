@@ -42,7 +42,7 @@ use super::{
     videos,
 };
 use crate::{
-    config::{Api, Model},
+    config::{Api, Backend, Modality, Model},
     db::now_ms,
     error::ApiError,
     jobs,
@@ -108,7 +108,7 @@ struct GenerateImage {
     model: Option<String>,
     /// Width and height, such as 1024x1024.
     size: Option<String>,
-    /// How many pictures, 1 to 4.
+    /// How many pictures, 1 to 4. Default: 1, or 5 if the model only makes videos of several frames.
     n: Option<u32>,
     /// png, jpeg or webp. Default: jpeg.
     output_format: Option<String>,
@@ -551,7 +551,16 @@ fn models(caller: &Caller) -> impl Iterator<Item = (&Model, Vec<Api>)> {
         .filter_map(|model| {
             let has = |api: &Api| {
                 let mut backends = config.backends.iter();
-                backends.any(|b| b.enabled && b.model == model.name && b.serves(*api))
+                let made = match api {
+                    Api::Videos => Modality::Video,
+                    _ => Modality::Image,
+                };
+                backends.any(|b| {
+                    b.enabled
+                        && b.model == model.name
+                        && b.serves(*api)
+                        && b.outputs().contains(&made)
+                })
             };
             let apis: Vec<_> = [Api::Images, Api::Videos].into_iter().filter(has).collect();
             (!apis.is_empty()).then_some((model, apis))
@@ -569,10 +578,31 @@ fn choose(
     if let Some(name) = name {
         return Ok(name);
     }
-    models(caller)
-        .filter(|(_, apis)| apis.contains(&api))
-        .find(|(model, _)| {
-            media::capabilities(&caller.snapshot, model).is_none_or(|c| c[capability] == true)
+    let backends = &caller.snapshot.config().backends;
+    let makes_stills = |model: &Model| {
+        let mut own = backends
+            .iter()
+            .filter(|b| b.enabled && b.model == model.name);
+        own.all(Backend::makes_stills)
+    };
+    let can = |model: &Model, capability: &str| {
+        media::capabilities(&caller.snapshot, model).is_none_or(|c| c[capability] == true)
+    };
+    let able = || models(caller).filter(|(_, apis)| apis.contains(&api));
+    able()
+        .find(|(model, _)| !(api == Api::Images && makes_stills(model)) && can(model, capability))
+        .or_else(|| {
+            // Frames of a video are better than no picture.
+            let mut able = able().filter(|_| capability == "image_generation");
+            able.find(|(model, _)| {
+                media::capabilities(&caller.snapshot, model).is_none_or(|c| {
+                    // WanGP says it itself.
+                    c.get("image_from_video").map_or_else(
+                        || makes_stills(model) && c["video_generation"] == true,
+                        |can| can == true,
+                    )
+                })
+            })
         })
         .map(|(model, _)| model.name.clone())
         .ok_or_else(|| {
@@ -594,13 +624,15 @@ fn pictures(
     n: Option<u32>,
     format: &'static str,
 ) -> Result<(), ApiError> {
-    let n = n.unwrap_or(1);
-    if !(1..=MAX_PICTURES).contains(&n) {
-        return Err(ApiError::BadRequest(format!(
-            "n must be between 1 and {MAX_PICTURES}"
-        )));
+    // Without it, the model decides.
+    if let Some(n) = n {
+        if !(1..=MAX_PICTURES).contains(&n) {
+            return Err(ApiError::BadRequest(format!(
+                "n must be between 1 and {MAX_PICTURES}"
+            )));
+        }
+        body.insert("n".to_owned(), n.into());
     }
-    body.insert("n".to_owned(), n.into());
     let format = format.trim_start_matches("image/");
     body.insert("output_format".to_owned(), format.into());
     Ok(())
@@ -795,7 +827,7 @@ mod tests {
         assert_eq!(
             mock.requests()[0].body,
             json!({
-                "seed": 7, "prompt": "a lighthouse", "model": "model-a", "n": 1,
+                "seed": 7, "prompt": "a lighthouse", "model": "model-a",
                 "output_format": "jpeg",
             })
         );
@@ -834,6 +866,45 @@ mod tests {
 
         let foreign = call(&server, OTHER, "edit_image", arguments).await;
         assert!(failure(&foreign).contains("there is no picture"));
+    }
+
+    #[tokio::test]
+    async fn pictures_come_from_a_video_model_only_without_another() {
+        let mock = Mock::start().await;
+        mock.capabilities(json!({"video_generation": true}));
+        let arguments = json!({"prompt": "x", "extra": {"seed": 1}});
+        for has_images in [true, false] {
+            let server = server(&mock, |c| {
+                // The video model comes first.
+                c.models.swap(0, 1);
+                c.backends[2].engine = Engine::Radiance;
+                c.backends[0].enabled = has_images;
+                c.backends[1].enabled = false;
+            })
+            .await;
+            let snapshot = server.app.live.snapshot();
+            for (backend, pool) in snapshot.backends() {
+                crate::health::check(&server.app, backend, pool).await;
+            }
+            let models = data(&call(&server, KEY, "list_media_models", json!({})).await);
+            assert_eq!(models["models"][0]["makes"], json!(["images", "videos"]));
+            mock.status(400);
+            call(&server, KEY, "generate_image", arguments.clone()).await;
+            let path = mock.requests().pop().unwrap().path;
+            let expected = if has_images {
+                "/v1/images/generations"
+            } else {
+                "/v1/videos"
+            };
+            assert_eq!(path, expected);
+            mock.status(200);
+            if !has_images {
+                let id = upload(&server, KEY).await;
+                let edit = json!({"prompt": "x", "images": [id]});
+                let refused = call(&server, KEY, "edit_image", edit).await;
+                assert!(failure(&refused).contains("no model"), "{refused}");
+            }
+        }
     }
 
     #[tokio::test]

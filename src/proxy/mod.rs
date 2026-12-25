@@ -11,6 +11,7 @@ mod modality;
 #[allow(dead_code)]
 mod relay;
 mod responses;
+mod stills;
 #[cfg(test)]
 mod tests;
 mod videos;

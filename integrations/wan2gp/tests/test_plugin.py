@@ -4,8 +4,11 @@ import json
 import os
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from ..engine import Engine
+from ..frames import extract, positions
 from ..jobs import KEEP_SECONDS, Jobs
 from ..server import _part, start
 from .fake import PNG, FakeSession
@@ -17,7 +20,7 @@ class PluginTest(unittest.TestCase):
     def setUp(self):
         self.wangp = FakeSession()
         self.now = 0
-        self.jobs = Jobs(Engine(lambda: self.wangp), clock=lambda: self.now)
+        self.jobs = Jobs(Engine(lambda: self.wangp), clock=lambda: self.now, extract=self.wangp.extract)
         self.server = start(self.jobs, "127.0.0.1", 0, KEY, poll_interval=0.01)
         self.addCleanup(self.stop)
 
@@ -200,7 +203,7 @@ class PluginTest(unittest.TestCase):
             ({"denoising_strength": 0.5}, "picture"),
         ):
             self.refused(self.submit("x", **settings), word)
-        self.refused(self.submit("x", kind="image"), "image")
+        self.refused(self.submit("x", model="from_picture", kind="image"), "image")
         self.refused(self.submit("x", model="music", kind="audio"), "audio")
         self.refused(self.submit("x", model="qwen_image", kind="image", batch_size=5), "4")
         self.assertEqual(self.submit("x", model="nope")[0], 404)
@@ -232,6 +235,86 @@ class PluginTest(unittest.TestCase):
         settings = self.running(2).settings
         self.assertEqual((settings["video_prompt_type"], settings["denoising_strength"]), ("VG", 0.6))
         self.assertEqual(len(self.state("plain")["files"]), 3)
+
+    def test_a_video_model_makes_pictures(self):
+        capabilities = self.ask("GET", "/models/ltx2")[1]["capabilities"]
+        self.assertTrue(capabilities["image_from_video"])
+        self.assertFalse(capabilities["image_generation"] or capabilities["image_edit"])
+        self.assertFalse(self.ask("GET", "/models/qwen_image")[1]["capabilities"]["image_from_video"])
+        for number, (id, model, settings, frames, count) in enumerate((
+            ("a", "ltx2", {}, 17, 5),
+            ("b", "ltx2", {"batch_size": 2}, 17, 2),
+            ("c", "one_frame", {}, 1, 1),
+        ), 1):
+            self.assertEqual(self.submit(id, model=model, kind="image", **settings)[0], 202)
+            task = self.running(number)
+            self.assertEqual((task.settings["image_mode"], task.settings["video_length"]), (0, frames))
+            self.assertNotIn("batch_size", task.settings)
+            video = self.wangp.save(id)[0]
+            task.end([video])
+            self.wait(lambda: self.state(id)["status"] == "completed")
+            self.assertEqual(self.wangp.extracted, (str(video), count))
+            self.assertEqual(self.state(id)["files"], [f"{id}_still_{index}.png" for index in range(count)])
+            self.assertEqual(self.send("GET", f"/jobs/{id}/files/{count - 1}")[1], PNG)
+            picture = self.jobs.output(id, 0)
+            self.assertEqual(self.ask("DELETE", f"/jobs/{id}")[0], 200)
+            self.assertFalse(os.path.exists(picture))
+            self.assertTrue(video.exists())
+        self.refused(self.submit("x", kind="image", batch_size=6), "5")
+        self.refused(self.submit("x", model="one_frame", kind="image", batch_size=2), "1")
+        self.refused(self.submit("x", kind="image", video_length=5), "length")
+        self.upload("in1")
+        for name in ("image_refs", "image_guide", "image_start"):
+            self.refused(self.submit("x", kind="image", files={name: ["in1"]}))
+
+    def test_a_video_that_cannot_be_read_fails(self):
+        def fail(*_):
+            raise RuntimeError("no frames")
+
+        self.jobs._extract = fail
+        self.submit("a", kind="image")
+        self.running(1).end(self.wangp.save("a"))
+        self.wait(lambda: self.state("a")["status"] == "failed")
+        self.assertEqual(self.state("a")["error"], {"message": "no frames"})
+
+    def test_frames_are_spread_evenly(self):
+        for total, count, expected in (
+            (17, 5, [0, 4, 8, 12, 16]),
+            (124, 5, [0, 30, 61, 92, 123]),
+            (3, 5, [0, 1, 2]),
+            (17, 1, [0]),
+            (1, 5, [0]),
+            (0, 5, []),
+        ):
+            self.assertEqual(positions(total, count), expected)
+
+    def test_frames_are_read_from_a_video(self):
+        class Video:
+            left = 0
+
+            def __init__(self, _path):
+                self.left = 17
+
+            def grab(self):
+                self.left -= 1
+                return self.left >= 0
+
+            def read(self):
+                return (True, 17 - self.left) if self.grab() else (False, None)
+
+            def release(self):
+                pass
+
+        encoded = SimpleNamespace(
+            VideoCapture=Video, imencode=lambda _format, frame: (True, SimpleNamespace(tobytes=lambda: bytes([frame])))
+        )
+        with mock.patch.dict("sys.modules", cv2=encoded):
+            paths = extract("video.mp4", 5, str(self.wangp.outputs / "x"))
+        frames = []
+        for path in paths:
+            with open(path, "rb") as file:
+                frames.append(file.read()[0] - 1)
+        self.assertEqual(frames, [0, 4, 8, 12, 16])
 
     def test_large_seeds_are_reduced(self):
         for id, seed, expected in (("a", 2**32 - 1, 2**32 - 1), ("b", 2**32 + 7, 7), ("c", -1, -1)):

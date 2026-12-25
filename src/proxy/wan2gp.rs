@@ -72,14 +72,61 @@ impl Task {
 
 /// How the client wants its pictures.
 #[derive(Debug)]
-struct Output {
-    format: String,
+pub struct Output {
+    pub format: String,
     stream: bool,
     /// `image_generation` or `image_edit`.
     event: &'static str,
 }
 
-fn invalid(message: impl Into<String>) -> ApiError {
+impl Output {
+    pub fn new(event: &'static str) -> Self {
+        Self {
+            format: "png".to_owned(),
+            stream: false,
+            event,
+        }
+    }
+
+    /// Reads a field of a request, and returns whether it is one about the output.
+    pub fn read(&mut self, name: &str, value: &Value) -> Result<bool, ApiError> {
+        match name {
+            "output_format" => {
+                let format = value.as_str().unwrap_or_default();
+                if !matches!(format, "png" | "jpeg" | "webp") {
+                    return Err(invalid("\"output_format\" must be png, jpeg or webp"));
+                }
+                format.clone_into(&mut self.format);
+            }
+            "response_format" => {
+                if value != "b64_json" {
+                    return Err(invalid(
+                        "this model can only answer with \"response_format\": \"b64_json\"",
+                    ));
+                }
+            }
+            "stream" => self.stream = value == true || value == "true",
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// A number, which forms have as text.
+fn number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+/// The value of `n`.
+pub fn count(value: &Value) -> Result<f64, ApiError> {
+    number(value)
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+        .ok_or_else(|| invalid("\"n\" must be a whole number of at least 1"))
+}
+
+pub fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::BadRequest(message.into())
 }
 
@@ -91,15 +138,11 @@ fn translate(endpoint: Endpoint, body: &MediaBody) -> Result<(Task, Output), Api
         return Err(invalid("this model makes no masks"));
     }
     let mut task = Task::new(if is_video { Kind::Video } else { Kind::Image });
-    let mut output = Output {
-        format: "png".to_owned(),
-        stream: false,
-        event: if is_edit {
-            "image_edit"
-        } else {
-            "image_generation"
-        },
-    };
+    let mut output = Output::new(if is_edit {
+        "image_edit"
+    } else {
+        "image_generation"
+    });
     let mut add = |name: &str, value: Value| add_field(&mut task, &mut output, name, value);
     match body {
         MediaBody::Json(fields) => {
@@ -133,11 +176,10 @@ fn add_field(
     if value.is_null() || IGNORED.contains(&name) {
         return Ok(());
     }
-    // Forms have numbers as text.
-    let number = value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok());
     let is_video = task.kind == Kind::Video;
+    if !is_video && output.read(name, &value)? {
+        return Ok(());
+    }
     match name {
         _ if SETTINGS.contains(&name) => task.set(name, value),
         "size" | "quality" | "background" | "moderation" if value == "auto" => {}
@@ -148,30 +190,14 @@ fn add_field(
             task.set(name, list.map_err(|_| invalid("\"loras\" is not JSON"))?);
         }
         "seconds" if is_video => {
-            let seconds = number.filter(|n| *n > 0.0 && n.is_finite());
+            let seconds = number(&value).filter(|n| *n > 0.0 && n.is_finite());
             let seconds = seconds.ok_or_else(|| invalid("\"seconds\" must be a number above 0"))?;
             task.set("video_length", format!("{seconds}s"));
         }
         "n" if !is_video => {
-            let count = number.filter(|n| *n >= 1.0 && n.fract() == 0.0);
-            count.ok_or_else(|| invalid("\"n\" must be a whole number of at least 1"))?;
+            count(&value)?;
             task.set("batch_size", value);
         }
-        "output_format" if !is_video => {
-            let format = value.as_str().unwrap_or_default();
-            if !matches!(format, "png" | "jpeg" | "webp") {
-                return Err(invalid("\"output_format\" must be png, jpeg or webp"));
-            }
-            format.clone_into(&mut output.format);
-        }
-        "response_format" if !is_video => {
-            if value != "b64_json" {
-                return Err(invalid(
-                    "this model can only answer with \"response_format\": \"b64_json\"",
-                ));
-            }
-        }
-        "stream" if !is_video => output.stream = value == true || value == "true",
         "image" | "image[]" | "mask" | "first_frame" | "last_frame" | "input_reference" => {
             return Err(invalid(format!("{name:?} must be a file in a form")));
         }
@@ -230,6 +256,11 @@ impl<'a> Plugin<'a> {
 pub struct Cancel(Option<RequestBuilder>);
 
 impl Cancel {
+    /// `request` removes the job.
+    pub const fn new(request: RequestBuilder) -> Self {
+        Self(Some(request))
+    }
+
     /// Leaves the job alone.
     pub fn disarm(mut self) {
         self.0 = None;
@@ -293,7 +324,7 @@ pub async fn queue(
     if let Some(key) = &backend.api_key {
         cancel = cancel.bearer_auth(key.expose());
     }
-    let mut cancel = Cancel(Some(cancel));
+    let mut cancel = Cancel::new(cancel);
     let request = plugin.request(Method::PUT, &path).json(&body);
     let response = plugin.send(request).await?;
     if !response.status().is_success() {
@@ -335,7 +366,9 @@ async fn run(
         return Ok(answer(StatusCode::OK, &video(&id, task)));
     }
     let plugin = Plugin::new(app, backend, endpoint);
-    let end = wait(&plugin, &id).await?;
+    let path = format!("/jobs/{id}");
+    let ask = || plugin.send(plugin.request(Method::GET, &path).timeout(POLL_TIMEOUT));
+    let end = wait(&id, ask).await?;
     if end["status"] != "completed" {
         let message = end["error"]["message"].as_str();
         let message = message.unwrap_or("the job was cancelled in WanGP");
@@ -360,12 +393,14 @@ async fn run(
     Ok(show(pictures, output))
 }
 
-/// Asks until a job has ended.
-async fn wait(plugin: &Plugin<'_>, id: &str) -> Result<Value, SendError> {
+/// Asks for the state of a job until it has ended.
+pub async fn wait<F>(id: &str, ask: impl Fn() -> F + Send) -> Result<Value, SendError>
+where
+    F: Future<Output = Result<Response, SendError>> + Send,
+{
     let mut last_contact = Instant::now();
     loop {
-        let request = plugin.request(Method::GET, format_args!("/jobs/{id}"));
-        match plugin.send(request.timeout(POLL_TIMEOUT)).await {
+        match ask().await {
             Ok(response) if response.status() == StatusCode::NOT_FOUND => {
                 return Err(SendError::Lost("it no longer knows the job".to_owned()));
             }
@@ -387,7 +422,8 @@ async fn wait(plugin: &Plugin<'_>, id: &str) -> Result<Value, SendError> {
     }
 }
 
-fn show(pictures: Vec<String>, output: &Output) -> Response {
+/// The answer with the encoded pictures.
+pub fn show(pictures: Vec<String>, output: &Output) -> Response {
     let created = now_ms() / 1000;
     if !output.stream {
         let data: Vec<_> = pictures
@@ -436,7 +472,7 @@ pub async fn message(response: Response) -> String {
     message.map_or_else(|| format!("WanGP answered {status}"), str::to_owned)
 }
 
-fn failure(status: StatusCode, message: &str) -> Response {
+pub fn failure(status: StatusCode, message: &str) -> Response {
     let kind = if status.is_client_error() {
         "invalid_request_error"
     } else {

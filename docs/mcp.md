@@ -9,7 +9,7 @@ claude mcp add --transport http llama-lb https://llama-lb.example/mcp --header "
 | Tool | |
 |---|---|
 | `list_media_models` | the image and video models of the API key, with their limits |
-| `generate_image` | makes up to four pictures; shows them and returns an id and a link for each |
+| `generate_image` | makes up to four pictures, or [five from a video model](media.md#images-from-video-models) if no number is given; shows them and returns an id and a link for each |
 | `edit_image` | the same from pictures, given by their ids |
 | `create_upload` | an id and a `curl` command, with which the agent uploads a local file |
 | `generate_video` | starts a video and returns its id |

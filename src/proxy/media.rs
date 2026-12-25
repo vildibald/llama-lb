@@ -24,7 +24,7 @@ use super::{
     },
     modality,
     relay::{self, Format},
-    wan2gp,
+    stills, wan2gp,
 };
 use crate::{
     config::{Api, Backend, Engine, Model},
@@ -215,7 +215,7 @@ impl MediaBody {
         }
     }
 
-    fn set_model(&mut self, model: &str) {
+    pub fn set_model(&mut self, model: &str) {
         match self {
             Self::Json(body) => {
                 body.insert("model".to_owned(), model.into());
@@ -230,7 +230,7 @@ impl MediaBody {
         }
     }
 
-    fn attach(
+    pub fn attach(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::RequestBuilder, ApiError> {
@@ -360,6 +360,8 @@ pub async fn generate(
         recording.sent_to(&target.name, target.model, choice.route);
         let sent = if choice.backend.engine == Engine::Wan2gp {
             wan2gp::generate(app, choice.backend, endpoint, &body).await?
+        } else if endpoint.api == Api::Images && choice.backend.makes_stills() {
+            stills::generate(app, &choice, headers, &body).await?
         } else {
             body.set_model(target.model);
             let request = body.attach(app.http.post(&target.url))?;

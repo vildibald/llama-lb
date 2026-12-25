@@ -39,12 +39,18 @@ jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_r
 rust-embed = "8.14"
 # The size of a picture that a workflow starts from.
 imagesize = "0.15"
+# Conversion of pictures that are frames of a video.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Frames of H.264 videos. Compiles Cisco's decoder, so nothing has to be installed.
+openh264 = "0.9"
 # API keys and nonces.
 rand = "0.10"
 # Pictures and other files in client requests.
 multer = "3"
 # Requests to backends and OpenRouter. stream: bodies are passed on as they arrive.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "multipart", "query"] }
+# The H.264 stream inside of an MP4 file.
+re_mp4 = "0.6"
 # Password prompts without echo.
 rpassword = "7"
 # Config model and JSON bodies.
