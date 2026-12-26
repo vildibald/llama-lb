@@ -236,10 +236,16 @@ mod tests {
             );
             let forwarded = &responses["504"];
             let description = forwarded["description"].as_str().unwrap_or_default();
+            // WanGP synthesizes gateway errors for generations, edits and
+            // videos only; masks are rejected before any upstream call.
+            let is_media = matches!(
+                path,
+                "/v1/images/generations" | "/v1/images/edits" | "/v1/videos"
+            );
             assert!(
                 description.starts_with("Forwarded from the backend")
-                    && description.contains("WanGP"),
-                "{path} 504 must be documented as forwarded from the backend, with the WanGP exception"
+                    && description.contains("WanGP") == is_media,
+                "{path} 504 must be documented as forwarded from the backend, with the WanGP exception only on media endpoints"
             );
             assert!(
                 forwarded.get("content").is_none(),
@@ -512,7 +518,7 @@ mod tests {
             (
                 "/v1/responses/compact",
                 "ResponsesRequest",
-                "ResponsesResponse",
+                "CompactionResponse",
             ),
             (
                 "/v1/responses/input_tokens",
@@ -539,7 +545,6 @@ mod tests {
             ("ImageGenerationRequest", &["model", "prompt"][..]),
             ("ImageEditRequest", &["model", "prompt"][..]),
             ("VideoGenerationRequest", &["model", "prompt"][..]),
-            ("ResponsesRequest", &["model", "input"][..]),
             ("InputTokensRequest", &["model", "input"][..]),
             ("VideoJob", &["id", "model"][..]),
         ] {
@@ -549,6 +554,150 @@ mod tests {
                 "{schema} required fields"
             );
         }
+    }
+
+    fn check_schema_details(spec: &Value) {
+        // Continuations may omit `model` (inherited) and `input` (empty),
+        // so ResponsesRequest declares no required fields at all.
+        assert!(
+            spec["components"]["schemas"]["ResponsesRequest"]
+                .get("required")
+                .is_none(),
+            "ResponsesRequest must not require model or input"
+        );
+        // A stored response starts as `pending`; a background one as `queued`.
+        for status in ["pending", "queued"] {
+            assert!(
+                spec["components"]["schemas"]["ResponsesResponse"]["properties"]["status"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!(status)),
+                "ResponsesResponse status must include {status}"
+            );
+        }
+        // WanGP writes missing prompt/size/seconds as null.
+        for field in ["prompt", "size", "seconds"] {
+            assert!(
+                spec["components"]["schemas"]["VideoJob"]["properties"][field]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("null")),
+                "VideoJob {field} must be nullable"
+            );
+        }
+        // Assistant messages with tool_calls may omit content.
+        assert_eq!(
+            spec["components"]["schemas"]["ChatCompletionRequest"]["properties"]["messages"]["items"]
+                ["required"],
+            serde_json::json!(["role"])
+        );
+        // Stateful fields accept null, and `store` has no spec default: the
+        // gateway makes initial requests stateless unless they opt in.
+        let request = &spec["components"]["schemas"]["ResponsesRequest"];
+        for field in ["stream", "store", "background", "previous_response_id"] {
+            assert!(
+                request["properties"][field]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("null")),
+                "ResponsesRequest {field} must be nullable"
+            );
+        }
+        assert!(
+            request["properties"]["store"].get("default").is_none(),
+            "ResponsesRequest store must not document a default"
+        );
+        // The compaction body is normalized by the handler.
+        let compaction = &spec["components"]["schemas"]["CompactionResponse"];
+        assert_eq!(
+            compaction["required"],
+            serde_json::json!(["output", "usage"])
+        );
+        assert_eq!(
+            compaction["properties"]["usage"]["required"],
+            serde_json::json!(["input_tokens", "output_tokens", "total_tokens"])
+        );
+        assert_eq!(
+            compaction["properties"]["object"]["enum"],
+            serde_json::json!(["response.compaction"])
+        );
+    }
+
+    fn check_forwarded_video_errors(paths: &serde_json::Map<String, Value>) {
+        // DELETE and content bypass `send_request` and pass the backend's
+        // answer on verbatim, so a forwarded 503 is possible here. A 502 is
+        // also generated by llama-lb when the backend cannot be reached (or,
+        // for DELETE, the local record cannot be removed), so neither status
+        // claims a fixed error body.
+        for (path, method) in [
+            ("/v1/videos/{id}", "delete"),
+            ("/v1/videos/{id}/content", "get"),
+        ] {
+            let forwarded = &paths[path][method]["responses"]["503"];
+            assert!(
+                forwarded["description"].as_str().is_some_and(
+                    |description| description.starts_with("Forwarded from the backend")
+                ),
+                "{path} {method} 503 must be documented as forwarded"
+            );
+            assert!(
+                !forwarded["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("generated by llama-lb"),
+                "{path} {method} 503 must be forwarded only"
+            );
+            assert!(
+                forwarded.get("content").is_none(),
+                "{path} {method} 503 must not claim a gateway error body"
+            );
+            let gateway = &paths[path][method]["responses"]["502"];
+            let description = gateway["description"].as_str().unwrap_or_default();
+            assert!(
+                description.contains("Forwarded from the backend")
+                    && description.contains("generated by llama-lb"),
+                "{path} {method} 502 must be documented as forwarded or gateway-generated"
+            );
+            assert!(
+                description.contains("local record") == (method == "delete"),
+                "{path} {method} 502 must mention the local record only for DELETE"
+            );
+            assert!(
+                gateway.get("content").is_none(),
+                "{path} {method} 502 must not claim a fixed error body"
+            );
+        }
+    }
+
+    fn check_refs_resolve(spec: &Value) {
+        fn visit(value: &Value, spec: &Value) {
+            match value {
+                Value::Object(entries) => {
+                    for (key, entry) in entries {
+                        if key == "$ref" {
+                            let reference = entry.as_str().unwrap();
+                            assert!(
+                                reference.starts_with("#/"),
+                                "only local $refs are expected: {reference}"
+                            );
+                            let mut current: Option<&Value> = Some(spec);
+                            for segment in reference[2..].split('/') {
+                                let segment = segment.replace("~1", "/").replace("~0", "~");
+                                current = current.and_then(|target| target.get(&segment));
+                            }
+                            assert!(
+                                current.is_some_and(|target| !target.is_null()),
+                                "dangling $ref {reference}"
+                            );
+                        }
+                        visit(entry, spec);
+                    }
+                }
+                Value::Array(entries) => entries.iter().for_each(|entry| visit(entry, spec)),
+                _ => {}
+            }
+        }
+        visit(spec, spec);
     }
 
     fn check_family_bodies(paths: &serde_json::Map<String, Value>) {
@@ -661,6 +810,11 @@ mod tests {
     fn the_spec_documents_every_route() {
         let spec: Value = serde_json::from_str(SPEC).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
+        assert_eq!(
+            spec["info"]["version"],
+            env!("CARGO_PKG_VERSION"),
+            "info.version must track the crate version"
+        );
         let paths = spec["paths"].as_object().unwrap();
         assert_eq!(paths.len(), METHODS.len(), "undocumented or extra paths");
         for (path, expected) in METHODS {
@@ -694,7 +848,10 @@ mod tests {
         check_parameters(&spec, paths);
         check_pagination_bounds(&spec, paths);
         check_family_schemas(&spec, paths);
+        check_schema_details(&spec);
         check_family_bodies(paths);
+        check_forwarded_video_errors(paths);
+        check_refs_resolve(&spec);
         // ApiKey documents the per-key slot limit, the overview the new fields.
         let api_key = &spec["components"]["schemas"]["ApiKey"]["properties"]["max_slots"];
         assert_eq!(api_key["type"], serde_json::json!(["integer", "null"]));

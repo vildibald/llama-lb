@@ -1094,8 +1094,7 @@
             "items": {
               "type": "object",
               "required": [
-                "role",
-                "content"
+                "role"
               ],
               "additionalProperties": true,
               "properties": {
@@ -1111,6 +1110,13 @@
                 },
                 "content": {
                   "description": "A string, or an array of content parts."
+                },
+                "tool_calls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
                 }
               }
             }
@@ -1616,7 +1622,10 @@
             "type": "string"
           },
           "prompt": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "progress": {
             "type": "integer"
@@ -1633,12 +1642,16 @@
           "seconds": {
             "type": [
               "number",
-              "string"
+              "string",
+              "null"
             ],
             "description": "Duration in seconds; engines report it as a number or a string."
           },
           "size": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error": {
             "type": [
@@ -1719,36 +1732,45 @@
       },
       "ResponsesRequest": {
         "type": "object",
-        "description": "OpenAI Responses API request. Local only; with `store` enabled the response is kept by llama-lb and can be fetched, cancelled and continued.",
-        "required": [
-          "model",
-          "input"
-        ],
+        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback (input_tokens and compact are local only). Storage is off for initial requests unless `store: true`, `background: true`, or the request is a continuation (`previous_response_id` or a conversation with stored history).",
         "additionalProperties": true,
         "properties": {
           "model": {
-            "type": "string"
+            "type": "string",
+            "description": "Required for initial requests; omitted on continuations, where it is inherited from the stored response or conversation."
           },
           "input": {
-            "description": "A string, or an array of input items."
+            "description": "Required for initial requests; on continuations an omitted input is treated as an empty array."
           },
           "stream": {
-            "type": "boolean",
+            "type": [
+              "boolean",
+              "null"
+            ],
             "default": false
           },
           "store": {
-            "type": "boolean",
-            "default": true
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Store the response for later retrieval. Ignored for initial requests unless true, background, or a continuation; see the schema description."
           },
           "background": {
-            "type": "boolean",
+            "type": [
+              "boolean",
+              "null"
+            ],
             "default": false
           },
           "previous_response_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "conversation": {
-            "description": "A conversation id, or an object with an id."
+            "description": "A conversation id, or an object with an id; null means none."
           }
         },
         "example": {
@@ -1784,6 +1806,8 @@
           "status": {
             "type": "string",
             "enum": [
+              "pending",
+              "queued",
               "in_progress",
               "completed",
               "failed",
@@ -1960,6 +1984,53 @@
             "type": "integer"
           }
         }
+      },
+      "CompactionResponse": {
+        "type": "object",
+        "description": "A compacted response history, as normalized by llama-lb: `object` is set to `response.compaction` and the body carries a compaction output item and token usage.",
+        "required": [
+          "output",
+          "usage"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "response.compaction"
+            ]
+          },
+          "output": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "usage": {
+            "type": "object",
+            "required": [
+              "input_tokens",
+              "output_tokens",
+              "total_tokens"
+            ],
+            "properties": {
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
       }
     }
   },
@@ -2081,7 +2152,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2149,7 +2220,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2363,7 +2434,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2592,7 +2663,10 @@
             "$ref": "#/components/responses/ClientNotFound"
           },
           "502": {
-            "$ref": "#/components/responses/ClientBadGateway"
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached (or, for DELETE, the local record cannot be removed). The body is the backend's in the first case and a llama-lb error in the second."
+          },
+          "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
       }
@@ -2655,7 +2729,10 @@
             "$ref": "#/components/responses/ClientNotFound"
           },
           "502": {
-            "$ref": "#/components/responses/ClientBadGateway"
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached. The body is the backend's in the first case and a llama-lb error in the second."
+          },
+          "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
       }
@@ -3114,7 +3191,7 @@
             "$ref": "#/components/responses/ClientBadGatewayAnthropic"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -3175,7 +3252,7 @@
             "$ref": "#/components/responses/ClientBadGatewayAnthropic"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -3186,7 +3263,7 @@
           "Responses"
         ],
         "summary": "Create a response (OpenAI Responses API)",
-        "description": "Local only; never uses OpenRouter fallback. With store enabled the response is kept and can be fetched, cancelled and continued via conversations.",
+        "description": "Passed through to a local backend, or OpenRouter when no local slot is free or a local attempt fails (except timeouts, which are reported as 502; unlike input_tokens and compact, which are local only). With storage enabled the response is kept and can be fetched, cancelled and continued via conversations.",
         "externalDocs": {
           "description": "OpenAI Responses",
           "url": "https://platform.openai.com/docs/api-reference/responses"
@@ -3247,7 +3324,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -3307,7 +3384,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -3342,7 +3419,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ResponsesResponse"
+                  "$ref": "#/components/schemas/CompactionResponse"
                 }
               }
             }
@@ -3369,7 +3446,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "504": {
-            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
