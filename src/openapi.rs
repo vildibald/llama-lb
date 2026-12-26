@@ -183,10 +183,857 @@ mod tests {
         ("/docs/", &["get"]),
     ];
 
+    const MCP_FILES_PATH: &str = "/mcp/files/{token}";
+
+    /// One expected parameter: (name, location, required).
+    type ParamExpectation<'a> = (&'a str, &'a str, bool);
+    /// One expected operation parameter set: (method, path, parameters).
+    type OperationParams<'a> = (&'a str, &'a str, &'a [ParamExpectation<'a>]);
+
+    fn resolve_parameter<'a>(spec: &'a Value, entry: &'a Value) -> &'a Value {
+        entry
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map_or(entry, |reference| {
+                let name = reference
+                    .strip_prefix("#/components/parameters/")
+                    .expect("parameter $ref must point at components/parameters");
+                &spec["components"]["parameters"][name]
+            })
+    }
+
+    fn check_generation_errors(paths: &serde_json::Map<String, Value>) {
+        // Generation endpoints also surface the proxy's client errors
+        // (bad request, unknown model, oversized body, unreachable backend),
+        // not just success, auth and busy. An upstream 502 or 503 is
+        // intercepted by `send_request` and retried, and a timeout becomes
+        // `ApiError::Unavailable`, so the gateway itself only ever emits 502;
+        // a 504 reaches the client only forwarded verbatim from a backend,
+        // with the backend's own body.
+        for path in [
+            "/v1/chat/completions",
+            "/v1/completions",
+            "/v1/images/generations",
+            "/v1/images/edits",
+            "/v1/images/mask",
+            "/v1/videos",
+            "/v1/messages",
+            "/v1/messages/count_tokens",
+            "/v1/responses",
+            "/v1/responses/input_tokens",
+            "/v1/responses/compact",
+        ] {
+            let responses = &paths[path]["post"]["responses"];
+            for status in ["400", "404", "413", "502", "504"] {
+                assert!(
+                    responses.get(status).is_some(),
+                    "{path} does not document {status}"
+                );
+            }
+            assert!(
+                responses.get("503").is_none(),
+                "{path} documents 503, which the gateway never emits"
+            );
+            let forwarded = &responses["504"];
+            let description = forwarded["description"].as_str().unwrap_or_default();
+            // WanGP synthesizes gateway errors for generations, edits and
+            // videos only; masks are rejected before any upstream call.
+            let is_media = matches!(
+                path,
+                "/v1/images/generations" | "/v1/images/edits" | "/v1/videos"
+            );
+            assert!(
+                description.starts_with("Forwarded from the backend")
+                    && description.contains("WanGP") == is_media,
+                "{path} 504 must be documented as forwarded from the backend, with the WanGP exception only on media endpoints"
+            );
+            assert!(
+                forwarded.get("content").is_none(),
+                "{path} 504 must not claim a gateway error body"
+            );
+            let bad_gateway = if path.starts_with("/v1/messages") {
+                "ClientBadGatewayAnthropic"
+            } else {
+                "ClientBadGateway"
+            };
+            assert_eq!(
+                responses["502"]["$ref"],
+                format!("#/components/responses/{bad_gateway}"),
+                "{path} 502 must use the gateway error component"
+            );
+        }
+    }
+
+    fn check_security(paths: &serde_json::Map<String, Value>) {
+        // Every operation states its security exactly: both API-key forms
+        // for client operations, both session forms for the admin API,
+        // Basic for the usage API, `[]` for the public operations, and no
+        // `security` key at all for the capability-token mcp/files routes.
+        let public = [
+            "/healthz",
+            "/admin/api/login",
+            "/admin/api/login-options",
+            "/admin/api/oidc-login",
+            "/admin/api/oidc-callback",
+            "/openapi.json",
+            "/docs/",
+        ];
+        for (path, item) in paths {
+            for (method, operation) in item.as_object().unwrap() {
+                let expected: Value = if path == MCP_FILES_PATH {
+                    assert!(
+                        operation.get("security").is_none(),
+                        "{path} {method} must not declare security; the token is the credential"
+                    );
+                    continue;
+                } else if public.contains(&path.as_str()) {
+                    serde_json::json!([])
+                } else if path.starts_with("/v1/")
+                    || path.starts_with("/comfyui/")
+                    || path == "/mcp"
+                {
+                    serde_json::json!([{"ApiKeyAuth": []}, {"ApiKeyHeader": []}])
+                } else if path.starts_with("/usage/") {
+                    serde_json::json!([{"UsageBasic": []}])
+                } else if path.starts_with("/admin/api/") {
+                    serde_json::json!([{"AdminBearer": []}, {"AdminCookie": []}])
+                } else {
+                    panic!("unclassified path {path}");
+                };
+                assert_eq!(operation["security"], expected, "{path} {method} security");
+            }
+        }
+        // The mcp/files token parameter is the credential: a required path
+        // parameter documented as an encrypted, expiring link.
+        for method in ["get", "put"] {
+            let operation = &paths[MCP_FILES_PATH][method];
+            let token = operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|parameter| parameter["name"] == "token")
+                .unwrap_or_else(|| panic!("mcp/files {method} documents no token parameter"));
+            assert_eq!(token["in"], "path");
+            assert_eq!(token["required"], true);
+            let description = token["description"].as_str().unwrap_or_default();
+            assert!(
+                description.contains("encrypted") && description.contains("expires"),
+                "mcp/files {method} token parameter must document the expiring credential"
+            );
+        }
+    }
+
+    const PAGINATION_PARAMS: &[ParamExpectation<'static>] = &[
+        ("after", "query", false),
+        ("limit", "query", false),
+        ("order", "query", false),
+    ];
+    const EXPECTED_PARAMS: &[OperationParams<'static>] = &[
+        ("get", "/v1/videos", PAGINATION_PARAMS),
+        ("get", "/v1/videos/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/videos/{id}", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/videos/{id}/content",
+            &[("id", "path", true), ("variant", "query", false)],
+        ),
+        ("get", "/v1/loras", &[("model", "query", true)]),
+        ("get", "/v1/responses/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/responses/{id}", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/responses/{id}/input_items",
+            &[
+                ("id", "path", true),
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+            ],
+        ),
+        ("post", "/v1/responses/{id}/cancel", &[("id", "path", true)]),
+        ("get", "/v1/conversations/{id}", &[("id", "path", true)]),
+        ("post", "/v1/conversations/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/conversations/{id}", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/conversations/{id}/items",
+            &[
+                ("id", "path", true),
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+            ],
+        ),
+        (
+            "post",
+            "/v1/conversations/{id}/items",
+            &[("id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/conversations/{id}/items/{item_id}",
+            &[("id", "path", true), ("item_id", "path", true)],
+        ),
+        (
+            "delete",
+            "/v1/conversations/{id}/items/{item_id}",
+            &[("id", "path", true), ("item_id", "path", true)],
+        ),
+    ];
+
+    fn check_parameters(spec: &Value, paths: &serde_json::Map<String, Value>) {
+        // Parameters, resolved through `$ref`s: every `{placeholder}` in a
+        // path is a required path parameter, and the `/v1/*` operations
+        // document exactly the parameters their handlers accept. The
+        // expected sets below are (name, location, required); losing
+        // `limit` or `after` on a list endpoint fails here.
+        for (path, item) in paths {
+            for (method, operation) in item.as_object().unwrap() {
+                let parameters: Vec<&Value> = operation["parameters"]
+                    .as_array()
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .map(|entry| resolve_parameter(spec, entry))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Path parameters come from the placeholders, for every route.
+                let placeholders: Vec<&str> = path
+                    .split('/')
+                    .filter_map(|segment| {
+                        segment
+                            .strip_prefix('{')
+                            .and_then(|rest| rest.strip_suffix('}'))
+                    })
+                    .collect();
+                for placeholder in &placeholders {
+                    assert!(
+                        parameters.iter().any(|parameter| {
+                            parameter["name"] == *placeholder
+                                && parameter["in"] == "path"
+                                && parameter["required"].as_bool().unwrap_or(false)
+                        }),
+                        "{path} {method} does not document required path parameter {placeholder}"
+                    );
+                }
+                if !path.starts_with("/v1/") {
+                    continue;
+                }
+                let expected: &[ParamExpectation<'_>] = EXPECTED_PARAMS
+                    .iter()
+                    .find(|(expected_method, expected_path, _)| {
+                        *expected_method == method && *expected_path == path.as_str()
+                    })
+                    .map_or(&[], |entry| entry.2);
+                let mut actual: Vec<(&str, &str, bool)> = parameters
+                    .iter()
+                    .map(|parameter| {
+                        (
+                            parameter["name"].as_str().unwrap_or_default(),
+                            parameter["in"].as_str().unwrap_or_default(),
+                            parameter["required"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect();
+                actual.sort_unstable();
+                let mut wanted: Vec<(&str, &str, bool)> = expected.to_vec();
+                wanted.sort_unstable();
+                assert_eq!(actual, wanted, "{path} {method} parameters");
+            }
+        }
+    }
+
+    fn check_pagination_bounds(spec: &Value, paths: &serde_json::Map<String, Value>) {
+        // The three paginated lists share the same bounds, not just names.
+        for (method, path) in [
+            ("get", "/v1/videos"),
+            ("get", "/v1/responses/{id}/input_items"),
+            ("get", "/v1/conversations/{id}/items"),
+        ] {
+            let parameters = paths[path][method]["parameters"].as_array().unwrap();
+            let by_name = |name: &str| {
+                parameters
+                    .iter()
+                    .map(|entry| resolve_parameter(spec, entry))
+                    .find(|parameter| parameter["name"] == name)
+                    .unwrap_or_else(|| panic!("{path} {method} documents no {name}"))
+            };
+            let limit = &by_name("limit")["schema"];
+            assert_eq!(limit["minimum"], 1, "{path} limit minimum");
+            assert_eq!(limit["maximum"], 100, "{path} limit maximum");
+            assert_eq!(limit["default"], 20, "{path} limit default");
+            let order = &by_name("order")["schema"];
+            assert_eq!(order["enum"], serde_json::json!(["asc", "desc"]));
+            assert_eq!(order["default"], "desc", "{path} order default");
+            let bad = &paths[path][method]["responses"]["400"];
+            assert!(
+                bad["content"]["text/plain"]["schema"]["type"] == "string"
+                    && bad["content"]["application/json"]["schema"]["$ref"]
+                        == "#/components/schemas/ClientErrorOpenAi",
+                "{path} 400 must document both the plain-text extractor and JSON error bodies"
+            );
+        }
+        // The documented variants are video and thumbnail; the handler forwards any value upstream.
+        let parameters = paths["/v1/videos/{id}/content"]["get"]["parameters"]
+            .as_array()
+            .unwrap();
+        let variant = parameters
+            .iter()
+            .map(|entry| resolve_parameter(spec, entry))
+            .find(|parameter| parameter["name"] == "variant")
+            .expect("video content documents no variant");
+        assert_eq!(
+            variant["schema"]["enum"],
+            serde_json::json!(["video", "thumbnail"])
+        );
+        assert_eq!(variant["schema"]["default"], "video");
+    }
+
+    fn check_family_schemas(spec: &Value, paths: &serde_json::Map<String, Value>) {
+        // The named families no longer use the PassThrough stub: their
+        // request and 200 JSON bodies name real schemas with required fields.
+        for (path, request, response) in [
+            (
+                "/v1/chat/completions",
+                "ChatCompletionRequest",
+                "ChatCompletionResponse",
+            ),
+            ("/v1/completions", "CompletionRequest", "CompletionResponse"),
+            (
+                "/v1/images/generations",
+                "ImageGenerationRequest",
+                "ImageGenerationResponse",
+            ),
+            (
+                "/v1/images/edits",
+                "ImageEditRequest",
+                "ImageGenerationResponse",
+            ),
+            (
+                "/v1/images/mask",
+                "ImageMaskRequest",
+                "ImageGenerationResponse",
+            ),
+            ("/v1/videos", "VideoGenerationRequest", "VideoJob"),
+            ("/v1/responses", "ResponsesRequest", "ResponsesResponse"),
+            (
+                "/v1/responses/compact",
+                "ResponsesRequest",
+                "CompactionResponse",
+            ),
+            (
+                "/v1/responses/input_tokens",
+                "InputTokensRequest",
+                "InputTokensResponse",
+            ),
+        ] {
+            let operation = &paths[path]["post"];
+            assert_eq!(
+                operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{request}"),
+                "{path} requestBody"
+            );
+            assert_eq!(
+                operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{response}"),
+                "{path} 200"
+            );
+        }
+        // Required fields are pinned exactly, not merely non-empty.
+        for (schema, required) in [
+            ("ChatCompletionRequest", &["model", "messages"][..]),
+            ("CompletionRequest", &["model", "prompt"][..]),
+            ("ImageGenerationRequest", &["model", "prompt"][..]),
+            ("ImageEditRequest", &["model"][..]),
+            ("ImageMaskRequest", &["model", "image"][..]),
+            ("VideoGenerationRequest", &["model", "prompt"][..]),
+            ("VideoJob", &["id", "model"][..]),
+        ] {
+            assert_eq!(
+                spec["components"]["schemas"][schema]["required"],
+                serde_json::json!(required),
+                "{schema} required fields"
+            );
+        }
+    }
+
+    fn check_schema_details(spec: &Value) {
+        // Continuations may omit `model` (inherited) and `input` (empty),
+        // so both responses request schemas declare no required fields.
+        for schema in ["ResponsesRequest", "InputTokensRequest"] {
+            assert!(
+                spec["components"]["schemas"][schema]
+                    .get("required")
+                    .is_none(),
+                "{schema} must not require model or input"
+            );
+        }
+        // A stored response starts as `pending`; a background one as `queued`.
+        for status in ["pending", "queued"] {
+            assert!(
+                spec["components"]["schemas"]["ResponsesResponse"]["properties"]["status"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!(status)),
+                "ResponsesResponse status must include {status}"
+            );
+        }
+        // WanGP writes missing prompt/size/seconds as null.
+        for field in ["prompt", "size", "seconds"] {
+            assert!(
+                spec["components"]["schemas"]["VideoJob"]["properties"][field]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("null")),
+                "VideoJob {field} must be nullable"
+            );
+        }
+        // Assistant messages with tool_calls may omit content.
+        assert_eq!(
+            spec["components"]["schemas"]["ChatCompletionRequest"]["properties"]["messages"]["items"]
+                ["required"],
+            serde_json::json!(["role"])
+        );
+        // Stateful fields accept null, and `store` has no spec default: the
+        // gateway makes initial requests stateless unless they opt in.
+        let request = &spec["components"]["schemas"]["ResponsesRequest"];
+        for field in ["stream", "store", "background", "previous_response_id"] {
+            assert!(
+                request["properties"][field]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("null")),
+                "ResponsesRequest {field} must be nullable"
+            );
+        }
+        assert!(
+            request["properties"]["store"].get("default").is_none(),
+            "ResponsesRequest store must not document a default"
+        );
+        // The compaction body is normalized by the handler.
+        let compaction = &spec["components"]["schemas"]["CompactionResponse"];
+        assert_eq!(
+            compaction["required"],
+            serde_json::json!(["object", "output", "usage"])
+        );
+        assert_eq!(
+            spec["components"]["schemas"]["InputTokensResponse"]["required"],
+            serde_json::json!(["object", "input_tokens"])
+        );
+        assert_eq!(
+            compaction["properties"]["usage"]["required"],
+            serde_json::json!(["input_tokens", "output_tokens", "total_tokens"])
+        );
+        assert_eq!(
+            compaction["properties"]["object"]["enum"],
+            serde_json::json!(["response.compaction"])
+        );
+    }
+
+    fn check_media_field_details(spec: &Value) {
+        // Roles are not checked by the gateway, so the schema must not
+        // enumerate them; edit streams and video frames are documented.
+        let role = &spec["components"]["schemas"]["ChatCompletionRequest"]["properties"]["messages"]
+            ["items"]["properties"]["role"];
+        assert_eq!(role["type"], "string");
+        assert!(role.get("enum").is_none(), "role must not be an enum");
+        assert!(
+            spec["components"]["schemas"]["ImageEditRequest"]["properties"]
+                .get("stream")
+                .is_some(),
+            "ImageEditRequest must document stream"
+        );
+        assert!(
+            spec["components"]["schemas"]["ImageEditForm"]["properties"]
+                .get("stream")
+                .is_some(),
+            "ImageEditForm must document stream"
+        );
+        assert_eq!(
+            spec["components"]["schemas"]["ImageMaskRequest"]["properties"]["stream"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            spec["components"]["schemas"]["ImageMaskForm"]["properties"]["stream"]["type"],
+            "string"
+        );
+        // A continuation treats a null model like a missing one.
+        for schema in ["ResponsesRequest", "InputTokensRequest"] {
+            assert!(
+                spec["components"]["schemas"][schema]["properties"]["model"]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("null")),
+                "{schema} model must be nullable"
+            );
+        }
+        for field in ["first_frame", "last_frame"] {
+            assert!(
+                spec["components"]["schemas"]["VideoGenerationForm"]["properties"]
+                    .get(field)
+                    .is_some(),
+                "VideoGenerationForm must document {field}"
+            );
+        }
+        // Multipart form required sets: the gateway enforces only `model`;
+        // `image` for masks and `prompt` for videos are backend expectations.
+        for (schema, required) in [
+            ("ImageEditForm", &["model"][..]),
+            ("ImageMaskForm", &["model", "image"][..]),
+            ("VideoGenerationForm", &["model", "prompt"][..]),
+        ] {
+            assert_eq!(
+                spec["components"]["schemas"][schema]["required"],
+                serde_json::json!(required),
+                "{schema} required fields"
+            );
+        }
+        // Video `seconds` accepts numbers and numeric strings.
+        for schema in ["VideoGenerationRequest", "VideoGenerationForm"] {
+            assert_eq!(
+                spec["components"]["schemas"][schema]["properties"]["seconds"]["type"],
+                serde_json::json!(["number", "string"]),
+                "{schema} seconds type"
+            );
+        }
+    }
+
+    fn check_forwarded_video_errors(paths: &serde_json::Map<String, Value>) {
+        // DELETE and content bypass `send_request` and pass the backend's
+        // answer on verbatim, so forwarded 503/504 are possible here. A 502
+        // is also generated by llama-lb when the backend cannot be reached,
+        // the job cannot be looked up, or (for DELETE) the local record
+        // cannot be removed, so no status claims a fixed error body.
+        for (path, method) in [
+            ("/v1/videos/{id}", "delete"),
+            ("/v1/videos/{id}/content", "get"),
+        ] {
+            let forwarded = &paths[path][method]["responses"]["503"];
+            assert!(
+                forwarded["description"].as_str().is_some_and(
+                    |description| description.starts_with("Forwarded from the backend")
+                ),
+                "{path} {method} 503 must be documented as forwarded"
+            );
+            assert!(
+                !forwarded["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("generated by llama-lb"),
+                "{path} {method} 503 must be forwarded only"
+            );
+            assert!(
+                forwarded.get("content").is_none(),
+                "{path} {method} 503 must not claim a gateway error body"
+            );
+            let timeout = &paths[path][method]["responses"]["504"];
+            assert!(
+                timeout["description"].as_str().is_some_and(
+                    |description| description.starts_with("Forwarded from the backend")
+                ) && !timeout["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("generated by llama-lb")
+                    && timeout.get("content").is_none(),
+                "{path} {method} 504 must be documented as forwarded only"
+            );
+            let server_error = &paths[path][method]["responses"]["500"];
+            assert!(
+                server_error["description"].as_str().is_some_and(
+                    |description| description.starts_with("Forwarded from the backend")
+                ) && !server_error["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("generated by llama-lb")
+                    && server_error.get("content").is_none(),
+                "{path} {method} 500 must be documented as forwarded only"
+            );
+            let gateway = &paths[path][method]["responses"]["502"];
+            let description = gateway["description"].as_str().unwrap_or_default();
+            assert!(
+                description.contains("Forwarded from the backend")
+                    && description.contains("generated by llama-lb"),
+                "{path} {method} 502 must be documented as forwarded or gateway-generated"
+            );
+            assert!(
+                description.contains("database"),
+                "{path} {method} 502 must mention the local database lookup"
+            );
+            assert!(
+                description.contains("local record") == (method == "delete"),
+                "{path} {method} 502 must mention the local record only for DELETE"
+            );
+            assert!(
+                gateway.get("content").is_none(),
+                "{path} {method} 502 must not claim a fixed error body"
+            );
+        }
+    }
+
+    fn check_refs_resolve(spec: &Value) {
+        fn visit(value: &Value, spec: &Value) {
+            match value {
+                Value::Object(entries) => {
+                    for (key, entry) in entries {
+                        if key == "$ref" {
+                            let reference = entry.as_str().unwrap();
+                            assert!(
+                                reference.starts_with("#/"),
+                                "only local $refs are expected: {reference}"
+                            );
+                            let mut current: Option<&Value> = Some(spec);
+                            for segment in reference[2..].split('/') {
+                                let segment = segment.replace("~1", "/").replace("~0", "~");
+                                current = current.and_then(|target| target.get(&segment));
+                            }
+                            assert!(
+                                current.is_some_and(|target| !target.is_null()),
+                                "dangling $ref {reference}"
+                            );
+                        }
+                        visit(entry, spec);
+                    }
+                }
+                Value::Array(entries) => entries.iter().for_each(|entry| visit(entry, spec)),
+                _ => {}
+            }
+        }
+        visit(spec, spec);
+    }
+
+    fn check_family_bodies(paths: &serde_json::Map<String, Value>) {
+        // Multipart forms, SSE streams, and the non-POST 200s of the same
+        // families use their own schemas, not the JSON request/response pair
+        // and not a deletion stub documented as a full response.
+        for (path, method, content_type, schema) in [
+            (
+                "/v1/images/edits",
+                "post",
+                "multipart/form-data",
+                "ImageEditForm",
+            ),
+            (
+                "/v1/images/mask",
+                "post",
+                "multipart/form-data",
+                "ImageMaskForm",
+            ),
+            (
+                "/v1/videos",
+                "post",
+                "multipart/form-data",
+                "VideoGenerationForm",
+            ),
+            (
+                "/v1/images/generations",
+                "post",
+                "text/event-stream",
+                "ImageGenerationEvent",
+            ),
+            (
+                "/v1/images/edits",
+                "post",
+                "text/event-stream",
+                "ImageGenerationEvent",
+            ),
+            (
+                "/v1/images/mask",
+                "post",
+                "text/event-stream",
+                "ImageGenerationEvent",
+            ),
+            (
+                "/v1/chat/completions",
+                "post",
+                "text/event-stream",
+                "ChatCompletionChunk",
+            ),
+            (
+                "/v1/responses",
+                "post",
+                "text/event-stream",
+                "ResponseStreamEvent",
+            ),
+            ("/v1/videos", "get", "application/json", "VideoPage"),
+            ("/v1/videos/{id}", "get", "application/json", "VideoJob"),
+            (
+                "/v1/videos/{id}",
+                "delete",
+                "application/json",
+                "VideoDeleted",
+            ),
+            (
+                "/v1/responses/{id}",
+                "get",
+                "application/json",
+                "ResponsesResponse",
+            ),
+            (
+                "/v1/responses/{id}",
+                "delete",
+                "application/json",
+                "ResponseDeleted",
+            ),
+            (
+                "/v1/responses/{id}/cancel",
+                "post",
+                "application/json",
+                "ResponsesResponse",
+            ),
+            (
+                "/v1/responses/{id}/input_items",
+                "get",
+                "application/json",
+                "ItemPage",
+            ),
+            (
+                "/v1/conversations/{id}/items",
+                "get",
+                "application/json",
+                "ItemPage",
+            ),
+        ] {
+            let operation = &paths[path][method];
+            let body = if content_type == "multipart/form-data" {
+                &operation["requestBody"]["content"][content_type]
+            } else {
+                &operation["responses"]["200"]["content"][content_type]
+            };
+            assert_eq!(
+                body["schema"]["$ref"],
+                format!("#/components/schemas/{schema}"),
+                "{path} {method} {content_type}"
+            );
+        }
+    }
+
+    fn check_mcp_files_errors(paths: &serde_json::Map<String, Value>) {
+        // Video links use job_of + download, like the content route: 502
+        // can be forwarded or gateway-generated, and 400/503/504 are
+        // forwarded unchanged.
+        let responses = &paths[MCP_FILES_PATH]["get"]["responses"];
+        let gateway = &responses["502"];
+        let description = gateway["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains("Forwarded from the backend")
+                && description.contains("generated by llama-lb")
+                && gateway.get("content").is_none(),
+            "mcp/files 502 must be documented as forwarded or gateway-generated"
+        );
+        for status in ["400", "500", "503", "504"] {
+            let forwarded = &responses[status];
+            assert!(
+                forwarded["description"].as_str().is_some_and(
+                    |description| description.starts_with("Forwarded from the backend")
+                ) && forwarded.get("content").is_none(),
+                "mcp/files {status} must be documented as forwarded only"
+            );
+        }
+    }
+
+    fn check_family_streams_and_files(paths: &serde_json::Map<String, Value>) {
+        // The legacy completions stream and the binary video file are
+        // pinned too: the stream reuses the JSON response shape, and the
+        // file is a binary string, not an object.
+        assert_eq!(
+            paths["/v1/completions"]["post"]["responses"]["200"]["content"]["text/event-stream"]["schema"]
+                ["$ref"],
+            "#/components/schemas/CompletionResponse"
+        );
+        let content = &paths["/v1/videos/{id}/content"]["get"]["responses"]["200"]["content"];
+        // `list_loras` goes through `send_request`, so a backend 504 is
+        // forwarded there too.
+        let loras_timeout = &paths["/v1/loras"]["get"]["responses"]["504"];
+        assert!(
+            loras_timeout["description"]
+                .as_str()
+                .is_some_and(|description| description.starts_with("Forwarded from the backend"))
+                && loras_timeout.get("content").is_none(),
+            "loras 504 must be documented as forwarded only"
+        );
+        // Thumbnails come back as any image type; the video itself is mp4.
+        for media in ["video/mp4", "image/*"] {
+            let file = &content[media]["schema"];
+            assert_eq!(file["type"], "string", "{media}");
+            assert_eq!(file["format"], "binary", "{media}");
+        }
+    }
+
+    fn check_management_errors(paths: &serde_json::Map<String, Value>) {
+        // Every stored-state operation maps a database error through
+        // `internal()` to 502; the body-taking ones also return 400 and
+        // 413 from `read_body` and validation.
+        for (path, method) in [
+            ("/v1/responses/{id}", "get"),
+            ("/v1/responses/{id}", "delete"),
+            ("/v1/responses/{id}/cancel", "post"),
+            ("/v1/conversations", "post"),
+            ("/v1/conversations/{id}", "get"),
+            ("/v1/conversations/{id}", "post"),
+            ("/v1/conversations/{id}", "delete"),
+            ("/v1/conversations/{id}/items", "get"),
+            ("/v1/conversations/{id}/items", "post"),
+            ("/v1/conversations/{id}/items/{item_id}", "get"),
+            ("/v1/conversations/{id}/items/{item_id}", "delete"),
+        ] {
+            assert_eq!(
+                paths[path][method]["responses"]["502"]["$ref"],
+                "#/components/responses/ClientBadGateway",
+                "{path} {method} must document 502 for database failures"
+            );
+        }
+        for (path, method) in [
+            ("/v1/conversations", "post"),
+            ("/v1/conversations/{id}", "post"),
+            ("/v1/conversations/{id}/items", "post"),
+        ] {
+            assert_eq!(
+                paths[path][method]["responses"]["400"]["$ref"],
+                "#/components/responses/ClientBadRequest",
+                "{path} {method} must document 400"
+            );
+            assert_eq!(
+                paths[path][method]["responses"]["413"]["$ref"],
+                "#/components/responses/ClientPayloadTooLarge",
+                "{path} {method} must document 413"
+            );
+        }
+        // Failed WanGP jobs and unfetchable stills pictures are
+        // gateway-generated 500s on the image and video endpoints
+        // (a forwarded backend 500 is also possible on each).
+        for path in [
+            "/v1/images/generations",
+            "/v1/images/edits",
+            "/v1/images/mask",
+            "/v1/videos",
+        ] {
+            assert_eq!(
+                paths[path]["post"]["responses"]["500"]["$ref"],
+                "#/components/responses/ClientInternalError",
+                "{path} must document the gateway-generated 500"
+            );
+        }
+        // The content 400 comes from the backend, not the gateway.
+        let bad = &paths["/v1/videos/{id}/content"]["get"]["responses"]["400"];
+        assert!(
+            bad["description"]
+                .as_str()
+                .is_some_and(|description| description.starts_with("Forwarded from the backend"))
+                && bad.get("content").is_none(),
+            "video content 400 must be documented as forwarded"
+        );
+    }
+
     #[test]
     fn the_spec_documents_every_route() {
         let spec: Value = serde_json::from_str(SPEC).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
+        assert_eq!(
+            spec["info"]["version"],
+            env!("CARGO_PKG_VERSION"),
+            "info.version must track the crate version"
+        );
         let paths = spec["paths"].as_object().unwrap();
         assert_eq!(paths.len(), METHODS.len(), "undocumented or extra paths");
         for (path, expected) in METHODS {
@@ -209,37 +1056,25 @@ mod tests {
                 );
             }
         }
-        // Generation endpoints also surface the proxy's client errors
-        // (bad request, unknown model, oversized body, unreachable backend),
-        // not just success, auth and busy.
-        for path in [
-            "/v1/chat/completions",
-            "/v1/completions",
-            "/v1/images/generations",
-            "/v1/images/edits",
-            "/v1/images/mask",
-            "/v1/videos",
-            "/v1/messages",
-            "/v1/responses",
-            "/v1/responses/compact",
-        ] {
-            let responses = &paths[path]["post"]["responses"];
-            for status in ["400", "404", "413", "502", "503", "504"] {
-                assert!(
-                    responses.get(status).is_some(),
-                    "{path} does not document {status}"
-                );
-            }
-        }
-        // Client operations document both API-key headers.
-        for (path, item) in paths.iter().filter(|(path, _)| path.starts_with("/v1/")) {
-            for (method, operation) in item.as_object().unwrap() {
-                assert!(
-                    operation["security"].is_array(),
-                    "{path} {method} has no security"
-                );
-            }
-        }
+        // No root security: public operations declare `security: []`
+        // themselves, and the mcp/files token operations declare none at all.
+        assert!(
+            spec.get("security").is_none(),
+            "the spec must not carry a root security entry"
+        );
+        check_generation_errors(paths);
+        check_security(paths);
+        check_parameters(&spec, paths);
+        check_pagination_bounds(&spec, paths);
+        check_family_schemas(&spec, paths);
+        check_schema_details(&spec);
+        check_media_field_details(&spec);
+        check_family_bodies(paths);
+        check_family_streams_and_files(paths);
+        check_management_errors(paths);
+        check_mcp_files_errors(paths);
+        check_forwarded_video_errors(paths);
+        check_refs_resolve(&spec);
         // ApiKey documents the per-key slot limit, the overview the new fields.
         let api_key = &spec["components"]["schemas"]["ApiKey"]["properties"]["max_slots"];
         assert_eq!(api_key["type"], serde_json::json!(["integer", "null"]));

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "llama-lb",
-    "version": "0.3.0",
+    "version": "0.9.1",
     "description": "Slot-aware load balancer and API gateway for self-hosted LLM engines. Client endpoints pass requests through to local backends (or OpenRouter on fallback); the admin API manages configuration and shows live state. Routes are also served below `server.public_base_path` when one is configured. Client request and response bodies follow the upstream OpenAI and Anthropic APIs; see the linked specifications.",
     "license": {
       "name": "MIT"
@@ -18,7 +18,6 @@
     "description": "Upstream API specifications",
     "url": "https://platform.openai.com/docs/api-reference"
   },
-  "security": [],
   "tags": [
     {
       "name": "Client",
@@ -272,7 +271,7 @@
         }
       },
       "ClientBadGateway": {
-        "description": "No target could be reached.",
+        "description": "No backend could be reached, no backend is available, or the backend did not answer in time. The stored state may also be temporarily unavailable.",
         "content": {
           "application/json": {
             "schema": {
@@ -282,47 +281,7 @@
         }
       },
       "ClientBadGatewayAnthropic": {
-        "description": "No target could be reached.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ClientErrorAnthropic"
-            }
-          }
-        }
-      },
-      "ClientServiceUnavailable": {
-        "description": "No target is available.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ClientErrorOpenAi"
-            }
-          }
-        }
-      },
-      "ClientServiceUnavailableAnthropic": {
-        "description": "No target is available.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ClientErrorAnthropic"
-            }
-          }
-        }
-      },
-      "ClientGatewayTimeout": {
-        "description": "The backend did not answer in time.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ClientErrorOpenAi"
-            }
-          }
-        }
-      },
-      "ClientGatewayTimeoutAnthropic": {
-        "description": "The backend did not answer in time.",
+        "description": "No backend could be reached, no backend is available, or the backend did not answer in time.",
         "content": {
           "application/json": {
             "schema": {
@@ -337,6 +296,16 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/AdminError"
+            }
+          }
+        }
+      },
+      "ClientInternalError": {
+        "description": "A backend job failed, its pictures could not be fetched, a video job was refused, or the backend answered 500. The body is a llama-lb error for WanGP/stills failures and the backend's own for a forwarded 500.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ClientErrorOpenAi"
             }
           }
         }
@@ -1116,6 +1085,1034 @@
             "default": true
           }
         }
+      },
+      "ChatCompletionRequest": {
+        "type": "object",
+        "description": "OpenAI chat completion request, passed through to the backend.",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "A model this key may use."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "role"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "examples": [
+                    "system",
+                    "user",
+                    "assistant",
+                    "tool",
+                    "developer",
+                    "function"
+                  ]
+                },
+                "content": {
+                  "description": "A string, or an array of content parts."
+                },
+                "tool_calls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "max_tokens": {
+            "type": "integer"
+          }
+        },
+        "example": {
+          "model": "llama-3.1-8b",
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ]
+        }
+      },
+      "ChatCompletionResponse": {
+        "type": "object",
+        "description": "OpenAI chat completion response, as returned by the backend.",
+        "required": [
+          "id",
+          "object",
+          "choices"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "chat.completion"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "message",
+                "finish_reason"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "role": {
+                      "type": "string",
+                      "example": "assistant"
+                    },
+                    "content": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "finish_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "example": {
+          "id": "chatcmpl-1",
+          "object": "chat.completion",
+          "created": 0,
+          "model": "llama-3.1-8b",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Hello!"
+              },
+              "finish_reason": "stop"
+            }
+          ]
+        }
+      },
+      "ChatCompletionChunk": {
+        "type": "object",
+        "description": "One server-sent event of a streamed chat completion.",
+        "required": [
+          "id",
+          "object",
+          "choices"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "chat.completion.chunk"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "delta"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "delta": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "finish_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "CompletionRequest": {
+        "type": "object",
+        "description": "Legacy OpenAI completion request, passed through to the backend.",
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "description": "A string, or an array of strings."
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_tokens": {
+            "type": "integer"
+          }
+        },
+        "example": {
+          "model": "llama-3.1-8b",
+          "prompt": "The capital of France is"
+        }
+      },
+      "CompletionResponse": {
+        "type": "object",
+        "description": "Legacy OpenAI completion response, as returned by the backend.",
+        "required": [
+          "id",
+          "object",
+          "choices"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "text_completion"
+          },
+          "created": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "text",
+                "index",
+                "finish_reason"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "integer"
+                },
+                "finish_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "ImageGenerationRequest": {
+        "type": "object",
+        "description": "OpenAI image generation request, passed through to the backend.",
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "string"
+          },
+          "quality": {
+            "type": "string"
+          },
+          "response_format": {
+            "type": "string",
+            "enum": [
+              "url",
+              "b64_json"
+            ]
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "example": {
+          "model": "flux",
+          "prompt": "a lighthouse",
+          "size": "64x64"
+        }
+      },
+      "ImageEditRequest": {
+        "type": "object",
+        "description": "OpenAI image edit request in JSON form, passed through to the backend.",
+        "required": [
+          "model"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "image": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "description": "One image, or an array of images, as URLs or data URIs.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mask": {
+            "type": "string",
+            "description": "The mask, as a URL or data URI."
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "ImageEditForm": {
+        "type": "object",
+        "description": "OpenAI image edit request as multipart/form-data, passed through to the backend.",
+        "required": [
+          "model"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "format": "binary"
+          },
+          "mask": {
+            "type": "string",
+            "format": "binary"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "string"
+          },
+          "image[]": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "binary"
+            },
+            "description": "Repeated parts for multiple images."
+          },
+          "stream": {
+            "type": "string",
+            "description": "Set to \"true\" for an SSE stream."
+          }
+        }
+      },
+      "ImageMaskForm": {
+        "type": "object",
+        "description": "Cuts out the subject of an image as multipart/form-data (Radiance only). The mask is the result, not an input.",
+        "required": [
+          "model",
+          "image"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "format": "binary"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "string",
+            "description": "Set to \"true\" for an SSE stream."
+          }
+        }
+      },
+      "ImageGenerationResponse": {
+        "type": "object",
+        "description": "OpenAI image generation response, as returned by the backend.",
+        "required": [
+          "created",
+          "data"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "created": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "b64_json": {
+                  "type": "string"
+                },
+                "revised_prompt": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "example": {
+          "created": 0,
+          "data": [
+            {
+              "url": "https://example.invalid/pic.png"
+            }
+          ]
+        }
+      },
+      "VideoGenerationRequest": {
+        "type": "object",
+        "description": "OpenAI video generation request in JSON form.",
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Duration in seconds; engines accept a number or a numeric string."
+          },
+          "size": {
+            "type": "string"
+          }
+        },
+        "example": {
+          "model": "wan2.1",
+          "prompt": "waves"
+        }
+      },
+      "VideoGenerationForm": {
+        "type": "object",
+        "description": "OpenAI video generation request as multipart/form-data.",
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Duration in seconds; engines accept a number or a numeric string."
+          },
+          "size": {
+            "type": "string"
+          },
+          "input_reference": {
+            "type": "string",
+            "format": "binary"
+          },
+          "first_frame": {
+            "type": "string",
+            "format": "binary"
+          },
+          "last_frame": {
+            "type": "string",
+            "format": "binary"
+          }
+        }
+      },
+      "VideoJob": {
+        "type": "object",
+        "description": "A video job as stored by llama-lb and returned by the backend. Fields beyond those listed vary with the engine.",
+        "required": [
+          "id",
+          "model"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "video"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "completed_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seconds": {
+            "type": [
+              "number",
+              "string",
+              "null"
+            ],
+            "description": "Duration in seconds; engines report it as a number or a string."
+          },
+          "size": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "example": {
+          "id": "vid_1",
+          "object": "video",
+          "status": "in_progress",
+          "model": "wan2.1",
+          "prompt": "waves"
+        }
+      },
+      "VideoPage": {
+        "type": "object",
+        "description": "One page of the caller's video jobs.",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VideoJob"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VideoDeleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "deleted"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "video.deleted"
+          },
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "ResponsesRequest": {
+        "type": "object",
+        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback (input_tokens and compact are local only). Storage defaults on for continuations (any `previous_response_id` or `conversation` selector) and for `background` requests; initial requests are stateless unless `store: true`. Rejected with 400: `background` with `store: false` or `stream: true`, and `previous_response_id` together with `conversation`.",
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required unless continuing a stored response (`previous_response_id`, or a conversation with stored history); a conversation with no stored response still needs it."
+          },
+          "input": {
+            "description": "Required for initial requests; on continuations an omitted input is treated as an empty array."
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": false
+          },
+          "store": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Store the response for later retrieval. Ignored for initial requests unless true, background, or a continuation; see the schema description."
+          },
+          "background": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": false
+          },
+          "previous_response_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "description": "A conversation id, or an object with an id; null means none."
+          }
+        },
+        "example": {
+          "model": "llama-3.1-8b",
+          "input": "hi"
+        }
+      },
+      "ResponsesResponse": {
+        "type": "object",
+        "description": "OpenAI Responses API response, as returned by the backend and stored by llama-lb when `store` is enabled.",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "model",
+          "status"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "response"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "queued",
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled",
+              "incomplete"
+            ]
+          },
+          "output": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "previous_response_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "description": "The conversation id, or an object with an id."
+          }
+        },
+        "example": {
+          "id": "resp_1",
+          "object": "response",
+          "created_at": 0,
+          "model": "llama-3.1-8b",
+          "status": "completed",
+          "output": []
+        }
+      },
+      "ResponseStreamEvent": {
+        "type": "object",
+        "description": "One server-sent event of a streamed response.",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "response": {
+            "$ref": "#/components/schemas/ResponsesResponse"
+          },
+          "item": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "InputTokensRequest": {
+        "type": "object",
+        "description": "Counts the input tokens of a Responses API request without running it.",
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required unless continuing a stored response (`previous_response_id`, or a conversation with stored history); a conversation with no stored response still needs it."
+          },
+          "input": {
+            "description": "Required unless continuing a stored response; an omitted input is treated as an empty array."
+          },
+          "previous_response_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "description": "A conversation id, or an object with an id; null means none."
+          }
+        }
+      },
+      "InputTokensResponse": {
+        "type": "object",
+        "required": [
+          "object",
+          "input_tokens"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "input_tokens": {
+            "type": "integer"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "response.input_tokens"
+            ]
+          }
+        }
+      },
+      "ItemPage": {
+        "type": "object",
+        "description": "One page of input or conversation items, as built by llama-lb's pagination.",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ResponseDeleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "deleted"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "response.deleted"
+          },
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "ImageGenerationEvent": {
+        "type": "object",
+        "description": "One server-sent event of a streamed image generation or edit.",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "type": {
+            "type": "string",
+            "example": "image_generation.completed"
+          },
+          "b64_json": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "partial_image_index": {
+            "type": "integer"
+          }
+        }
+      },
+      "CompactionResponse": {
+        "type": "object",
+        "description": "A compacted response history, as normalized by llama-lb: `object` is set to `response.compaction` and the body carries a compaction output item and token usage.",
+        "required": [
+          "object",
+          "output",
+          "usage"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "response.compaction"
+            ]
+          },
+          "output": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "usage": {
+            "type": "object",
+            "required": [
+              "input_tokens",
+              "output_tokens",
+              "total_tokens"
+            ],
+            "properties": {
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "ImageMaskRequest": {
+        "type": "object",
+        "description": "Cuts out the subject of an image (Radiance only). The mask is the result, not an input.",
+        "required": [
+          "model",
+          "image"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "description": "The image to cut out, as a URL or data URI."
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "boolean",
+            "default": false
+          }
+        }
       }
     }
   },
@@ -1138,7 +2135,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/v1/models": {
@@ -1196,7 +2194,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ChatCompletionRequest"
               }
             }
           }
@@ -1207,12 +2205,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ChatCompletionResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ChatCompletionChunk"
                 }
               }
             }
@@ -1235,11 +2233,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -1267,7 +2262,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/CompletionRequest"
               }
             }
           }
@@ -1278,12 +2273,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/CompletionResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/CompletionResponse"
                 }
               }
             }
@@ -1306,11 +2301,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -1338,7 +2330,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ImageGenerationRequest"
               }
             }
           }
@@ -1349,12 +2341,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationEvent"
                 }
               }
             }
@@ -1377,11 +2369,11 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+          },
+          "500": {
+            "$ref": "#/components/responses/ClientInternalError"
           }
         }
       }
@@ -1409,12 +2401,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ImageEditRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ImageEditForm"
               }
             }
           }
@@ -1425,12 +2417,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationEvent"
                 }
               }
             }
@@ -1453,11 +2445,11 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+          },
+          "500": {
+            "$ref": "#/components/responses/ClientInternalError"
           }
         }
       }
@@ -1485,12 +2477,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ImageMaskRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ImageMaskForm"
               }
             }
           }
@@ -1501,12 +2493,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ImageGenerationEvent"
                 }
               }
             }
@@ -1529,11 +2521,11 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
+          },
+          "500": {
+            "$ref": "#/components/responses/ClientInternalError"
           }
         }
       }
@@ -1589,13 +2581,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/VideoPage"
                 }
               }
             }
           },
           "400": {
-            "$ref": "#/components/responses/ClientBadRequest"
+            "description": "Invalid query parameter: a bad `limit` type returns plain text from the extractor; gateway validation failures return the usual error body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientErrorOpenAi"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
@@ -1630,12 +2634,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/VideoGenerationRequest"
               }
             },
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/VideoGenerationForm"
               }
             }
           }
@@ -1646,7 +2650,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/VideoJob"
                 }
               }
             }
@@ -1669,11 +2673,11 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error. One exception: WanGP-backed media synthesizes a gateway error body while preserving the upstream status."
+          },
+          "500": {
+            "$ref": "#/components/responses/ClientInternalError"
           }
         }
       }
@@ -1708,7 +2712,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/VideoJob"
                 }
               }
             }
@@ -1753,7 +2757,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/VideoDeleted"
                 }
               }
             }
@@ -1765,7 +2769,16 @@
             "$ref": "#/components/responses/ClientNotFound"
           },
           "502": {
-            "$ref": "#/components/responses/ClientBadGateway"
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached, the job cannot be looked up in the local database or the local record cannot be removed. The body is the backend's in the first case and a llama-lb error in the second."
+          },
+          "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "504": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "500": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
       }
@@ -1812,22 +2825,38 @@
             "content": {
               "video/mp4": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
           },
           "400": {
-            "$ref": "#/components/responses/ClientBadRequest"
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
           "404": {
-            "$ref": "#/components/responses/ClientNotFound"
+            "description": "The job does not exist for this key, or a backend 404 forwarded unchanged."
           },
           "502": {
-            "$ref": "#/components/responses/ClientBadGateway"
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached or the job cannot be looked up in the local database. The body is the backend's in the first case and a llama-lb error in the second."
+          },
+          "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "504": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "500": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
       }
@@ -1878,6 +2907,9 @@
           },
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "504": {
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2133,7 +3165,6 @@
           "Client"
         ],
         "summary": "Download a picture or video with a link of a tool",
-        "security": [],
         "parameters": [
           {
             "name": "token",
@@ -2141,7 +3172,8 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "Capability token minted by the gateway for this file. It is an encrypted link that expires one hour after it is issued; it is the only credential for this operation, so no API key or session is accepted or required."
           }
         ],
         "responses": {
@@ -2166,7 +3198,22 @@
             "description": "The link is not valid or has expired."
           },
           "404": {
-            "$ref": "#/components/responses/ClientNotFound"
+            "description": "The link's job does not exist for this key, or a backend 404 forwarded unchanged."
+          },
+          "502": {
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached or the job cannot be looked up in the local database. The body is the backend's in the first case and a llama-lb error in the second."
+          },
+          "400": {
+            "description": "Forwarded from the backend: video links talk to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "503": {
+            "description": "Forwarded from the backend: video links talk to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "504": {
+            "description": "Forwarded from the backend: video links talk to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "500": {
+            "description": "Forwarded from the backend: video links talk to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
       },
@@ -2175,7 +3222,6 @@
           "Client"
         ],
         "summary": "Upload a picture with a link of create_upload",
-        "security": [],
         "parameters": [
           {
             "name": "token",
@@ -2183,7 +3229,8 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "Capability token minted by the gateway for this file. It is an encrypted link that expires one hour after it is issued; it is the only credential for this operation, so no API key or session is accepted or required."
           }
         ],
         "requestBody": {
@@ -2285,11 +3332,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGatewayAnthropic"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailableAnthropic"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeoutAnthropic"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2349,11 +3393,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGatewayAnthropic"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailableAnthropic"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeoutAnthropic"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2364,7 +3405,7 @@
           "Responses"
         ],
         "summary": "Create a response (OpenAI Responses API)",
-        "description": "Local only; never uses OpenRouter fallback. With store enabled the response is kept and can be fetched, cancelled and continued via conversations.",
+        "description": "Passed through to a local backend, or OpenRouter when no local slot is free or a local attempt fails (except timeouts, which are reported as 502; unlike input_tokens and compact, which are local only). With storage enabled the response is kept and can be fetched, cancelled and continued via conversations.",
         "externalDocs": {
           "description": "OpenAI Responses",
           "url": "https://platform.openai.com/docs/api-reference/responses"
@@ -2382,7 +3423,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ResponsesRequest"
               }
             }
           }
@@ -2393,12 +3434,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ResponsesResponse"
                 }
               },
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ResponseStreamEvent"
                 }
               }
             }
@@ -2424,11 +3465,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2453,7 +3491,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/InputTokensRequest"
               }
             }
           }
@@ -2464,7 +3502,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/InputTokensResponse"
                 }
               }
             }
@@ -2487,11 +3525,8 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
         }
       }
@@ -2515,7 +3550,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PassThrough"
+                "$ref": "#/components/schemas/ResponsesRequest"
               }
             }
           }
@@ -2526,7 +3561,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/CompactionResponse"
                 }
               }
             }
@@ -2552,13 +3587,11 @@
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
           },
-          "503": {
-            "$ref": "#/components/responses/ClientServiceUnavailable"
-          },
           "504": {
-            "$ref": "#/components/responses/ClientGatewayTimeout"
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
           }
-        }
+        },
+        "description": "Compact reuses the Responses request shape, but ignores `store` and strips `stream`, `store`, `background` and `stream_options` before forwarding."
       }
     },
     "/v1/responses/{id}": {
@@ -2586,7 +3619,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ResponsesResponse"
                 }
               }
             }
@@ -2599,6 +3632,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       },
@@ -2626,7 +3662,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ResponseDeleted"
                 }
               }
             }
@@ -2639,6 +3675,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -2660,6 +3699,35 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
           }
         ],
         "responses": {
@@ -2668,7 +3736,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ItemPage"
                 }
               }
             }
@@ -2681,6 +3749,24 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "400": {
+            "description": "Invalid query parameter: an unknown parameter returns plain text from the extractor; gateway validation failures return the usual error body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientErrorOpenAi"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -2710,7 +3796,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ResponsesResponse"
                 }
               }
             }
@@ -2723,6 +3809,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -2767,6 +3856,15 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
           }
         }
       }
@@ -2809,6 +3907,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       },
@@ -2859,6 +3960,15 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
           }
         }
       },
@@ -2899,6 +4009,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -2920,6 +4033,35 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
           }
         ],
         "responses": {
@@ -2928,7 +4070,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PassThrough"
+                  "$ref": "#/components/schemas/ItemPage"
                 }
               }
             }
@@ -2941,6 +4083,24 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "400": {
+            "description": "Invalid query parameter: an unknown parameter returns plain text from the extractor; gateway validation failures return the usual error body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientErrorOpenAi"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       },
@@ -2991,6 +4151,15 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
           }
         }
       }
@@ -3036,6 +4205,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       },
@@ -3079,6 +4251,9 @@
           },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -3147,7 +4322,8 @@
           "429": {
             "description": "Too many failed logins."
           }
-        }
+        },
+        "security": []
       }
     },
     "/admin/api/login-options": {
@@ -3176,7 +4352,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/admin/api/oidc-login": {
@@ -3203,7 +4380,8 @@
           "404": {
             "description": "Single sign-on is not set up."
           }
-        }
+        },
+        "security": []
       }
     },
     "/admin/api/oidc-callback": {
@@ -3257,7 +4435,8 @@
           "404": {
             "description": "Single sign-on is not set up."
           }
-        }
+        },
+        "security": []
       }
     },
     "/admin/api/me": {
@@ -6393,7 +7572,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/docs/": {
@@ -6413,7 +7593,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     }
   }
