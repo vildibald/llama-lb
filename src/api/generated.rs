@@ -618,6 +618,15 @@ pub trait Client: Send + Sync + 'static {
         model: Path<String>,
     ) -> impl Future<Output = Response> + Send;
 
+    /// Receive events of a ComfyUI server, at another address
+    ///
+    /// `GET /comfyui/{model}/api/ws`
+    fn connect_comfyui_api(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        model: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
     /// MCP server with tools for images and videos
     ///
     /// `POST /mcp`
@@ -693,6 +702,10 @@ pub fn client_routes<T: Client>() -> Router<Arc<App>> {
             routing::get(T::read_comfyui).post(T::write_comfyui),
         )
         .route("/comfyui/{model}/ws", routing::get(T::connect_comfyui))
+        .route(
+            "/comfyui/{model}/api/ws",
+            routing::get(T::connect_comfyui_api),
+        )
         .route("/mcp", routing::post(T::serve_mcp))
         .route(
             "/mcp/files/{token}",

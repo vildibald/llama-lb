@@ -82,4 +82,4 @@ Per-slot prompt tokens are shown as soon as the engine reports usage — during 
 
 ## API documentation
 
-The OpenAPI document is at `/openapi.json`, with a Swagger UI at `/docs/`. It covers the client API, the Responses and conversation endpoints, this admin API and the usage API. Client request and response bodies follow the upstream OpenAI and Anthropic specifications, linked from each operation. The Swagger UI assets are embedded in the binary; nothing is loaded from other servers.
+The OpenAPI document is at `/openapi.json`, with a Swagger UI at `/docs/`, linked at the top of the admin UI and the usage page. The document covers the client API, the Responses and conversation endpoints, this admin API and the usage API. Client request and response bodies follow the upstream OpenAI and Anthropic specifications, linked from each operation. The description at its top lists the routes that the document leaves out on purpose, such as the pages of the web UI. The Swagger UI assets are embedded in the binary; nothing is loaded from other servers.

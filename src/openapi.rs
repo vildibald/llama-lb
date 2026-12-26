@@ -2,6 +2,10 @@
 //!
 //! The document is hand-authored in `openapi/openapi.json`; client bodies follow the
 //! upstream OpenAI and Anthropic specifications, linked from the operations.
+//!
+//! Some routes are left out on purpose: the web UI and the files of Swagger UI, other methods for
+//! custom nodes of `ComfyUI`, and the copies below `server.public_base_path`. `info.description`
+//! tells readers of the document so; keep it complete.
 
 use std::sync::Arc;
 
@@ -1091,10 +1095,26 @@ mod tests {
                 }
             }
         }
-        // Not documented: other methods for custom nodes, and another address of the events.
+        // Not documented: other methods, for custom nodes.
         let custom = server.http.delete(server.url("/comfyui/1/api/x"));
         assert_eq!(custom.send().await.unwrap().status(), 401);
+        // Not taken for a path of the catch-all, which would ask for a key first.
         assert_eq!(server.get("/comfyui/1/api/ws").await.status(), 400);
+    }
+
+    #[test]
+    fn the_spec_tells_what_it_leaves_out() {
+        let spec: Value = serde_json::from_str(SPEC).unwrap();
+        let description = spec["info"]["description"].as_str().unwrap();
+        for part in [
+            "left out of this document on purpose",
+            "web UI",
+            "Swagger UI",
+            "`comfyui.allowed_paths`",
+            "`server.public_base_path`: they",
+        ] {
+            assert!(description.contains(part), "{part}");
+        }
     }
 
     #[tokio::test]

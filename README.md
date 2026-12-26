@@ -34,7 +34,7 @@ Or from source with `make release`, see [docs/building.md](docs/building.md).
 - [Images and videos](docs/media.md): media generation, and ComfyUI as a client and as a backend
 - [WanGP](docs/wan2gp.md): WanGP as a backend for images, videos and ComfyUI workflows
 - [MCP server](docs/mcp.md): images and videos for Claude Code and other agents
-- [Administration](docs/admin.md): admin UI, usage page, command line, admin API
+- [Administration](docs/admin.md): admin UI, usage page, command line, admin API and its Swagger UI
 - [Installing opencode and omp](docs/install-clients.md): one-command client setup from an API key
 - [Single sign-on](docs/oidc.md): optional login with OpenID Connect, and moving users there
 - [Building](docs/building.md): build, test and release

@@ -115,6 +115,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_pages_link_to_the_swagger_ui() {
+        let server = TestServer::start(|c| c.server.public_base_path = "/llm".into()).await;
+        let helpers = server.get("/admin/dom.js").await.text().await.unwrap();
+        assert!(helpers.contains(r#"href: "../docs/""#));
+        for page in ["/admin/", "/usage/", "/llm/admin/", "/llm/usage/"] {
+            let docs = server.get(&format!("{page}../docs/")).await;
+            assert_eq!(docs.status(), 200, "{page}");
+            assert!(docs.text().await.unwrap().contains("SwaggerUIBundle"));
+        }
+        for script in ["app.js", "usage.js"] {
+            let script = server.get(&format!("/admin/{script}")).await;
+            assert!(script.text().await.unwrap().contains("apiDocs()"));
+        }
+    }
+
+    #[tokio::test]
     async fn the_root_leads_to_the_login() {
         let server = TestServer::start(|c| c.server.public_base_path = "/a/llm".into()).await;
         for (path, login) in [

@@ -18,7 +18,7 @@ use axum::{
     },
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::any,
 };
 use futures::{SinkExt, StreamExt};
 use reqwest::Url;
@@ -59,12 +59,9 @@ const MAX_ANSWER: usize = 256 << 20;
 /// Request headers besides those every backend gets.
 const FORWARDED_HEADERS: [HeaderName; 2] = [header::CONTENT_TYPE, header::RANGE];
 
-/// What the `OpenAPI` document leaves out: another address of the events, and other methods, for
-/// custom nodes.
+/// What the `OpenAPI` document leaves out: methods other than GET and POST, for custom nodes.
 pub fn more_routes() -> Router<Arc<App>> {
-    Router::new()
-        .route("/comfyui/{model}/api/ws", get(socket))
-        .route("/comfyui/{model}/{*path}", any(handle))
+    Router::new().route("/comfyui/{model}/{*path}", any(handle))
 }
 
 /// Whether a model is only a name for `ComfyUI` servers, which clients of other APIs cannot use.

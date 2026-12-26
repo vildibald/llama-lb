@@ -181,6 +181,14 @@ impl Client for Server {
         }
     }
 
+    async fn connect_comfyui_api(
+        app: State<Arc<App>>,
+        parts: Parts,
+        model: Path<String>,
+    ) -> Response {
+        Self::connect_comfyui(app, parts, model).await
+    }
+
     async fn serve_mcp(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
         mcp::serve(app, Request::from_parts(parts, body)).await
     }
