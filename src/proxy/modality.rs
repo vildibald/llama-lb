@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use super::{Endpoint, media::MediaBody};
+use super::{forward::Endpoint, media::MediaBody};
 use crate::{
     config::{Modality, Model},
     live::Snapshot,

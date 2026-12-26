@@ -2,14 +2,13 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use anyhow::Context;
 use axum::{
-    Extension, Json, Router,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::{
     AdminError,
@@ -17,6 +16,7 @@ use super::{
     sso,
 };
 use crate::{
+    api::{CreateUserResponse, Created, ListUsersResponse, SetUserPasswordBody, User},
     auth::password,
     db::{Change, NewUser, Patch, Role, Stored, UserRow, check_username},
     keys::check_models,
@@ -24,16 +24,7 @@ use crate::{
     state::App,
 };
 
-pub fn routes() -> Router<Arc<App>> {
-    Router::new()
-        .route("/", get(list).post(create))
-        .route("/sync", post(sso::sync))
-        .route("/import", post(sso::import))
-        .route("/{id}", axum::routing::patch(update).delete(delete))
-        .route("/{id}/password", post(set_password))
-}
-
-async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, AdminError> {
+pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListUsersResponse>, AdminError> {
     let users = app.db.users().await?;
     let snapshot = app.live.snapshot();
     let config = snapshot.config();
@@ -42,27 +33,32 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, AdminError> {
         .into_iter()
         .map(|user| {
             let keys = config.api_keys.iter().filter_map(|key| key.user.as_ref());
-            // The limits lie next to the other fields, as in a key.
-            let mut item = json!(limits.get(&user.id));
-            if item.is_null() {
-                item = json!({});
+            let keys = keys.filter(|owner| owner.id == user.id).count();
+            // One the CLI has just added can be missing in the config for a moment.
+            let limits = limits.get(&user.id).copied().cloned().unwrap_or_default();
+            User {
+                id: user.id,
+                role: user.role,
+                enabled: !user.disabled,
+                keys: i64::try_from(keys).unwrap_or(i64::MAX),
+                created_at: user.created_at,
+                last_login_at: user.last_login_at,
+                models: limits.models,
+                openrouter_account: limits.openrouter_account,
+                openrouter_model: limits.openrouter_model,
+                openrouter_fallback: limits.openrouter_fallback,
+                allow_model_fallback: limits.allow_model_fallback,
+                max_slots: limits.max_slots.map(i64::from),
+                sso: user.is_sso(),
+                username: user.username,
             }
-            item["id"] = json!(user.id);
-            item["username"] = json!(user.username);
-            item["role"] = json!(user.role);
-            item["sso"] = json!(user.is_sso());
-            item["enabled"] = json!(!user.disabled);
-            item["keys"] = json!(keys.filter(|owner| owner.id == user.id).count());
-            item["created_at"] = json!(user.created_at);
-            item["last_login_at"] = json!(user.last_login_at);
-            item
         })
         .collect();
-    Ok(Json(json!({"items": items})))
+    Ok(Json(ListUsersResponse { items }))
 }
 
 #[derive(Deserialize)]
-struct Create {
+pub struct Create {
     username: String,
     password: String,
     #[serde(default)]
@@ -73,11 +69,11 @@ struct Create {
     limits: Patch,
 }
 
-async fn create(
+pub async fn create(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
     Json(new): Json<Create>,
-) -> Result<(StatusCode, Json<Value>), AdminError> {
+) -> Result<Created<CreateUserResponse>, AdminError> {
     let username = new.username;
     check_username(&username).map_err(|error| AdminError::bad_request(error.to_string()))?;
     let email = new.email.as_deref().map(str::trim);
@@ -126,22 +122,20 @@ async fn create(
         }
     };
     let mut users = snapshot.config().users.iter();
-    let id = users.find(|user| user.username == username).map(|u| u.id);
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({"id": id, "username": username})),
-    ))
+    let user = users.find(|user| user.username == username);
+    let id = user.context("the new user is missing")?.id;
+    Ok(Created(CreateUserResponse { id, username }))
 }
 
 #[derive(Deserialize)]
-struct Update {
+pub struct Update {
     role: Option<Role>,
     enabled: Option<bool>,
     #[serde(flatten)]
     limits: Patch,
 }
 
-async fn update(
+pub async fn update(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
     Path(id): Path<i64>,
@@ -170,7 +164,7 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn delete(
+pub async fn delete(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
     Path(id): Path<i64>,
@@ -189,17 +183,12 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct NewPassword {
-    password: String,
-}
-
 /// For a user who has forgotten theirs. Ends all sessions of the user.
-async fn set_password(
+pub async fn set_password(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
     Path(id): Path<i64>,
-    Json(new): Json<NewPassword>,
+    Json(new): Json<SetUserPasswordBody>,
 ) -> Result<StatusCode, AdminError> {
     if id == session.user.id {
         return Err(AdminError::bad_request(

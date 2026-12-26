@@ -1,17 +1,15 @@
 //! An MCP server, with which agents such as Claude Code can make pictures and videos. The tools do
 //! the same as the HTTP routes, so slots, permissions and the log apply to them.
 
-mod files;
+pub mod files;
 
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Router,
     body::{Body, Bytes, to_bytes},
     extract::{Request, State},
     http::{HeaderMap, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rmcp::{
@@ -61,14 +59,7 @@ const INSTRUCTIONS: &str = "Makes and edits pictures and videos with the models 
     Pictures have ids, which other tools accept; ids and links are valid for an hour. To use a \
     local file, call create_upload first.";
 
-pub fn routes() -> Router<Arc<App>> {
-    Router::new().route("/mcp", post(serve)).route(
-        "/mcp/files/{token}",
-        get(files::download).put(files::upload),
-    )
-}
-
-async fn serve(State(app): State<Arc<App>>, request: Request) -> Response {
+pub async fn serve(State(app): State<Arc<App>>, request: Request) -> Response {
     if *app.shutdown.borrow() {
         return shutdown_error().response(Api::OpenAi);
     }

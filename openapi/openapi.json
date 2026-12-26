@@ -94,6 +94,14 @@
         "schema": {
           "type": "string"
         }
+      },
+      "UserId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        }
       }
     },
     "responses": {
@@ -428,6 +436,21 @@
       "Backend": {
         "type": "object",
         "description": "A backend as stored in configuration, plus origin. Secrets are masked.",
+        "required": [
+          "id",
+          "model",
+          "base_url",
+          "upstream_model",
+          "slots",
+          "enabled",
+          "api",
+          "input",
+          "output",
+          "engine",
+          "api_key",
+          "health_path",
+          "origin"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -437,6 +460,13 @@
           },
           "base_url": {
             "type": "string"
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model's name on the backend; null means the same name."
           },
           "slots": {
             "type": "integer",
@@ -448,37 +478,32 @@
           "api": {
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/ClientApi"
             }
           },
           "input": {
             "type": "array",
             "description": "What requests may contain.",
             "items": {
-              "type": "string",
-              "enum": [
-                "text",
-                "image",
-                "audio",
-                "video"
-              ]
+              "$ref": "#/components/schemas/Modality"
             }
           },
           "output": {
             "type": "array",
             "description": "What answers may contain.",
             "items": {
-              "type": "string",
-              "enum": [
-                "text",
-                "image",
-                "audio",
-                "video"
-              ]
+              "$ref": "#/components/schemas/Modality"
             }
           },
           "engine": {
-            "type": "string"
+            "$ref": "#/components/schemas/Engine"
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Masked: at most the last four characters."
           },
           "health_path": {
             "type": "string"
@@ -490,6 +515,19 @@
       },
       "Model": {
         "type": "object",
+        "required": [
+          "name",
+          "aliases",
+          "fallback_order",
+          "input",
+          "output",
+          "enabled",
+          "origin",
+          "context_window",
+          "max_output_tokens",
+          "reasoning_efforts",
+          "default_reasoning_effort"
+        ],
         "properties": {
           "name": {
             "type": "string"
@@ -510,26 +548,14 @@
             "type": "array",
             "description": "What requests may contain, for backends without their own `input`. Empty: the preset of the engine.",
             "items": {
-              "type": "string",
-              "enum": [
-                "text",
-                "image",
-                "audio",
-                "video"
-              ]
+              "$ref": "#/components/schemas/Modality"
             }
           },
           "output": {
             "type": "array",
             "description": "What answers may contain, for backends without their own `output`. Empty: the preset of the engine.",
             "items": {
-              "type": "string",
-              "enum": [
-                "text",
-                "image",
-                "audio",
-                "video"
-              ]
+              "$ref": "#/components/schemas/Modality"
             }
           },
           "enabled": {
@@ -593,6 +619,12 @@
       },
       "OpenRouterAccount": {
         "type": "object",
+        "required": [
+          "id",
+          "api_key",
+          "default_model",
+          "origin"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -602,7 +634,7 @@
               "string",
               "null"
             ],
-            "description": "Write-only; never returned."
+            "description": "Masked: at most the last four characters."
           },
           "default_model": {
             "type": "string"
@@ -617,7 +649,21 @@
         "description": "A client API key. The key itself is shown once at creation and never returned again.",
         "required": [
           "id",
-          "key_sha256"
+          "name",
+          "key_sha256",
+          "models",
+          "openrouter_account",
+          "openrouter_model",
+          "openrouter_fallback",
+          "allow_model_fallback",
+          "max_slots",
+          "scopes",
+          "expires_at",
+          "enabled",
+          "key_prefix",
+          "last_used_at",
+          "origin",
+          "user"
         ],
         "properties": {
           "id": {
@@ -670,16 +716,7 @@
           "scopes": {
             "type": "array",
             "items": {
-              "type": "string",
-              "enum": [
-                "*",
-                "chat",
-                "responses",
-                "images",
-                "videos",
-                "comfyui",
-                "mcp"
-              ]
+              "$ref": "#/components/schemas/Scope"
             },
             "default": [
               "*"
@@ -725,6 +762,10 @@
       "Origin": {
         "type": "object",
         "description": "Where an entry's values come from: the YAML file, the database, or both.",
+        "required": [
+          "in_yaml",
+          "overridden"
+        ],
         "properties": {
           "in_yaml": {
             "type": "boolean"
@@ -896,6 +937,27 @@
       },
       "LogEntry": {
         "type": "object",
+        "required": [
+          "id",
+          "ts",
+          "api_key_id",
+          "client_api",
+          "requested_model",
+          "served_model",
+          "target",
+          "route",
+          "attempts",
+          "status",
+          "stream",
+          "prompt_tokens",
+          "completion_tokens",
+          "ttft_ms",
+          "prefill_tps",
+          "tg_tps",
+          "duration_ms",
+          "metric_source",
+          "error"
+        ],
         "properties": {
           "id": {
             "type": "integer"
@@ -1068,6 +1130,22 @@
       "User": {
         "type": "object",
         "description": "A user. The limits apply to all keys of a standard user, and not to admins.",
+        "required": [
+          "id",
+          "username",
+          "role",
+          "enabled",
+          "keys",
+          "created_at",
+          "last_login_at",
+          "models",
+          "openrouter_account",
+          "openrouter_model",
+          "openrouter_fallback",
+          "allow_model_fallback",
+          "max_slots",
+          "sso"
+        ],
         "properties": {
           "id": {
             "type": "integer"
@@ -1076,11 +1154,7 @@
             "type": "string"
           },
           "role": {
-            "type": "string",
-            "enum": [
-              "admin",
-              "standard"
-            ]
+            "$ref": "#/components/schemas/Role"
           },
           "enabled": {
             "type": "boolean"
@@ -1178,16 +1252,7 @@
           "scopes": {
             "type": "array",
             "items": {
-              "type": "string",
-              "enum": [
-                "*",
-                "chat",
-                "responses",
-                "images",
-                "videos",
-                "comfyui",
-                "mcp"
-              ]
+              "$ref": "#/components/schemas/Scope"
             },
             "default": [
               "*"
@@ -2234,6 +2299,315 @@
             "default": false
           }
         }
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "standard"
+        ]
+      },
+      "NewUser": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 12
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "standard"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ]
+          },
+          "openrouter_account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "allow_model_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots all keys of the user may hold together; null means no limit."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Creates the account at Rauthy too, with this email; the user then logs in there. Needs oidc.rauthy_api_key."
+          }
+        }
+      },
+      "UserChange": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ]
+          },
+          "openrouter_account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openrouter_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "allow_model_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots all keys of the user may hold together; null means no limit."
+          }
+        }
+      },
+      "Modality": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "description": "What a request or an answer may contain."
+      },
+      "Scope": {
+        "type": "string",
+        "enum": [
+          "*",
+          "chat",
+          "responses",
+          "images",
+          "videos",
+          "comfyui",
+          "mcp"
+        ],
+        "description": "A group of client routes; `*` means all."
+      },
+      "ClientApi": {
+        "type": "string",
+        "enum": [
+          "openai",
+          "anthropic",
+          "responses",
+          "images",
+          "videos",
+          "comfyui"
+        ],
+        "description": "A format of the client API."
+      },
+      "Engine": {
+        "type": "string",
+        "enum": [
+          "radiance",
+          "basalt",
+          "strata",
+          "comfyui",
+          "wan2gp",
+          "llamacpp",
+          "vllm",
+          "sglang",
+          "generic"
+        ],
+        "description": "What runs on a backend."
+      },
+      "SignedIn": {
+        "type": "object",
+        "description": "A new session.",
+        "required": [
+          "username",
+          "role",
+          "token"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "token": {
+            "type": "string",
+            "description": "For scripts, as a Bearer token. Browsers get it as a cookie."
+          }
+        }
+      },
+      "LoginRedirect": {
+        "type": "object",
+        "description": "The answer to a login with the name or id of an API key and the key itself.",
+        "required": [
+          "redirect"
+        ],
+        "properties": {
+          "redirect": {
+            "type": "string",
+            "description": "The page for holders of an API key, relative to the page of the login."
+          }
+        }
+      },
+      "NewKey": {
+        "type": "object",
+        "description": "A new API key.",
+        "required": [
+          "id",
+          "key"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "Shown only once."
+          }
+        }
+      },
+      "NewEntry": {
+        "type": "object",
+        "description": "A new entry of the configuration.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "RauthyAccount": {
+        "type": "object",
+        "description": "An account at Rauthy without a user here.",
+        "required": [
+          "id",
+          "username",
+          "email",
+          "enabled",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null means that the account has no role here."
+          }
+        }
+      },
+      "OwnApiKeyEntry": {
+        "description": "One of one's own API keys.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/OwnApiKey"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "key_prefix": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_used_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "models",
+              "max_slots",
+              "allow_model_fallback",
+              "openrouter_fallback",
+              "scopes",
+              "expires_at",
+              "enabled",
+              "key_prefix",
+              "last_used_at"
+            ]
+          }
+        ]
       }
     }
   },
@@ -2243,6 +2617,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "healthz",
         "summary": "Liveness check",
         "responses": {
           "200": {
@@ -2265,6 +2640,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "installScript",
         "summary": "Setup script for opencode or omp",
         "description": "Without a key, a bootstrap that reads the llama-lb key from the local opencode or omp configuration and downloads the personalized script with it. With a key, the personalized script itself, which installs or updates the tool and writes its configuration for the models the key may use.",
         "parameters": [
@@ -2323,6 +2699,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "listModels",
         "summary": "List models",
         "security": [
           {
@@ -2354,6 +2731,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "createChatCompletion",
         "summary": "Chat completions (OpenAI)",
         "description": "Passed through to a local backend, or OpenRouter when no local slot is free. With `\"stream\": true` the answer is server-sent events.",
         "externalDocs": {
@@ -2426,6 +2804,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "createCompletion",
         "summary": "Raw completions (OpenAI)",
         "externalDocs": {
           "description": "OpenAI Completions",
@@ -2497,6 +2876,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "generateImage",
         "summary": "Generate images (OpenAI)",
         "externalDocs": {
           "description": "OpenAI Images",
@@ -2571,6 +2951,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "editImage",
         "summary": "Edit images (OpenAI)",
         "externalDocs": {
           "description": "OpenAI Images",
@@ -2650,6 +3031,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "maskImage",
         "summary": "Cut out the subject of an image (Radiance)",
         "externalDocs": {
           "description": "OpenAI Images",
@@ -2729,6 +3111,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "listVideos",
         "summary": "List the videos of this key",
         "security": [
           {
@@ -2813,6 +3196,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "createVideo",
         "summary": "Start a video (OpenAI)",
         "externalDocs": {
           "description": "OpenAI Videos",
@@ -2887,6 +3271,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "getVideo",
         "summary": "Get the state of a video",
         "security": [
           {
@@ -2935,6 +3320,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "deleteVideo",
         "summary": "Cancel or delete a video",
         "security": [
           {
@@ -2994,6 +3380,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "downloadVideo",
         "summary": "Download a video",
         "security": [
           {
@@ -3075,6 +3462,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "listLoras",
         "summary": "List the adapters of an image or video model (Radiance)",
         "security": [
           {
@@ -3131,6 +3519,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "readComfyui",
         "summary": "Read from a ComfyUI server",
         "description": "`{model}` names ComfyUI servers, or WanGP, for which llama-lb translates the workflows. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths, and docs/wan2gp.md for WanGP.",
         "externalDocs": {
@@ -3201,6 +3590,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "writeComfyui",
         "summary": "Queue a prompt, upload a file or change the queue of a ComfyUI server",
         "description": "`{model}` names ComfyUI servers, or WanGP, for which llama-lb translates the workflows. Queue, history and jobs contain only the prompts of the API key. See docs/media.md for the available paths, and docs/wan2gp.md for WanGP.",
         "externalDocs": {
@@ -3233,6 +3623,21 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "What the ComfyUI route takes: JSON, or a form with a file.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassThrough"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The answer of ComfyUI.",
@@ -3273,6 +3678,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "connectComfyui",
         "summary": "Receive events of a ComfyUI server",
         "description": "A WebSocket with progress and previews. Takes ComfyUI's `clientId` in the query.",
         "externalDocs": {
@@ -3330,6 +3736,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "serveMcp",
         "summary": "MCP server with tools for images and videos",
         "description": "Streamable HTTP without sessions. See docs/mcp.md.",
         "externalDocs": {
@@ -3379,6 +3786,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "downloadMcpFile",
         "summary": "Download a picture or video with a link of a tool",
         "parameters": [
           {
@@ -3436,6 +3844,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "uploadMcpFile",
         "summary": "Upload a picture with a link of create_upload",
         "parameters": [
           {
@@ -3490,6 +3899,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "createMessage",
         "summary": "Messages (Anthropic)",
         "externalDocs": {
           "description": "Anthropic Messages",
@@ -3561,6 +3971,7 @@
         "tags": [
           "Client"
         ],
+        "operationId": "countMessageTokens",
         "summary": "Count message tokens (Anthropic)",
         "description": "Needs no slot and never falls back to OpenRouter.",
         "externalDocs": {
@@ -3625,6 +4036,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "createResponse",
         "summary": "Create a response (OpenAI Responses API)",
         "description": "Passed through to a local backend, or OpenRouter when no local slot is free or a local attempt fails (except timeouts, which are reported as 502; unlike input_tokens and compact, which are local only). With storage enabled the response is kept and can be fetched, cancelled and continued via conversations.",
         "externalDocs": {
@@ -3700,6 +4112,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "countInputTokens",
         "summary": "Count input tokens",
         "description": "Needs no slot.",
         "security": [
@@ -3763,6 +4176,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "compactResponse",
         "summary": "Compact a response history",
         "security": [
           {
@@ -3829,6 +4243,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "getResponse",
         "summary": "Retrieve a stored response",
         "security": [
           {
@@ -3875,6 +4290,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "deleteResponse",
         "summary": "Delete a stored response",
         "security": [
           {
@@ -3923,6 +4339,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "listInputItems",
         "summary": "List the input items of a stored response",
         "security": [
           {
@@ -4015,6 +4432,7 @@
         "tags": [
           "Responses"
         ],
+        "operationId": "cancelResponse",
         "summary": "Cancel a running response",
         "security": [
           {
@@ -4063,6 +4481,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "createConversation",
         "summary": "Create a conversation",
         "security": [
           {
@@ -4119,6 +4538,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "getConversation",
         "summary": "Retrieve a conversation",
         "security": [
           {
@@ -4165,6 +4585,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "updateConversation",
         "summary": "Update a conversation",
         "security": [
           {
@@ -4227,6 +4648,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "deleteConversation",
         "summary": "Delete a conversation",
         "security": [
           {
@@ -4275,6 +4697,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "listConversationItems",
         "summary": "List conversation items",
         "security": [
           {
@@ -4365,6 +4788,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "addConversationItem",
         "summary": "Add a conversation item",
         "security": [
           {
@@ -4429,6 +4853,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "getConversationItem",
         "summary": "Retrieve a conversation item",
         "security": [
           {
@@ -4478,6 +4903,7 @@
         "tags": [
           "Conversations"
         ],
+        "operationId": "deleteConversationItem",
         "summary": "Delete a conversation item",
         "security": [
           {
@@ -4529,6 +4955,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "login",
         "summary": "Log in",
         "description": "Returns a Bearer token in the body and sets the session cookie for browsers. With the name of an API key and the key as the password, returns only `redirect`, the relative address of the usage page.",
         "requestBody": {
@@ -4556,28 +4983,25 @@
         "responses": {
           "200": {
             "description": "Logged in.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The cookie of the new session.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "username": {
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SignedIn"
                     },
-                    "redirect": {
-                      "type": "string"
-                    },
-                    "token": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string",
-                      "enum": [
-                        "admin",
-                        "standard"
-                      ]
+                    {
+                      "$ref": "#/components/schemas/LoginRedirect"
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -4597,6 +5021,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "loginOptions",
         "summary": "What the login page offers",
         "responses": {
           "200": {
@@ -4605,6 +5030,9 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "sso"
+                  ],
                   "properties": {
                     "sso": {
                       "type": [
@@ -4627,6 +5055,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "oidcLogin",
         "summary": "Log in with single sign-on",
         "description": "Sends the browser to the OpenID Connect provider, see docs/oidc.md.",
         "parameters": [
@@ -4655,6 +5084,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "oidcCallback",
         "summary": "End of a login with single sign-on",
         "description": "The provider sends the browser here. Sets the session cookie.",
         "parameters": [
@@ -4710,6 +5140,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "me",
         "summary": "The logged-in user",
         "security": [
           {
@@ -4726,6 +5157,16 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "username",
+                    "last_login_at",
+                    "role",
+                    "id",
+                    "sso",
+                    "can_connect",
+                    "can_move",
+                    "rauthy"
+                  ],
                   "properties": {
                     "username": {
                       "type": "string"
@@ -4737,11 +5178,7 @@
                       ]
                     },
                     "role": {
-                      "type": "string",
-                      "enum": [
-                        "admin",
-                        "standard"
-                      ]
+                      "$ref": "#/components/schemas/Role"
                     },
                     "id": {
                       "type": "integer"
@@ -4778,6 +5215,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "changePassword",
         "summary": "Change one's own password (ends other sessions)",
         "security": [
           {
@@ -4812,25 +5250,18 @@
         "responses": {
           "200": {
             "description": "Changed; a new token is returned.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The cookie of the new session.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "username": {
-                      "type": "string"
-                    },
-                    "token": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string",
-                      "enum": [
-                        "admin",
-                        "standard"
-                      ]
-                    }
-                  }
+                  "$ref": "#/components/schemas/SignedIn"
                 }
               }
             }
@@ -4849,6 +5280,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "moveToSso",
         "summary": "Move to single sign-on (ends other sessions)",
         "description": "Creates an account at the provider for a user with a password. From then on the user logs in there, and the password here stops working.",
         "security": [
@@ -4890,25 +5322,18 @@
         "responses": {
           "200": {
             "description": "Moved; a new token is returned.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "The cookie of the new session.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "username": {
-                      "type": "string"
-                    },
-                    "token": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string",
-                      "enum": [
-                        "admin",
-                        "standard"
-                      ]
-                    }
-                  }
+                  "$ref": "#/components/schemas/SignedIn"
                 }
               }
             }
@@ -4936,6 +5361,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "logout",
         "summary": "Log out (ends the session)",
         "security": [
           {
@@ -4960,6 +5386,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "listBackends",
         "summary": "List backends",
         "security": [
           {
@@ -4976,6 +5403,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "deleted"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -5006,6 +5437,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "createBackend",
         "summary": "Create a backend",
         "security": [
           {
@@ -5031,12 +5463,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/NewEntry"
                 }
               }
             }
@@ -5061,6 +5488,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateBackend",
         "summary": "Change a backend",
         "security": [
           {
@@ -5110,6 +5538,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "deleteBackend",
         "summary": "Delete a backend",
         "security": [
           {
@@ -5148,6 +5577,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "resetBackend",
         "summary": "Reset a backend to its YAML values",
         "description": "With ?field=NAME resets only that field.",
         "security": [
@@ -5191,6 +5621,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "checkBackend",
         "summary": "Check a backend now",
         "security": [
           {
@@ -5233,6 +5664,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "listModelEntries",
         "summary": "List models",
         "security": [
           {
@@ -5249,6 +5681,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "deleted"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -5279,6 +5715,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "createModel",
         "summary": "Create a model",
         "security": [
           {
@@ -5304,12 +5741,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/NewEntry"
                 }
               }
             }
@@ -5334,6 +5766,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateModel",
         "summary": "Change a model",
         "security": [
           {
@@ -5383,6 +5816,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "deleteModel",
         "summary": "Delete a model",
         "security": [
           {
@@ -5421,6 +5855,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "resetModel",
         "summary": "Reset a model to its YAML values",
         "security": [
           {
@@ -5463,6 +5898,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "listOpenrouterAccounts",
         "summary": "List OpenRouter accounts",
         "security": [
           {
@@ -5479,6 +5915,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "deleted"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -5509,6 +5949,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "createOpenrouterAccount",
         "summary": "Create an OpenRouter account",
         "security": [
           {
@@ -5534,12 +5975,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/NewEntry"
                 }
               }
             }
@@ -5564,6 +6000,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateOpenrouterAccount",
         "summary": "Change an OpenRouter account",
         "security": [
           {
@@ -5613,6 +6050,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "deleteOpenrouterAccount",
         "summary": "Delete an OpenRouter account",
         "security": [
           {
@@ -5651,6 +6089,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "resetOpenrouterAccount",
         "summary": "Reset an OpenRouter account to its YAML values",
         "security": [
           {
@@ -5693,6 +6132,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "testOpenrouterAccount",
         "summary": "Test an OpenRouter account",
         "security": [
           {
@@ -5735,6 +6175,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "listKeys",
         "summary": "List API keys",
         "security": [
           {
@@ -5751,6 +6192,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "deleted"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -5781,6 +6226,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "createKey",
         "summary": "Create an API key",
         "description": "The answer contains the only copy of the key. The field `user`, a username or null, gives the key to a user or takes it away; keys of the YAML file cannot belong to one.",
         "security": [
@@ -5807,15 +6253,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "key": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/NewKey"
                 }
               }
             }
@@ -5840,6 +6278,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateKey",
         "summary": "Change an API key",
         "security": [
           {
@@ -5890,6 +6329,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "deleteKey",
         "summary": "Delete an API key",
         "security": [
           {
@@ -5928,6 +6368,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "resetKey",
         "summary": "Reset an API key to its YAML values",
         "security": [
           {
@@ -5970,6 +6411,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "listUsers",
         "summary": "List users",
         "security": [
           {
@@ -5986,6 +6428,9 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -6010,6 +6455,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "createUser",
         "summary": "Create a user",
         "security": [
           {
@@ -6024,72 +6470,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "username",
-                  "password"
-                ],
-                "properties": {
-                  "username": {
-                    "type": "string"
-                  },
-                  "password": {
-                    "type": "string",
-                    "minLength": 12
-                  },
-                  "role": {
-                    "type": "string",
-                    "enum": [
-                      "admin",
-                      "standard"
-                    ],
-                    "default": "standard"
-                  },
-                  "models": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "default": [
-                      "*"
-                    ]
-                  },
-                  "openrouter_account": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "openrouter_model": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "openrouter_fallback": {
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "allow_model_fallback": {
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "max_slots": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "description": "How many local slots all keys of the user may hold together; null means no limit."
-                  },
-                  "email": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Creates the account at Rauthy too, with this email; the user then logs in there. Needs oidc.rauthy_api_key."
-                  }
-                }
+                "$ref": "#/components/schemas/NewUser"
               }
             }
           }
@@ -6101,6 +6482,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "id",
+                    "username"
+                  ],
                   "properties": {
                     "id": {
                       "type": "integer"
@@ -6139,6 +6524,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "syncUsers",
         "summary": "Sync users with Rauthy",
         "description": "Takes over the roles of the linked users, except your own, and lists the accounts that have no user here. Needs oidc.rauthy_api_key.",
         "security": [
@@ -6156,36 +6542,16 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "accounts",
+                    "updated",
+                    "problems"
+                  ],
                   "properties": {
                     "accounts": {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "username": {
-                            "type": "string"
-                          },
-                          "email": {
-                            "type": "string"
-                          },
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "role": {
-                            "type": [
-                              "string",
-                              "null"
-                            ],
-                            "enum": [
-                              "admin",
-                              "standard",
-                              null
-                            ]
-                          }
-                        }
+                        "$ref": "#/components/schemas/RauthyAccount"
                       }
                     },
                     "updated": {
@@ -6222,6 +6588,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "importUser",
         "summary": "Add the user of a Rauthy account",
         "description": "Gives the account the role in Rauthy and adds its user here. Needs oidc.rauthy_api_key.",
         "security": [
@@ -6246,11 +6613,7 @@
                     "type": "string"
                   },
                   "role": {
-                    "type": "string",
-                    "enum": [
-                      "admin",
-                      "standard"
-                    ],
+                    "$ref": "#/components/schemas/Role",
                     "default": "standard"
                   }
                 }
@@ -6265,6 +6628,9 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "username"
+                  ],
                   "properties": {
                     "username": {
                       "type": "string"
@@ -6297,6 +6663,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateUser",
         "summary": "Change the role, limits or state of a user",
         "description": "Another role, or disabling, ends the sessions of the user. The API keys of a disabled user are refused. Admins cannot lock themselves out.",
         "security": [
@@ -6309,7 +6676,7 @@
         ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/Id"
+            "$ref": "#/components/parameters/UserId"
           }
         ],
         "requestBody": {
@@ -6317,56 +6684,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "role": {
-                    "type": "string",
-                    "enum": [
-                      "admin",
-                      "standard"
-                    ]
-                  },
-                  "enabled": {
-                    "type": "boolean"
-                  },
-                  "models": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "default": [
-                      "*"
-                    ]
-                  },
-                  "openrouter_account": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "openrouter_model": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "openrouter_fallback": {
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "allow_model_fallback": {
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "max_slots": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "minimum": 1,
-                    "description": "How many local slots all keys of the user may hold together; null means no limit."
-                  }
-                }
+                "$ref": "#/components/schemas/UserChange"
               }
             }
           }
@@ -6396,6 +6714,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "deleteUser",
         "summary": "Delete a user and their API keys",
         "security": [
           {
@@ -6407,7 +6726,7 @@
         ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/Id"
+            "$ref": "#/components/parameters/UserId"
           }
         ],
         "responses": {
@@ -6434,6 +6753,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "setUserPassword",
         "summary": "Set the password of another user (ends their sessions)",
         "security": [
           {
@@ -6445,7 +6765,7 @@
         ],
         "parameters": [
           {
-            "$ref": "#/components/parameters/Id"
+            "$ref": "#/components/parameters/UserId"
           }
         ],
         "requestBody": {
@@ -6491,6 +6811,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "listOwnKeys",
         "summary": "List one's own API keys",
         "security": [
           {
@@ -6507,35 +6828,18 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "models",
+                    "max_slots",
+                    "allow_model_fallback",
+                    "openrouter_fallback"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
                       "items": {
-                        "allOf": [
-                          {
-                            "$ref": "#/components/schemas/OwnApiKey"
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "key_prefix": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "last_used_at": {
-                                "type": [
-                                  "integer",
-                                  "null"
-                                ]
-                              }
-                            }
-                          }
-                        ]
+                        "$ref": "#/components/schemas/OwnApiKeyEntry"
                       }
                     },
                     "models": {
@@ -6570,6 +6874,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "createOwnKey",
         "summary": "Issue an API key",
         "description": "The answer contains the only copy of the key. The key can do at most what the user may do.",
         "security": [
@@ -6596,15 +6901,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "key": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/NewKey"
                 }
               }
             }
@@ -6629,6 +6926,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "updateOwnKey",
         "summary": "Change one of one's own API keys",
         "security": [
           {
@@ -6675,6 +6973,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "deleteOwnKey",
         "summary": "Delete one of one's own API keys",
         "security": [
           {
@@ -6707,6 +7006,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "ownModels",
         "summary": "Models and how busy they are",
         "security": [
           {
@@ -6738,6 +7038,7 @@
         "tags": [
           "Account"
         ],
+        "operationId": "ownPerformance",
         "summary": "Speeds of the requests made with one's own keys",
         "security": [
           {
@@ -6795,6 +7096,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "getSettings",
         "summary": "Global settings",
         "security": [
           {
@@ -6827,6 +7129,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "updateSettings",
         "summary": "Change global settings",
         "security": [
           {
@@ -6870,6 +7173,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "resetSettings",
         "summary": "Reset global settings to their YAML values",
         "security": [
           {
@@ -6877,6 +7181,25 @@
           },
           {
             "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "section",
+            "in": "query",
+            "required": true,
+            "description": "`routing`, `health`, `retention` or `openrouter`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "query",
+            "description": "Only this field; without it, the whole section.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6897,6 +7220,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "effectiveConfig",
         "summary": "The configuration in use, secrets masked",
         "security": [
           {
@@ -6931,6 +7255,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "configDiff",
         "summary": "What the database changes compared with the YAML file",
         "security": [
           {
@@ -7009,6 +7334,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "overview",
         "summary": "Current slots, health and speeds",
         "security": [
           {
@@ -7043,6 +7369,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "overviewEvents",
         "summary": "Overview as server-sent events",
         "description": "Sends the overview now and every two seconds until the session or the server ends.",
         "security": [
@@ -7078,6 +7405,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "stats",
         "summary": "Speeds over time",
         "security": [
           {
@@ -7163,6 +7491,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "throughput",
         "summary": "Summed speeds over time, from the request log",
         "security": [
           {
@@ -7322,6 +7651,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "slotUsage",
         "summary": "Slot usage history",
         "security": [
           {
@@ -7417,6 +7747,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "liveSlotUsage",
         "summary": "Slots in use right now",
         "security": [
           {
@@ -7471,6 +7802,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "logs",
         "summary": "Request log, newest first",
         "description": "Paginate with `before` set to the `next` of the previous page.",
         "security": [
@@ -7557,6 +7889,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "items",
+                    "next"
+                  ],
                   "properties": {
                     "items": {
                       "type": "array",
@@ -7592,6 +7928,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "logStream",
         "summary": "Request log as server-sent events",
         "description": "Sends only entries newer than `after` (the newest entry is used when omitted), polled from the database every second, until the session or the server ends.",
         "security": [
@@ -7683,6 +8020,7 @@
         "tags": [
           "Monitoring"
         ],
+        "operationId": "backendEvents",
         "summary": "When backends went down and came back",
         "security": [
           {
@@ -7744,6 +8082,7 @@
         "tags": [
           "Usage"
         ],
+        "operationId": "keyModels",
         "summary": "Models and how busy they are",
         "security": [
           {
@@ -7772,6 +8111,7 @@
         "tags": [
           "Usage"
         ],
+        "operationId": "keyPerformance",
         "summary": "Speeds of this key's own requests",
         "security": [
           {
@@ -7826,6 +8166,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "openapiDocument",
         "summary": "This OpenAPI document",
         "responses": {
           "200": {
@@ -7847,6 +8188,7 @@
         "tags": [
           "Admin"
         ],
+        "operationId": "swaggerUi",
         "summary": "Swagger UI for this document",
         "responses": {
           "200": {

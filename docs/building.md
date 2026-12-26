@@ -1,10 +1,11 @@
 # Building
 
-Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compiler. `make tools` checks for them and downloads a missing Rust toolchain into `.bin`. `make test` also needs Python 3 with PyYAML (`python3 -c "import yaml"`), for the omp merge test.
+Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compiler. `make tools` checks for them and downloads a missing Rust toolchain into `.bin`. `make generate` and `make lint` need Python 3, and `make test` also PyYAML (`python3 -c "import yaml"`), for the omp merge test.
 
 | Command | |
 |---|---|
-| `make lint` | formatting check and clippy (all, pedantic, nursery) |
+| `make generate` | Rust stubs of the API from `openapi/openapi.json` |
+| `make lint` | check that the stubs are up to date, formatting check and clippy (all, pedantic, nursery) |
 | `make test` | Rust and Python tests |
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
@@ -18,6 +19,26 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.
 
 `make lint` and `make test` must pass before every commit. CI runs both and builds the Docker image.
+
+## API
+
+`openapi/openapi.json` is the source of the routes. `make generate` turns it into `src/api/generated.rs`, which is committed and never edited by hand:
+
+- a trait per tag, with a method per operation, named after its `operationId`. Operations with `security: []` are in a trait of their own, such as `AccountPublic`, so their routes stay outside of the login.
+- types for query parameters, and for the JSON bodies and answers of the admin API
+- a function per trait that builds the router
+
+To add an endpoint:
+
+1. Describe it in `openapi/openapi.json`, with an `operationId` in camelCase and one tag.
+2. Run `make generate`. The code no longer compiles, because the operation is not implemented.
+3. Write the handler, and call it from the implementation of the trait for `Server`: in `src/proxy/api.rs`, `src/admin_api/api.rs`, `src/usage_page.rs` or `src/openapi.rs`.
+
+Answers of the admin API are typed, with the status and, if documented, headers. The schema has to list in `required` which fields are always there; the others are left out when they are `None`, and a field that can be null has to be required. Some operations are only described roughly so far. They are listed in `UNTYPED_RESPONSES` and return any `Response`; to type one, complete its schema and remove it from the list.
+
+Answers of the client API are not typed, because most come from a backend. Bodies of the client API are passed on unread, because backends get them unchanged. The lists at the top of `scripts/generate_api.py` name these exceptions, and schemas that map to a type written by hand.
+
+Outside of the document are the pages of the web UI, files of Swagger UI, and routes for custom nodes of ComfyUI.
 
 ## Web UI
 

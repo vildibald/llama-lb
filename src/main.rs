@@ -1,6 +1,7 @@
 //! Slot-aware load balancer and API gateway for self-hosted LLM engines.
 
 mod admin_api;
+mod api;
 mod auth;
 mod cli;
 mod config;

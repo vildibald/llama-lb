@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools lint fmt test load-test coverage build release run run-release run-dev docker clean distclean
+.PHONY: all tools generate check-generated lint fmt test load-test coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -17,7 +17,15 @@ all: lint test build
 tools:
 	@scripts/bootstrap-tools.sh
 
-lint:
+# Rust stubs of the API, from openapi/openapi.json. See docs/building.md.
+generate:
+	python3 scripts/generate_api.py
+
+# Fails if someone changed the document without `make generate`.
+check-generated:
+	python3 scripts/generate_api.py --check
+
+lint: check-generated
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --all-targets --all-features -- $(CLIPPY_FLAGS)
 

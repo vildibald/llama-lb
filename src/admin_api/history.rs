@@ -11,12 +11,14 @@ use axum::{
     },
 };
 use futures::{Stream, stream};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{MissedTickBehavior, interval};
 
 use super::{AdminError, session::Session};
 use crate::{
+    api::{
+        BackendEventsQuery, LogStreamQuery, LogsQuery, LogsResponse, StatsQuery, ThroughputQuery,
+    },
     db::{LogFilter, MINUTE_MS, Period, TimedRequest, minute_of, now_ms},
     metrics::{Summed, Work, summed, summed_over},
     state::App,
@@ -42,7 +44,7 @@ const SETTLE_MS: i64 = 5000;
 const MAX_PAGE: u32 = 500;
 
 /// A period as requested. By default the last hour.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default)]
 pub struct PeriodQuery {
     from: Option<i64>,
     to: Option<i64>,
@@ -50,6 +52,10 @@ pub struct PeriodQuery {
 }
 
 impl PeriodQuery {
+    pub const fn new(from: Option<i64>, to: Option<i64>, step: Option<i64>) -> Self {
+        Self { from, to, step }
+    }
+
     /// Does not go back further than `oldest`.
     pub fn since(self, oldest: i64) -> Self {
         let from = self.from.map(|from| from.max(oldest));
@@ -79,30 +85,16 @@ impl PeriodQuery {
     }
 }
 
-#[derive(Deserialize)]
-pub struct StatsFilter {
-    target: Option<String>,
-    model: Option<String>,
-}
-
 pub async fn stats(
     State(app): State<Arc<App>>,
-    Query(period): Query<PeriodQuery>,
-    Query(filter): Query<StatsFilter>,
+    Query(query): Query<StatsQuery>,
 ) -> Result<Json<Value>, AdminError> {
-    let period = period.resolve(now_ms())?;
+    let period = PeriodQuery::new(query.from, query.to, query.step).resolve(now_ms())?;
     let points = app
         .db
-        .perf(period, filter.target.as_deref(), filter.model.as_deref())
+        .perf(period, query.target.as_deref(), query.model.as_deref())
         .await?;
     Ok(Json(json!({"period": period, "points": points})))
-}
-
-#[derive(Deserialize)]
-pub struct ThroughputQuery {
-    /// `backend` (the default) or `model`.
-    by: Option<String>,
-    model: Option<String>,
 }
 
 const OPENROUTER: &str = "openrouter:";
@@ -110,11 +102,10 @@ const OPENROUTER: &str = "openrouter:";
 /// Summed speeds over time, one line per backend or model and one for all local backends.
 pub async fn throughput(
     State(app): State<Arc<App>>,
-    Query(period): Query<PeriodQuery>,
     Query(query): Query<ThroughputQuery>,
 ) -> Result<Json<Value>, AdminError> {
     let now = now_ms();
-    let period = period.resolve(now)?;
+    let period = PeriodQuery::new(query.from, query.to, query.step).resolve(now)?;
     let by_model = match query.by.as_deref() {
         None | Some("backend") => false,
         Some("model") => true,
@@ -191,23 +182,9 @@ struct SummedPoint {
     summed: Summed,
 }
 
-#[derive(Deserialize)]
-pub struct LogQuery {
-    key: Option<String>,
-    target: Option<String>,
-    model: Option<String>,
-    route: Option<String>,
-    /// `ok`, `error` or a number.
-    status: Option<String>,
-    from: Option<i64>,
-    to: Option<i64>,
-    before: Option<i64>,
-    after: Option<i64>,
-    limit: Option<u32>,
-}
-
-fn filter_from(query: LogQuery) -> Result<LogFilter, AdminError> {
-    let status = match query.status.as_deref() {
+/// The range of status codes for `ok`, `error` or a number.
+fn status_range(status: Option<&str>) -> Result<Option<(u16, u16)>, AdminError> {
+    Ok(match status {
         None => None,
         Some("ok") => Some((0, 399)),
         Some("error") => Some((400, u16::MAX)),
@@ -217,35 +194,33 @@ fn filter_from(query: LogQuery) -> Result<LogFilter, AdminError> {
                 .map_err(|_| AdminError::bad_request("status must be ok, error or a number"))?;
             Some((status, status))
         }
-    };
-    Ok(LogFilter {
-        key: query.key,
-        target: query.target,
-        model: query.model,
-        route: query.route,
-        status,
-        from: query.from,
-        to: query.to,
-        before: query.before,
-        after: query.after,
     })
 }
 
 /// One page of the log. `next` is the `before` of the page after it.
 pub async fn logs(
     State(app): State<Arc<App>>,
-    Query(mut query): Query<LogQuery>,
-) -> Result<Json<Value>, AdminError> {
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<LogsResponse>, AdminError> {
     let limit = query.limit.unwrap_or(100).clamp(1, MAX_PAGE);
-    query.after = None;
-    let filter = filter_from(query)?;
+    let filter = LogFilter {
+        status: status_range(query.status.as_deref())?,
+        key: query.key,
+        target: query.target,
+        model: query.model,
+        route: query.route,
+        from: query.from,
+        to: query.to,
+        before: query.before,
+        after: None,
+    };
     // One more tells whether there is another page.
     let mut items = app.db.requests(&filter, limit + 1).await?;
     let page = usize::try_from(limit).unwrap_or(usize::MAX);
     let has_more = items.len() > page;
     items.truncate(page);
     let next = items.last().filter(|_| has_more).map(|entry| entry.id);
-    Ok(Json(json!({"items": items, "next": next})))
+    Ok(Json(LogsResponse { items, next }))
 }
 
 /// Sends only log entries newer than `after`, polled from the database, until the session
@@ -255,20 +230,27 @@ pub async fn log_stream(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
     headers: axum::http::HeaderMap,
-    Query(query): Query<LogQuery>,
+    Query(query): Query<LogStreamQuery>,
 ) -> Result<Response, AdminError> {
-    let mut filter = filter_from(query)?;
     // The stream only ever sends what is newer than the cursor.
-    filter.before = None;
-    filter.from = None;
-    filter.to = None;
+    let filter = LogFilter {
+        status: status_range(query.status.as_deref())?,
+        key: query.key,
+        target: query.target,
+        model: query.model,
+        route: query.route,
+        from: None,
+        to: None,
+        before: None,
+        after: None,
+    };
     // A reconnect resumes from the last event the browser saw, which wins
     // over the `after` of the original URL.
     let mut cursor = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<i64>().ok())
-        .or_else(|| filter.after.take());
+        .or(query.after);
     if cursor.is_none() {
         let newest = app.db.requests(&filter, 1).await?;
         cursor = newest.first().map(|entry| entry.id);
@@ -360,16 +342,10 @@ fn log_stream_events(
     )
 }
 
-#[derive(Deserialize)]
-pub struct EventQuery {
-    backend: Option<String>,
-    limit: Option<u32>,
-}
-
 /// When backends went down and came back, newest first.
 pub async fn backend_events(
     State(app): State<Arc<App>>,
-    Query(query): Query<EventQuery>,
+    Query(query): Query<BackendEventsQuery>,
 ) -> Result<Json<Value>, AdminError> {
     let limit = query.limit.unwrap_or(100).clamp(1, MAX_PAGE);
     let items = app

@@ -15,6 +15,7 @@ use url::{Url, form_urlencoded};
 
 use super::rauthy::Rauthy;
 use crate::{
+    api::OidcCallbackQuery,
     config::{Config, Oidc, Secret},
     crypto::Keys,
     db::{Account, now_ms},
@@ -62,15 +63,6 @@ pub struct Pending {
     /// The user who connects their account, if this is not a plain login.
     pub connect: Option<i64>,
     exp: i64,
-}
-
-/// What the provider adds to the URL of the browser that it sends back.
-#[derive(Debug, Deserialize)]
-pub struct Callback {
-    state: Option<String>,
-    code: Option<String>,
-    error: Option<String>,
-    iss: Option<String>,
 }
 
 /// Who has logged in.
@@ -152,7 +144,7 @@ impl Provider {
     }
 
     /// Ends a login: checks what the browser brought back and asks the provider who it is.
-    pub async fn finish(&self, pending: &Pending, callback: Callback) -> Result<Identity> {
+    pub async fn finish(&self, pending: &Pending, callback: OidcCallbackQuery) -> Result<Identity> {
         ensure!(
             callback.state.as_deref() == Some(&pending.state),
             "the state differs"

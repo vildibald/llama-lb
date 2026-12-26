@@ -3,72 +3,111 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
-    extract::{Path, Query, State},
+    Json,
+    extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::AdminError;
 use crate::{
-    config::{Entity, Origin, Secret, secret_owner},
+    api::{self, Created, NewEntry},
+    config::{Backend, Config, Entity, Model, OpenRouterAccount, Origin, Secret, secret_owner},
     crypto::Keys,
     db::{Change, Kind, Override, Patch, Stored},
     live::{ChangeError, Snapshot},
     state::App,
 };
 
-pub fn routes<T: Entity + Send + 'static>() -> Router<Arc<App>> {
-    Router::new()
-        .route("/", get(list::<T>).post(create::<T>))
-        .route(
-            "/{id}",
-            axum::routing::patch(update::<T>).delete(delete::<T>),
-        )
-        .route("/{id}/reset", post(reset::<T>))
+/// How an entity looks in the admin API.
+pub trait Shown: Entity {
+    type View;
+
+    /// `origin` tells where the values come from.
+    fn view(&self, config: &Config, origin: Origin) -> Self::View;
 }
 
-/// Which override to drop; all of them when no field is given.
-#[derive(Deserialize)]
-pub struct Reset {
-    pub field: Option<String>,
+impl Shown for Model {
+    type View = api::Model;
+
+    fn view(&self, _: &Config, origin: Origin) -> api::Model {
+        let model = self.clone();
+        api::Model {
+            name: model.name,
+            aliases: model.aliases,
+            fallback_order: model.fallback_order,
+            input: model.input.into_iter().collect(),
+            output: model.output.into_iter().collect(),
+            enabled: model.enabled,
+            origin,
+            context_window: model.context_window.map(i64::from),
+            max_output_tokens: model.max_output_tokens.map(i64::from),
+            reasoning_efforts: model.reasoning_efforts,
+            default_reasoning_effort: model.default_reasoning_effort,
+        }
+    }
 }
 
-/// An item with its fields and, in `origin`, where their values come from.
-pub fn describe(item: &impl serde::Serialize, origin: Option<&Origin>) -> Value {
-    let mut value = json!(item);
-    value["origin"] = json!(origin);
-    value
+impl Shown for Backend {
+    type View = api::Backend;
+
+    /// With the formats and tags that apply, so that nobody has to know the defaults.
+    fn view(&self, config: &Config, origin: Origin) -> api::Backend {
+        api::Backend {
+            id: self.id.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            upstream_model: self.upstream_model.clone(),
+            slots: self.slots.into(),
+            enabled: self.enabled,
+            api: self.formats().collect(),
+            input: config.inputs(self).into_iter().collect(),
+            output: config.outputs(self).into_iter().collect(),
+            engine: self.engine,
+            api_key: self.api_key.as_ref().map(Secret::masked),
+            health_path: self.health_path.clone(),
+            origin,
+        }
+    }
 }
 
-async fn list<T: Entity>(State(app): State<Arc<App>>) -> Json<Value> {
+impl Shown for OpenRouterAccount {
+    type View = api::OpenRouterAccount;
+
+    fn view(&self, _: &Config, origin: Origin) -> api::OpenRouterAccount {
+        api::OpenRouterAccount {
+            id: self.id.clone(),
+            api_key: self.api_key.as_ref().map(Secret::masked),
+            default_model: self.default_model.clone(),
+            origin,
+        }
+    }
+}
+
+/// All items, and the ids of those that were deleted.
+pub fn list<T: Shown>(app: &App) -> (Vec<T::View>, Vec<String>) {
     let snapshot = app.live.snapshot();
     let origins = &snapshot.merged.origins;
-    let items: Vec<_> = T::all(snapshot.config())
+    let items = T::all(snapshot.config())
         .iter()
         .map(|item| {
-            let key = (T::KIND, item.id().to_owned());
-            describe(
-                &item.described(snapshot.config()),
-                origins.entities.get(&key),
-            )
+            let origin = origins.entities.get(&(T::KIND, item.id().to_owned()));
+            item.view(snapshot.config(), origin.cloned().unwrap_or_default())
         })
         .collect();
-    let deleted: Vec<_> = origins
+    let deleted = origins
         .deleted
         .iter()
         .filter(|(kind, _)| *kind == T::KIND)
-        .map(|(_, id)| id)
+        .map(|(_, id)| id.clone())
         .collect();
-    Json(json!({"items": items, "deleted": deleted}))
+    (items, deleted)
 }
 
-async fn create<T: Entity>(
+pub async fn create<T: Entity>(
     State(app): State<Arc<App>>,
     Json(mut fields): Json<Patch>,
-) -> Result<(StatusCode, Json<Value>), AdminError> {
+) -> Result<Created<NewEntry>, AdminError> {
     let id = match fields.shift_remove(T::ID_FIELD) {
         Some(Value::String(id)) if !id.trim().is_empty() => id.trim().to_owned(),
         _ => {
@@ -89,10 +128,10 @@ async fn create<T: Entity>(
             Ok(vec![Change::Put(row)])
         })
         .await?;
-    Ok((StatusCode::CREATED, Json(json!({"id": id}))))
+    Ok(Created(NewEntry { id }))
 }
 
-async fn update<T: Entity>(
+pub async fn update<T: Entity>(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Json(fields): Json<Patch>,
@@ -114,7 +153,7 @@ async fn update<T: Entity>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn delete<T: Entity>(
+pub async fn delete<T: Entity>(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AdminError> {
@@ -135,10 +174,11 @@ async fn delete<T: Entity>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn reset<T: Entity>(
+/// Drops the override of one field, or all of them when no field is given.
+pub async fn reset<T: Entity>(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
-    Query(reset): Query<Reset>,
+    field: Option<String>,
 ) -> Result<StatusCode, AdminError> {
     app.live
         .change_with(|snapshot, stored| {
@@ -153,7 +193,7 @@ async fn reset<T: Entity>(
                     "{id} is not in the YAML file"
                 )));
             }
-            let Some(field) = reset.field else {
+            let Some(field) = field else {
                 return Ok(vec![Change::Reset(T::KIND, id.clone())]);
             };
             if field == "api_key" {

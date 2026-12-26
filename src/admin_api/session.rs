@@ -5,15 +5,14 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
-use serde_json::json;
 
 use super::AdminError;
 use crate::{
+    api::{ChangePasswordBody, LoginBody, LoginRedirect, LoginResponse, MeResponse, SignedIn},
     auth::{limit::client_ip, password, session::Claims},
     db::{Role, User},
     state::{App, Caller},
@@ -28,18 +27,12 @@ pub struct Session {
     claims: Claims,
 }
 
-#[derive(Deserialize)]
-pub struct Login {
-    username: String,
-    password: String,
-}
-
 pub async fn login(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(login): Json<Login>,
-) -> Result<Response, AdminError> {
+    Json(login): Json<LoginBody>,
+) -> Result<(HeaderMap, Json<LoginResponse>), AdminError> {
     let snapshot = app.live.snapshot();
     let client = client_ip(peer, &headers, &snapshot.config().server.trusted_proxies);
     if !app.logins.try_attempt(client) {
@@ -61,7 +54,9 @@ pub async fn login(
         // Holders of an API key have a page of their own, where the browser logs in with the key.
         if is_key(&app, &login) {
             app.logins.succeeded(client);
-            return Ok(Json(json!({"redirect": "../usage/"})).into_response());
+            let redirect = "../usage/".to_owned();
+            let answer = LoginResponse::LoginRedirect(LoginRedirect { redirect });
+            return Ok((HeaderMap::new(), Json(answer)));
         }
         tracing::warn!(%client, "failed login");
         return Err(AdminError::new(
@@ -72,11 +67,12 @@ pub async fn login(
     app.logins.succeeded(client);
     app.db.note_login(user.id).await?;
     tracing::info!(%client, username = user.username, "login");
-    signed_in(&app, &user)
+    let (headers, Json(session)) = signed_in(&app, &user)?;
+    Ok((headers, Json(LoginResponse::SignedIn(session))))
 }
 
 /// Whether the login is the name or id of an API key and the key itself.
-fn is_key(app: &App, login: &Login) -> bool {
+fn is_key(app: &App, login: &LoginBody) -> bool {
     let holder = app.key_holder(&login.password);
     holder.is_some_and(|Caller { key, .. }| [&key.name, &key.id].contains(&&login.username))
 }
@@ -95,10 +91,18 @@ pub fn issue(app: &App, user: &User) -> Result<(String, String), AdminError> {
 }
 
 /// Answers with a new session, as a cookie for browsers and in the body for scripts.
-pub fn signed_in(app: &App, user: &User) -> Result<Response, AdminError> {
+pub fn signed_in(app: &App, user: &User) -> Result<(HeaderMap, Json<SignedIn>), AdminError> {
     let (token, cookie) = issue(app, user)?;
-    let body = json!({"username": user.username, "role": user.role, "token": token});
-    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
+    let cookie = HeaderValue::try_from(cookie).map_err(anyhow::Error::from)?;
+    let session = SignedIn {
+        username: user.username.clone(),
+        role: user.role,
+        token,
+    };
+    Ok((
+        HeaderMap::from_iter([(header::SET_COOKIE, cookie)]),
+        Json(session),
+    ))
 }
 
 /// Without a path, the cookie belongs to the directory of the URL as the browser sees it, which is
@@ -193,28 +197,27 @@ fn token(headers: &HeaderMap) -> Option<(&str, bool)> {
         .map(|token| (token, true))
 }
 
-pub async fn me(State(app): State<Arc<App>>, Extension(session): Extension<Session>) -> Response {
+pub fn me(app: &App, Extension(session): Extension<Session>) -> Json<MeResponse> {
     let user = session.user;
     let provider = app.oidc.as_ref().filter(|_| !user.is_sso());
-    Json(json!({
-        "id": user.id,
-        "username": user.username,
-        "role": user.role,
-        "last_login_at": user.last_login_at,
-        "sso": user.is_sso(),
+    Json(MeResponse {
+        id: user.id,
+        role: user.role,
+        last_login_at: user.last_login_at,
+        sso: user.is_sso(),
         // What a user with a password can do to log in at the provider from now on.
-        "can_connect": provider.is_some(),
-        "can_move": provider.is_some_and(|provider| provider.rauthy.is_some()),
+        can_connect: provider.is_some(),
+        can_move: provider.is_some_and(|provider| provider.rauthy.is_some()),
         // Whether an admin can create and list accounts at the provider.
-        "rauthy": app.oidc.as_ref().is_some_and(|provider| provider.rauthy.is_some()),
-    }))
-    .into_response()
+        rauthy: app
+            .oidc
+            .as_ref()
+            .is_some_and(|provider| provider.rauthy.is_some()),
+        username: user.username,
+    })
 }
 
-pub async fn logout(
-    State(app): State<Arc<App>>,
-    Extension(session): Extension<Session>,
-) -> Response {
+pub fn logout(State(app): State<Arc<App>>, Extension(session): Extension<Session>) -> Response {
     app.sessions.revoke(&session.claims);
     let cookie = cookie("", 0);
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
@@ -222,18 +225,12 @@ pub async fn logout(
 
 pub const SSO_ONLY: &str = "the password and the role of this user are set where they log in, at the single sign-on provider";
 
-#[derive(Deserialize)]
-pub struct PasswordChange {
-    current: String,
-    new: String,
-}
-
 /// Ends all sessions of the user, and answers with a new one.
 pub async fn change_password(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
-    Json(change): Json<PasswordChange>,
-) -> Result<Response, AdminError> {
+    Json(change): Json<ChangePasswordBody>,
+) -> Result<(HeaderMap, Json<SignedIn>), AdminError> {
     let Session { user, .. } = session;
     if user.is_sso() {
         return Err(AdminError::bad_request(SSO_ONLY));
@@ -256,7 +253,7 @@ pub async fn change_password(
 #[cfg(test)]
 mod tests {
     use reqwest::RequestBuilder;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::testing::{KEY, TestServer};

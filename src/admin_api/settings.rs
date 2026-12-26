@@ -7,11 +7,11 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
 };
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::AdminError;
 use crate::{
+    api::ResetSettingsQuery,
     db::{Change, Kind, Override, Patch, Stored},
     live::{ChangeError, Snapshot},
     state::App,
@@ -36,7 +36,7 @@ fn section(snapshot: &Snapshot, name: &str) -> Value {
     values
 }
 
-pub async fn get(State(app): State<Arc<App>>) -> Json<Value> {
+pub fn get(State(app): State<Arc<App>>) -> Json<Value> {
     let snapshot = app.live.snapshot();
     let sections: Map<_, _> = SECTIONS
         .iter()
@@ -72,15 +72,9 @@ pub async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-pub struct Reset {
-    section: String,
-    field: Option<String>,
-}
-
 pub async fn reset(
     State(app): State<Arc<App>>,
-    Query(reset): Query<Reset>,
+    Query(reset): Query<ResetSettingsQuery>,
 ) -> Result<StatusCode, AdminError> {
     app.live
         .change_with(|_, stored| {
@@ -109,6 +103,6 @@ fn row(stored: &Stored, name: &str) -> Result<Override, ChangeError> {
 }
 
 /// The config in use. Its types mask secrets when they are serialized.
-pub async fn effective(State(app): State<Arc<App>>) -> Json<Value> {
+pub fn effective(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!(app.live.snapshot().config()))
 }

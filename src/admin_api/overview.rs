@@ -24,7 +24,7 @@ const EVENT_INTERVAL: Duration = Duration::from_secs(2);
 /// The live speeds cover this time.
 const LIVE_MS: i64 = 5 * MINUTE_MS;
 
-pub async fn get(State(app): State<Arc<App>>) -> Json<Value> {
+pub fn get(State(app): State<Arc<App>>) -> Json<Value> {
     Json(overview(&app))
 }
 
@@ -66,10 +66,7 @@ fn overview(app: &App) -> Value {
 }
 
 /// Sends the overview now and every two seconds.
-pub async fn events(
-    State(app): State<Arc<App>>,
-    Extension(session): Extension<Session>,
-) -> Response {
+pub fn events(State(app): State<Arc<App>>, Extension(session): Extension<Session>) -> Response {
     // nginx would otherwise collect the events before it passes them on.
     let headers = [("x-accel-buffering", "no")];
     (headers, Sse::new(event_stream(app, session))).into_response()

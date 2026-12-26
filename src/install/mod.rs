@@ -13,11 +13,9 @@ mod opencode;
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    Router,
     extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
 };
 
 use crate::{
@@ -26,21 +24,17 @@ use crate::{
     state::{App, Caller},
 };
 
-pub fn routes() -> Router<Arc<App>> {
-    Router::new().route("/install/{tool}", get(install))
-}
-
-async fn install(
+pub fn install(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     Path(tool): Path<String>,
 ) -> Response {
     if !matches!(tool.as_str(), "opencode" | "omp") {
         return StatusCode::NOT_FOUND.into_response();
     }
     let snapshot = app.live.snapshot();
-    let Some(origin) = origin(&snapshot.config().server, &headers, peer.ip()) else {
+    let Some(origin) = origin(&snapshot.config().server, headers, peer.ip()) else {
         return (
             StatusCode::BAD_REQUEST,
             "install scripts need HTTPS: set server.public_url to an https:// URL, or \
@@ -48,10 +42,10 @@ async fn install(
         )
             .into_response();
     };
-    let Some(key) = presented_key(&headers) else {
+    let Some(key) = presented_key(headers) else {
         return script(bootstrap::script(&tool, &origin));
     };
-    let client = client_ip(peer, &headers, &snapshot.config().server.trusted_proxies);
+    let client = client_ip(peer, headers, &snapshot.config().server.trusted_proxies);
     if app.install_logins.is_blocked(client) {
         return (StatusCode::TOO_MANY_REQUESTS, "too many wrong API keys").into_response();
     }

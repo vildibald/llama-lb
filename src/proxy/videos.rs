@@ -4,15 +4,13 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Json,
     body::{Body, to_bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
 };
 use reqwest::Method;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -22,6 +20,7 @@ use super::{
     media::{self, Client, MediaBody},
 };
 use crate::{
+    api::{DownloadVideoQuery, ListVideosQuery},
     config::{Api, Scope},
     db::{JobPage, MediaJob, VIDEO, now_ms},
     error::ApiError,
@@ -41,18 +40,11 @@ pub const ENDPOINT: Endpoint = Endpoint {
 const MAX_JOB: usize = 1 << 20;
 const MAX_PAGE: u32 = 100;
 
-pub fn routes() -> Router<Arc<App>> {
-    Router::new()
-        .route("/v1/videos", get(list).post(create))
-        .route("/v1/videos/{id}", get(show).delete(delete))
-        .route("/v1/videos/{id}/content", get(content))
-}
-
 fn answer(result: Result<Response, ApiError>) -> Response {
     result.unwrap_or_else(|error| error.response(Api::Videos))
 }
 
-async fn create(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
+pub async fn create(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
     if *app.shutdown.borrow() {
         return shutdown_error().response(Api::Videos);
     }
@@ -211,27 +203,28 @@ pub fn state(app: &App, job: MediaJob) -> Value {
     app.jobs.latest(&job.id).unwrap_or(job.job.0)
 }
 
-async fn show(State(app): State<Arc<App>>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+pub async fn show(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let job = own_job(&app, &headers, &id).await;
     answer(job.map(|job| Json(state(&app, job)).into_response()))
 }
 
-#[derive(Deserialize)]
-struct ListQuery {
-    after: Option<String>,
-    limit: Option<u32>,
-    order: Option<String>,
-}
-
-async fn list(
+pub async fn list(
     State(app): State<Arc<App>>,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<ListVideosQuery>,
     headers: HeaderMap,
 ) -> Response {
     answer(page(&app, &query, &headers).await)
 }
 
-async fn page(app: &App, query: &ListQuery, headers: &HeaderMap) -> Result<Response, ApiError> {
+async fn page(
+    app: &App,
+    query: &ListVideosQuery,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let limit = query.limit.unwrap_or(20);
     if !(1..=MAX_PAGE).contains(&limit) {
         return Err(ApiError::BadRequest(format!(
@@ -275,7 +268,7 @@ fn unreachable(error: reqwest::Error) -> ApiError {
     ApiError::Unavailable("the backend of this video cannot be reached".to_owned())
 }
 
-async fn delete(
+pub async fn delete(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -305,15 +298,10 @@ pub async fn remove(app: &App, job: &MediaJob) -> Result<Response, ApiError> {
     Ok(Json(json!({"id": id, "object": "video.deleted", "deleted": true})).into_response())
 }
 
-#[derive(Deserialize)]
-struct ContentQuery {
-    variant: Option<String>,
-}
-
-async fn content(
+pub async fn content(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
-    Query(query): Query<ContentQuery>,
+    Query(query): Query<DownloadVideoQuery>,
     headers: HeaderMap,
 ) -> Response {
     let result = async {

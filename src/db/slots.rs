@@ -1,7 +1,6 @@
 //! Slot usage per API key and minute.
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
 use sqlx::FromRow;
 
 use super::{Db, Period};
@@ -33,7 +32,7 @@ pub struct SlotUsage {
 }
 
 /// Unset fields do not limit the result.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default)]
 pub struct SlotFilter {
     pub key: Option<String>,
     pub backend: Option<String>,

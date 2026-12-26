@@ -4,12 +4,10 @@
 use std::{convert::Infallible, sync::Arc};
 
 use axum::{
-    Router,
     body::{Body, Bytes, to_bytes},
     extract::{Query, State},
     http::{HeaderMap, header},
     response::Response,
-    routing::{MethodRouter, get, post},
 };
 use futures::stream;
 use http_body_util::LengthLimitError;
@@ -36,14 +34,6 @@ use crate::{
     state::{App, Caller},
 };
 
-pub fn routes() -> Router<Arc<App>> {
-    Router::new()
-        .route("/v1/images/generations", images("/v1/images/generations"))
-        .route("/v1/images/edits", images("/v1/images/edits"))
-        .route("/v1/images/mask", images("/v1/images/mask"))
-        .route("/v1/loras", get(loras))
-}
-
 pub const fn image_endpoint(path: &'static str, takes_slot: bool) -> Endpoint {
     Endpoint {
         path,
@@ -53,18 +43,19 @@ pub const fn image_endpoint(path: &'static str, takes_slot: bool) -> Endpoint {
     }
 }
 
-fn images(path: &'static str) -> MethodRouter<Arc<App>> {
+pub async fn images(
+    State(app): State<Arc<App>>,
+    path: &'static str,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let endpoint = image_endpoint(path, true);
-    post(
-        async move |State(app): State<Arc<App>>, headers: HeaderMap, body: Body| {
-            if *app.shutdown.borrow() {
-                return shutdown_error().response(endpoint.api);
-            }
-            forward(&app, endpoint, &headers, body)
-                .await
-                .unwrap_or_else(|error| error.response(endpoint.api))
-        },
-    )
+    if *app.shutdown.borrow() {
+        return shutdown_error().response(endpoint.api);
+    }
+    forward(&app, endpoint, &headers, body)
+        .await
+        .unwrap_or_else(|error| error.response(endpoint.api))
 }
 
 /// What the engines say about a model that makes pictures or videos.
@@ -413,12 +404,12 @@ pub fn respond(upstream: reqwest::Response, slot: SlotGuard, mut recording: Reco
 }
 
 #[derive(Deserialize)]
-struct LorasQuery {
+pub struct LorasQuery {
     model: Option<String>,
 }
 
 /// Lists the adapters of a model, which needs no slot.
-async fn loras(
+pub async fn loras(
     State(app): State<Arc<App>>,
     Query(query): Query<LorasQuery>,
     headers: HeaderMap,

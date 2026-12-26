@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     admin_api::{AdminError, PeriodQuery},
+    api::{KeyPerformanceQuery, Server, Usage, usage_routes},
     auth::{basic, limit::client_ip},
     db::{MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, now_ms},
     live::Snapshot,
@@ -38,12 +39,29 @@ pub fn routes(app: &Arc<App>) -> Router<Arc<App>> {
                 ui::file(&path, &headers)
             }),
         )
-        .route("/usage/api/models", get(models))
-        .route("/usage/api/performance", get(performance))
+        .merge(usage_routes::<Server>())
         .layer(middleware::from_fn_with_state(
             Arc::clone(app),
             require_key,
         ))
+}
+
+// Some answers need no waiting, but the stubs are async.
+#[allow(clippy::unused_async_trait_impl)]
+impl Usage for Server {
+    type Context = Extension<Arc<Caller>>;
+
+    async fn key_models(_: State<Arc<App>>, holder: Self::Context) -> Response {
+        models(holder).into_response()
+    }
+
+    async fn key_performance(
+        app: State<Arc<App>>,
+        holder: Self::Context,
+        query: Query<KeyPerformanceQuery>,
+    ) -> Response {
+        performance(app, holder, query).await.into_response()
+    }
 }
 
 /// HTTP Basic auth with the API key as the password and any username.
@@ -87,7 +105,7 @@ fn password(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Slots of every model, also of those the key may not use.
-async fn models(Extension(holder): Extension<Arc<Caller>>) -> Json<Value> {
+fn models(Extension(holder): Extension<Arc<Caller>>) -> Json<Value> {
     let Caller { snapshot, key } = &*holder;
     Json(models_report(snapshot, &key.name, |model| {
         key.allows(model)
@@ -143,9 +161,10 @@ struct Point {
 async fn performance(
     State(app): State<Arc<App>>,
     Extension(holder): Extension<Arc<Caller>>,
-    Query(period): Query<PeriodQuery>,
+    Query(query): Query<KeyPerformanceQuery>,
 ) -> Result<Json<Value>, AdminError> {
     let of = RequestsOf::Key(&holder.key.id);
+    let period = PeriodQuery::new(query.from, query.to, query.step);
     Ok(Json(performance_report(&app, of, period).await?))
 }
 

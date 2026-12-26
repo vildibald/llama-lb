@@ -59,9 +59,10 @@ const MAX_ANSWER: usize = 256 << 20;
 /// Request headers besides those every backend gets.
 const FORWARDED_HEADERS: [HeaderName; 2] = [header::CONTENT_TYPE, header::RANGE];
 
-pub fn routes() -> Router<Arc<App>> {
+/// What the `OpenAPI` document leaves out: another address of the events, and other methods, for
+/// custom nodes.
+pub fn more_routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/comfyui/{model}/ws", get(socket))
         .route("/comfyui/{model}/api/ws", get(socket))
         .route("/comfyui/{model}/{*path}", any(handle))
 }
@@ -298,7 +299,7 @@ fn action<'a>(method: &Method, path: &'a str, allowed: &[String]) -> Option<Acti
     })
 }
 
-async fn handle(
+pub async fn handle(
     State(app): State<Arc<App>>,
     Path((model, path)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
@@ -727,7 +728,7 @@ async fn cancel_jobs(visit: &Visit, ids: &[String]) -> Result<Response, ApiError
 type Upstream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Progress and previews of a client's prompts.
-async fn socket(
+pub async fn socket(
     State(app): State<Arc<App>>,
     Path(model): Path<String>,
     OriginalUri(uri): OriginalUri,

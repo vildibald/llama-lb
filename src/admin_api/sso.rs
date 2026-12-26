@@ -8,8 +8,6 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{AppendHeaders, IntoResponse, Response},
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::{
     AdminError,
@@ -17,8 +15,12 @@ use super::{
     users::find,
 };
 use crate::{
+    api::{
+        Created, ImportUserBody, ImportUserResponse, LoginOptionsResponse, MoveToSsoBody,
+        OidcCallbackQuery, OidcLoginQuery, RauthyAccount, SignedIn, SyncUsersResponse,
+    },
     auth::{
-        oidc::{Callback, Identity, LOGIN_SECS, Pending, Provider},
+        oidc::{Identity, LOGIN_SECS, Pending, Provider},
         password,
         rauthy::{Profile, Rauthy, RauthyError, RauthyUser},
     },
@@ -79,21 +81,16 @@ impl From<AdminError> for Failure {
 }
 
 /// What the login page offers.
-pub async fn options(State(app): State<Arc<App>>) -> Json<Value> {
-    let name = app.oidc.as_ref().map(|provider| &provider.config.name);
-    Json(json!({"sso": name}))
-}
-
-#[derive(Deserialize)]
-pub struct LoginQuery {
-    /// Set when a user with a password wants to use an account at the provider from now on.
-    connect: Option<String>,
+pub fn options(app: &App) -> Json<LoginOptionsResponse> {
+    let sso = app.oidc.as_ref();
+    let sso = sso.map(|provider| provider.config.name.clone());
+    Json(LoginOptionsResponse { sso })
 }
 
 /// Sends the browser to the provider.
 pub async fn login(
     State(app): State<Arc<App>>,
-    Query(query): Query<LoginQuery>,
+    Query(query): Query<OidcLoginQuery>,
     headers: HeaderMap,
 ) -> Response {
     let Some(provider) = &app.oidc else {
@@ -129,7 +126,7 @@ async fn begin(
 /// Where the provider sends the browser back to.
 pub async fn callback(
     State(app): State<Arc<App>>,
-    Query(query): Query<Callback>,
+    Query(query): Query<OidcCallbackQuery>,
     headers: HeaderMap,
 ) -> Response {
     let Some(provider) = &app.oidc else {
@@ -146,7 +143,7 @@ pub async fn callback(
 async fn finish(
     app: &App,
     provider: &Provider,
-    query: Callback,
+    query: OidcCallbackQuery,
     headers: &HeaderMap,
 ) -> Result<String, Failure> {
     let pending = pending_cookie(headers)
@@ -274,22 +271,13 @@ fn pending_cookie(headers: &HeaderMap) -> Option<&str> {
         .find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-#[derive(Deserialize)]
-pub struct Move {
-    email: String,
-    /// The password here.
-    current: String,
-    /// The password at the provider, if it should be another one.
-    new: Option<String>,
-}
-
 /// Creates an account at the provider for a user with a password, who logs in there from now on.
 /// Ends all sessions of the user, and answers with a new one.
 pub async fn move_user(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
-    Json(request): Json<Move>,
-) -> Result<Response, AdminError> {
+    Json(request): Json<MoveToSsoBody>,
+) -> Result<(HeaderMap, Json<SignedIn>), AdminError> {
     let user = session.user;
     if app.oidc.as_ref().is_none_or(|p| p.rauthy.is_none()) {
         return Err(AdminError::not_found("moving users"));
@@ -313,7 +301,7 @@ pub async fn move_user(
     session::signed_in(&app, &user)
 }
 
-async fn create_account(app: &App, user: &User, request: Move) -> Result<(), AdminError> {
+async fn create_account(app: &App, user: &User, request: MoveToSsoBody) -> Result<(), AdminError> {
     let missing = || AdminError::not_found("moving users");
     let provider = app.oidc.as_ref().ok_or_else(missing)?;
     let rauthy = provider.rauthy.as_ref().ok_or_else(missing)?;
@@ -428,7 +416,7 @@ pub(super) async fn delete_account(app: &App, id: &str) {
 pub async fn sync(
     State(app): State<Arc<App>>,
     Extension(session): Extension<Session>,
-) -> Result<Json<Value>, AdminError> {
+) -> Result<Json<SyncUsersResponse>, AdminError> {
     let (provider, rauthy) = rauthy_api(&app)?;
     let issuer = issuer_of(provider).await?;
     let ids = rauthy.ids().await.map_err(refusal)?;
@@ -475,40 +463,34 @@ pub async fn sync(
     let mut accounts = Vec::new();
     for id in ids.iter().filter(|id| !linked.contains(id.as_str())) {
         match rauthy.profile(id).await {
-            Ok(profile) => accounts.push(listed(provider, &profile)),
+            Ok(profile) => accounts.push(listed(provider, profile)),
             // Deleted since the list was read.
             Err(RauthyError::Missing) => {}
             Err(error) => return Err(refusal(error)),
         }
     }
-    Ok(Json(
-        json!({"accounts": accounts, "updated": updated, "problems": problems}),
-    ))
+    Ok(Json(SyncUsersResponse {
+        accounts,
+        updated,
+        problems,
+    }))
 }
 
-fn listed(provider: &Provider, profile: &Profile) -> Value {
-    json!({
-        "id": profile.id,
-        "username": profile.username(),
-        "email": profile.email,
-        "enabled": profile.enabled,
-        "role": provider.config.role(&profile.roles),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct Import {
-    /// Of the account in Rauthy.
-    id: String,
-    #[serde(default)]
-    role: Role,
+fn listed(provider: &Provider, profile: Profile) -> RauthyAccount {
+    RauthyAccount {
+        username: profile.username().to_owned(),
+        role: provider.config.role(&profile.roles),
+        id: profile.id,
+        email: profile.email,
+        enabled: profile.enabled,
+    }
 }
 
 /// Adds the user of an account, and gives the account the role.
 pub async fn import(
     State(app): State<Arc<App>>,
-    Json(request): Json<Import>,
-) -> Result<(StatusCode, Json<Value>), AdminError> {
+    Json(request): Json<ImportUserBody>,
+) -> Result<Created<ImportUserResponse>, AdminError> {
     let (provider, rauthy) = rauthy_api(&app)?;
     let issuer = issuer_of(provider).await?;
     let profile = match rauthy.profile(&request.id).await {
@@ -569,7 +551,7 @@ pub async fn import(
         })
         .await?;
     tracing::info!(username, "added from single sign-on");
-    Ok((StatusCode::CREATED, Json(json!({"username": username}))))
+    Ok(Created(ImportUserResponse { username }))
 }
 
 fn refusal(error: RauthyError) -> AdminError {

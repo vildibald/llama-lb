@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{AdminError, history::PeriodQuery};
 use crate::{
+    api::SlotUsageQuery,
     db::{MINUTE_MS, Period, SlotFilter, SlotUsage, now_ms},
     live::Snapshot,
     state::App,
@@ -66,7 +67,7 @@ pub fn slot_prompts(snapshot: &Snapshot) -> Vec<Value> {
         .collect()
 }
 
-pub async fn live(State(app): State<Arc<App>>) -> Json<Value> {
+pub fn live(State(app): State<Arc<App>>) -> Json<Value> {
     let snapshot = app.live.snapshot();
     let backends: Vec<_> = snapshot
         .backends()
@@ -114,10 +115,14 @@ struct Point {
 
 pub async fn history(
     State(app): State<Arc<App>>,
-    Query(period): Query<PeriodQuery>,
-    Query(filter): Query<SlotFilter>,
+    Query(query): Query<SlotUsageQuery>,
 ) -> Result<Json<Value>, AdminError> {
-    let period = period.resolve(now_ms())?;
+    let period = PeriodQuery::new(query.from, query.to, query.step).resolve(now_ms())?;
+    let filter = SlotFilter {
+        key: query.key,
+        backend: query.backend,
+        model: query.model,
+    };
     let rows = app.db.slot_usage(period, &filter).await?;
     let items = series(period, rows);
 

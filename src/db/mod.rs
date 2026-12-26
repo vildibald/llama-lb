@@ -21,7 +21,7 @@ use sqlx::{
 };
 
 pub use log::{
-    LogFilter, MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, TimedRequest, minute_of,
+    LogEntry, LogFilter, MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, TimedRequest, minute_of,
 };
 pub use media::{COMFYUI, JobPage, MediaJob, VIDEO};
 pub use overrides::{ApiKeyRow, Change, Kind, Override, Patch, Stored};

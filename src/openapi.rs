@@ -3,11 +3,19 @@
 //! The document is hand-authored in `openapi/openapi.json`; client bodies follow the
 //! upstream OpenAI and Anthropic specifications, linked from the operations.
 
+use std::sync::Arc;
+
 use axum::{
     Router,
+    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
+};
+
+use crate::{
+    api::{AdminPublic, Server, admin_public_routes},
+    state::App,
 };
 
 const SPEC: &str = include_str!("../openapi/openapi.json");
@@ -41,11 +49,23 @@ const PAGE: &str = r##"<!doctype html>
 </html>
 "##;
 
-pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
-        .route("/openapi.json", get(spec))
+// Some answers need no waiting, but the stubs are async.
+#[allow(clippy::unused_async_trait_impl)]
+impl AdminPublic for Server {
+    type Context = ();
+
+    async fn openapi_document(_: State<Arc<App>>, (): ()) -> Response {
+        asset(SPEC, "application/json; charset=utf-8")
+    }
+
+    async fn swagger_ui(_: State<Arc<App>>, (): ()) -> Response {
+        asset(PAGE, "text/html; charset=utf-8")
+    }
+}
+
+pub fn routes() -> Router<Arc<App>> {
+    admin_public_routes::<Server>()
         .route("/docs", get(|| async { redirect() }))
-        .route("/docs/", get(page))
         .route(
             "/docs/swagger-ui-bundle.js",
             get(|| async { asset(BUNDLE_JS, "text/javascript; charset=utf-8") }),
@@ -66,14 +86,6 @@ fn redirect() -> Response {
         [(header::LOCATION, "docs/")],
     )
         .into_response()
-}
-
-async fn page() -> Response {
-    asset(PAGE, "text/html; charset=utf-8")
-}
-
-async fn spec() -> Response {
-    asset(SPEC, "application/json; charset=utf-8")
 }
 
 fn asset(body: &'static str, content_type: &'static str) -> Response {
@@ -99,90 +111,6 @@ mod tests {
 
     use super::*;
     use crate::testing::TestServer;
-
-    /// Every route the server serves, with the HTTP methods it accepts.
-    ///
-    /// Axum offers no route-introspection API, so this table mirrors the routers
-    /// (`proxy`, `admin_api`, `usage_page`, `server` and `openapi`) by hand; the test
-    /// fails if the spec's path set or any path's methods drift from it.
-    const METHODS: &[(&str, &[&str])] = &[
-        ("/healthz", &["get"]),
-        ("/install/{tool}", &["get"]),
-        ("/v1/models", &["get"]),
-        ("/v1/chat/completions", &["post"]),
-        ("/v1/completions", &["post"]),
-        ("/v1/images/generations", &["post"]),
-        ("/v1/images/edits", &["post"]),
-        ("/v1/images/mask", &["post"]),
-        ("/v1/videos", &["get", "post"]),
-        ("/v1/videos/{id}", &["get", "delete"]),
-        ("/v1/videos/{id}/content", &["get"]),
-        ("/v1/loras", &["get"]),
-        ("/comfyui/{model}/{path}", &["get", "post"]),
-        ("/comfyui/{model}/ws", &["get"]),
-        ("/mcp", &["post"]),
-        ("/mcp/files/{token}", &["get", "put"]),
-        ("/v1/messages", &["post"]),
-        ("/v1/messages/count_tokens", &["post"]),
-        ("/v1/responses", &["post"]),
-        ("/v1/responses/input_tokens", &["post"]),
-        ("/v1/responses/compact", &["post"]),
-        ("/v1/responses/{id}", &["get", "delete"]),
-        ("/v1/responses/{id}/input_items", &["get"]),
-        ("/v1/responses/{id}/cancel", &["post"]),
-        ("/v1/conversations", &["post"]),
-        ("/v1/conversations/{id}", &["get", "post", "delete"]),
-        ("/v1/conversations/{id}/items", &["get", "post"]),
-        ("/v1/conversations/{id}/items/{item_id}", &["get", "delete"]),
-        ("/admin/api/login", &["post"]),
-        ("/admin/api/login-options", &["get"]),
-        ("/admin/api/oidc-login", &["get"]),
-        ("/admin/api/oidc-callback", &["get"]),
-        ("/admin/api/me", &["get"]),
-        ("/admin/api/password", &["post"]),
-        ("/admin/api/move", &["post"]),
-        ("/admin/api/logout", &["post"]),
-        ("/admin/api/backends", &["get", "post"]),
-        ("/admin/api/backends/{id}", &["patch", "delete"]),
-        ("/admin/api/backends/{id}/reset", &["post"]),
-        ("/admin/api/backends/{id}/check", &["post"]),
-        ("/admin/api/models", &["get", "post"]),
-        ("/admin/api/models/{id}", &["patch", "delete"]),
-        ("/admin/api/models/{id}/reset", &["post"]),
-        ("/admin/api/openrouter", &["get", "post"]),
-        ("/admin/api/openrouter/{id}", &["patch", "delete"]),
-        ("/admin/api/openrouter/{id}/reset", &["post"]),
-        ("/admin/api/openrouter/{id}/test", &["post"]),
-        ("/admin/api/keys", &["get", "post"]),
-        ("/admin/api/keys/{id}", &["patch", "delete"]),
-        ("/admin/api/keys/{id}/reset", &["post"]),
-        ("/admin/api/users", &["get", "post"]),
-        ("/admin/api/users/sync", &["post"]),
-        ("/admin/api/users/import", &["post"]),
-        ("/admin/api/users/{id}", &["patch", "delete"]),
-        ("/admin/api/users/{id}/password", &["post"]),
-        ("/admin/api/my/keys", &["get", "post"]),
-        ("/admin/api/my/keys/{id}", &["patch", "delete"]),
-        ("/admin/api/my/usage/models", &["get"]),
-        ("/admin/api/my/usage/performance", &["get"]),
-        ("/admin/api/settings", &["get", "patch"]),
-        ("/admin/api/settings/reset", &["post"]),
-        ("/admin/api/config/effective", &["get"]),
-        ("/admin/api/config/diff", &["get"]),
-        ("/admin/api/overview", &["get"]),
-        ("/admin/api/events", &["get"]),
-        ("/admin/api/stats", &["get"]),
-        ("/admin/api/throughput", &["get"]),
-        ("/admin/api/slot-usage", &["get"]),
-        ("/admin/api/slot-usage/live", &["get"]),
-        ("/admin/api/logs", &["get"]),
-        ("/admin/api/logs/stream", &["get"]),
-        ("/admin/api/backend-events", &["get"]),
-        ("/usage/api/models", &["get"]),
-        ("/usage/api/performance", &["get"]),
-        ("/openapi.json", &["get"]),
-        ("/docs/", &["get"]),
-    ];
 
     const MCP_FILES_PATH: &str = "/mcp/files/{token}";
 
@@ -1056,18 +984,11 @@ mod tests {
             "info.version must track the crate version"
         );
         let paths = spec["paths"].as_object().unwrap();
-        assert_eq!(paths.len(), METHODS.len(), "undocumented or extra paths");
-        for (path, expected) in METHODS {
-            let item = paths.get(*path).unwrap_or_else(|| panic!("missing {path}"));
+        for (path, item) in paths {
             let item = item
                 .as_object()
                 .unwrap_or_else(|| panic!("{path} is not an object"));
             assert!(!item.is_empty(), "{path} documents no methods");
-            let mut actual: Vec<&str> = item.keys().map(String::as_str).collect();
-            actual.sort_unstable();
-            let mut expected: Vec<&str> = expected.to_vec();
-            expected.sort_unstable();
-            assert_eq!(actual, expected, "{path} methods");
             for (method, operation) in item {
                 assert!(
                     operation["responses"]
@@ -1106,16 +1027,8 @@ mod tests {
                 serde_json::json!(["integer", "null"])
             );
             assert_eq!(
-                fields["scopes"]["items"]["enum"],
-                serde_json::json!([
-                    "*",
-                    "chat",
-                    "responses",
-                    "images",
-                    "videos",
-                    "comfyui",
-                    "mcp"
-                ])
+                fields["scopes"]["items"]["$ref"],
+                "#/components/schemas/Scope"
             );
         }
         check_scope_errors(paths);
@@ -1151,6 +1064,37 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    /// Every documented operation is served, and only the public ones without a login or key.
+    #[tokio::test]
+    async fn serves_every_operation_and_guards_it() {
+        let server = TestServer::start(|_| {}).await;
+        let spec: Value = serde_json::from_str(SPEC).unwrap();
+        for (path, item) in spec["paths"].as_object().unwrap() {
+            let url = path
+                .split('/')
+                .map(|part| if part.starts_with('{') { "1" } else { part })
+                .collect::<Vec<_>>()
+                .join("/");
+            for (method, operation) in item.as_object().unwrap() {
+                let method: reqwest::Method = method.to_uppercase().parse().unwrap();
+                let request = server.http.request(method.clone(), server.url(&url));
+                let status = request.send().await.unwrap().status().as_u16();
+                assert_ne!(status, 405, "{method} {path}");
+                let security = &operation["security"];
+                let is_guarded = security
+                    .as_array()
+                    .is_some_and(|ways| !ways.is_empty() && !ways.contains(&serde_json::json!({})));
+                if is_guarded && path.starts_with("/admin/api/") || path.starts_with("/usage/") {
+                    assert_eq!(status, 401, "{method} {path}");
+                }
+            }
+        }
+        // Not documented: other methods for custom nodes, and another address of the events.
+        let custom = server.http.delete(server.url("/comfyui/1/api/x"));
+        assert_eq!(custom.send().await.unwrap().status(), 401);
+        assert_eq!(server.get("/comfyui/1/api/ws").await.status(), 400);
     }
 
     #[tokio::test]

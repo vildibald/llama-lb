@@ -1,5 +1,6 @@
 //! The API for clients.
 
+mod api;
 pub mod comfyui;
 pub mod effort;
 mod forward;
@@ -27,133 +28,34 @@ use axum::{
     extract::{Path, Query, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, post},
 };
 use http_body_util::LengthLimitError;
 use serde_json::{Map, Value, json};
 
-use self::forward::{Endpoint, new_id};
+use self::forward::new_id;
 use crate::{
+    api::{Server, client_public_routes, client_routes, conversations_routes, responses_routes},
     config::{Api, Scope},
     db::{
         ConversationState, Db, NewConversation, NewConversationItem, ResponseState,
         is_constraint_error,
     },
     error::ApiError,
-    router::EndpointKind,
     state::{App, Caller},
 };
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
-        .merge(media::routes())
-        .merge(videos::routes())
-        .merge(comfyui::routes())
-        .merge(mcp::routes())
-        .route("/v1/models", get(models))
-        .route(
-            "/v1/chat/completions",
-            endpoint(
-                "/v1/chat/completions",
-                Api::OpenAi,
-                true,
-                EndpointKind::ChatCompletions,
-            ),
-        )
-        .route(
-            "/v1/completions",
-            endpoint(
-                "/v1/completions",
-                Api::OpenAi,
-                true,
-                EndpointKind::Completions,
-            ),
-        )
-        .route(
-            "/v1/responses",
-            endpoint(
-                "/v1/responses",
-                Api::Responses,
-                true,
-                EndpointKind::Responses,
-            ),
-        )
-        .route(
-            "/v1/responses/input_tokens",
-            endpoint(
-                "/v1/responses/input_tokens",
-                Api::Responses,
-                false,
-                EndpointKind::ResponsesInputTokens,
-            ),
-        )
-        .route(
-            "/v1/responses/compact",
-            endpoint(
-                "/v1/responses/compact",
-                Api::Responses,
-                true,
-                EndpointKind::ResponsesCompact,
-            ),
-        )
-        .route(
-            "/v1/responses/{id}",
-            get(get_response).delete(delete_response),
-        )
-        .route("/v1/responses/{id}/input_items", get(input_items))
-        .route("/v1/responses/{id}/cancel", post(cancel_response))
-        .route("/v1/conversations", post(create_conversation))
-        .route(
-            "/v1/conversations/{id}",
-            get(get_conversation)
-                .post(update_conversation)
-                .delete(delete_conversation),
-        )
-        .route(
-            "/v1/conversations/{id}/items",
-            get(list_conversation_items).post(add_conversation_item),
-        )
-        .route(
-            "/v1/conversations/{id}/items/{item_id}",
-            get(get_conversation_item).delete(delete_conversation_item),
-        )
-        .route(
-            "/v1/messages",
-            endpoint("/v1/messages", Api::Anthropic, true, EndpointKind::Messages),
-        )
-        .route(
-            "/v1/messages/count_tokens",
-            endpoint(
-                "/v1/messages/count_tokens",
-                Api::Anthropic,
-                false,
-                EndpointKind::CountTokens,
-            ),
-        )
-}
-
-fn endpoint(
-    path: &'static str,
-    api: Api,
-    takes_slot: bool,
-    kind: EndpointKind,
-) -> MethodRouter<Arc<App>> {
-    let endpoint = Endpoint {
-        path,
-        api,
-        kind,
-        takes_slot,
-    };
-    post(
-        async move |State(app): State<Arc<App>>, headers: HeaderMap, body: Body| {
-            forward::handle(&app, endpoint, &headers, body).await
-        },
-    )
+        .merge(client_public_routes::<Server>())
+        .merge(client_routes::<Server>())
+        .merge(responses_routes::<Server>())
+        .merge(conversations_routes::<Server>())
+        .merge(comfyui::more_routes())
 }
 
 /// Lists the models and aliases the key may use.
-async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let caller = match app.authenticate(&headers, &[]) {
+fn models(State(app): State<Arc<App>>, headers: &HeaderMap) -> Response {
+    let caller = match app.authenticate(headers, &[]) {
         Ok(caller) => caller,
         Err(error) => return error.response(Api::OpenAi),
     };

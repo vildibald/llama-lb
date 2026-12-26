@@ -708,6 +708,19 @@ pub struct Limits {
     pub openrouter_model: Option<String>,
 }
 
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            models: any_model(),
+            max_slots: None,
+            allow_model_fallback: true,
+            openrouter_fallback: true,
+            openrouter_account: None,
+            openrouter_model: None,
+        }
+    }
+}
+
 impl Limits {
     pub fn allows(&self, model: &str) -> bool {
         any_or_named(&self.models, model)
