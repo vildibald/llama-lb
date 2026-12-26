@@ -1,5 +1,5 @@
 import { api, SIGNED_OUT } from "./api.js";
-import { h, message } from "./dom.js";
+import { apiDocs, h, message } from "./dom.js";
 import { account } from "./pages/account.js";
 import { backends } from "./pages/backends.js";
 import { dashboard } from "./pages/dashboard.js";
@@ -68,6 +68,7 @@ function show() {
     h("header", {},
       h("a", { class: "brand", href: `#${pages()[0][0]}` }, "llama-lb"),
       h("nav", { "aria-label": "Pages" }, links),
+      apiDocs(),
       h("span", { class: "user" }, user.username)),
     main,
   );

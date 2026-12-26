@@ -12,6 +12,11 @@ export function h(tag, props = {}, ...children) {
   return element;
 }
 
+/** The Swagger UI of this server. Relative, so that it also works below a base path. */
+export function apiDocs() {
+  return h("a", { href: "../docs/" }, "API docs");
+}
+
 const plain = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
