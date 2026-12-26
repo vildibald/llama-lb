@@ -114,11 +114,11 @@ mod tests {
         assert!(expand("${SET", &env).is_err());
     }
 
-    #[test]
-    fn the_example_file_is_valid() {
-        let example = include_str!("../../config.example.yaml");
+    const EXAMPLE: &str = include_str!("../../config.example.yaml");
+
+    fn parse_example(text: &str) -> Config {
         let secret = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
-        let config = parse(example, |name| {
+        parse(text, |name| {
             Some(
                 if name == "LLAMA_LB_SECRET" {
                     secret
@@ -128,7 +128,12 @@ mod tests {
                 .to_owned(),
             )
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn the_example_file_is_valid() {
+        let config = parse_example(EXAMPLE);
         assert_eq!(config.problems(), Vec::<String>::new());
         assert_eq!(config.server.log_format, LogFormat::Json);
         assert_eq!(config.backends[0].engine, Engine::Radiance);
@@ -136,6 +141,31 @@ mod tests {
         // a2 sets no tags.
         let backend = &config.backends[1];
         assert!(backend.input.is_empty() && backend.output.is_empty());
+    }
+
+    #[test]
+    fn the_wan2gp_example_is_valid() {
+        let mut in_backend = false;
+        let mut text = String::new();
+        for line in EXAMPLE.lines() {
+            let comment = line.strip_prefix("  # ");
+            in_backend = comment.is_some_and(|c| in_backend || c.starts_with("- id: wan-1"));
+            match comment.filter(|c| in_backend || c.starts_with("- name: wan-video")) {
+                Some(uncommented) => {
+                    text.push_str("  ");
+                    text.push_str(uncommented);
+                }
+                None => text.push_str(line),
+            }
+            text.push('\n');
+        }
+        let config = parse_example(&text);
+        assert_eq!(config.problems(), Vec::<String>::new());
+        let backend = config.backends.iter().find(|b| b.id == "wan-1").unwrap();
+        assert_eq!(backend.model, "wan-video");
+        assert_eq!(backend.engine, Engine::Wan2gp);
+        assert_eq!(backend.api, [Api::Videos]);
+        assert_eq!(backend.slots, 1);
     }
 
     #[test]

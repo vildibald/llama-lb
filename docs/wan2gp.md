@@ -6,7 +6,7 @@
 
 ## Setup
 
-On the machine with WanGP, install the plugin as described in its [README](../integrations/wan2gp/README.md), with `LLAMA_LB_WAN2GP_HOST=0.0.0.0` and a key. Then add a backend:
+On the machine with WanGP, install the plugin as described in its [README](../integrations/wan2gp/README.md), with `LLAMA_LB_WAN2GP_HOST=0.0.0.0` and a key. Then add a backend. This block is also in [config.example.yaml](../config.example.yaml), commented out:
 
 ```yaml
 models:

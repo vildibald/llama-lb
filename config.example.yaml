@@ -57,6 +57,7 @@ models:
     reasoning_efforts: [none, low, medium, high, xhigh, max]
     default_reasoning_effort: xhigh
   - name: model-b
+  # - name: wan-video              # for the WanGP backend below
 
 backends:
   - id: a1
@@ -81,6 +82,17 @@ backends:
     base_url: http://10.0.0.13:8000
     slots: 4
     engine: radiance
+  # WanGP makes images and videos, see docs/wan2gp.md. It needs a plugin:
+  # copy integrations/wan2gp/ into WanGP's plugins/ as wan2gp-llama-lb, set LLAMA_LB_WAN2GP_HOST=0.0.0.0
+  # and LLAMA_LB_WAN2GP_KEY, then enable it in WanGP and restart. Plain HTTP: trusted networks only.
+  # - id: wan-1
+  #   model: wan-video
+  #   base_url: http://10.0.0.24:7990
+  #   engine: wan2gp
+  #   upstream_model: ltx2_22B_distilled   # WanGP's model_type
+  #   api: [videos]                # [images], [videos] or both, whichever the model makes
+  #   api_key: ${WAN_KEY}          # the value of LLAMA_LB_WAN2GP_KEY
+  #   slots: 1                     # WanGP does one job at a time, so this is the length of its queue
 
 openrouter:
   base_url: https://openrouter.ai/api/v1
