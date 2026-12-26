@@ -114,7 +114,7 @@ Clients use `http://llama-lb.example:8080/comfyui/comfy` as the address of the s
 - **Slots:** a prompt holds a slot from when it is queued until it was executed. ComfyUI executes one prompt at a time, so `slots` is the length of its queue.
 - **One server per session:** uploads and results exist only on the server that got them, so all requests of an API key go to the same server, also after a restart of llama-lb. It changes only when that server is down. A client that wants to use several servers sends a different `x-session-affinity` header for each.
 - **Own prompts only:** queue, history and jobs show only the prompts of the API key. Clearing them and interrupting do not affect others. `front` and `number` are ignored, so nobody can jump the queue.
-- **Known paths only:** prompts, queue, history, jobs, uploads, `/view`, `/ws`, and reading `/object_info`, `/models`, `/embeddings`, `/view_metadata`, `/system_stats` and `/features`. Everything else is refused with 403, above all ComfyUI-Manager, which can install software. `comfyui.allowed_paths` in the YAML file adds the beginnings of other paths, for custom nodes. They are passed on for all methods and without a check of the owner.
+- **Known paths only:** prompts, queue, history, jobs, uploads, `/view`, `/ws` (also as `/api/ws`), and reading `/object_info`, `/models`, `/embeddings`, `/view_metadata`, `/system_stats` and `/features`. Everything else is refused with 403, above all ComfyUI-Manager, which can install software. `comfyui.allowed_paths` in the YAML file adds the beginnings of other paths, for custom nodes. They are passed on for all methods and without a check of the owner.
 
 For clients of ComfyUI, llama-lb can also pass the work to [WanGP](wan2gp.md#comfyui).
 

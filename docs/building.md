@@ -38,7 +38,7 @@ Answers of the admin API are typed, with the status and, if documented, headers.
 
 Answers of the client API are not typed, because most come from a backend. Bodies of the client API are passed on unread, because backends get them unchanged. The lists at the top of `scripts/generate_api.py` name these exceptions, and schemas that map to a type written by hand.
 
-Outside of the document are the pages of the web UI, files of Swagger UI, and routes for custom nodes of ComfyUI.
+Outside of the document are the pages of the web UI, `/docs` without the slash and the files of Swagger UI, which are not an API; methods other than GET and POST for custom nodes of ComfyUI, which depend on the node; and the copies of all routes below `server.public_base_path`. `info.description` in the document tells its readers so. Add every other route that is left out there, with the reason.
 
 ## Web UI
 
