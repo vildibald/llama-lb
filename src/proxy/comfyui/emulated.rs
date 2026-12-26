@@ -251,7 +251,7 @@ fn new_id() -> String {
 
 /// Stops a job. Returns whether it was still running.
 pub async fn cancel(app: &App, job: &MediaJob) -> Result<bool, ApiError> {
-    if jobs::has_ended(&state(app, job.clone())) {
+    if jobs::has_ended(&state(app, job.clone()).await?) {
         return Ok(false);
     }
     remove(app, job).await
@@ -286,13 +286,18 @@ async fn own_jobs(visit: &Visit) -> Result<Vec<MediaJob>, ApiError> {
 }
 
 async fn states(visit: &Visit) -> Result<Vec<Value>, ApiError> {
-    let jobs = own_jobs(visit).await?.into_iter();
-    Ok(jobs.map(|job| state(&visit.app, job)).collect())
+    let mut states = Vec::new();
+    for job in own_jobs(visit).await? {
+        states.push(state(&visit.app, job).await?);
+    }
+    Ok(states)
 }
 
 async fn own_state(visit: &Visit, id: &str) -> Result<Option<Value>, ApiError> {
-    let job = visit.own_job(id).await?.filter(jobs::is_wan2gp);
-    Ok(job.map(|job| state(&visit.app, job)))
+    match visit.own_job(id).await?.filter(jobs::is_wan2gp) {
+        Some(job) => Ok(Some(state(&visit.app, job).await?)),
+        None => Ok(None),
+    }
 }
 
 /// How many prompts of the caller have not ended.
@@ -326,7 +331,7 @@ async fn cancel_selected(
     let named: HashSet<_> = strings(body, "delete").into_iter().collect();
     let all = body.get("clear") == Some(&Value::Bool(true));
     for job in own_jobs(visit).await? {
-        let has_status = status_of(&state(&visit.app, job.clone())) == status;
+        let has_status = status_of(&state(&visit.app, job.clone()).await?) == status;
         if has_status && (all || named.contains(&job.id)) {
             remove(&visit.app, &job).await?;
         }
@@ -338,7 +343,7 @@ async fn change_history(visit: &Visit, body: &Map<String, Value>) -> Result<(), 
     let named: HashSet<_> = strings(body, "delete").into_iter().collect();
     let all = body.get("clear") == Some(&Value::Bool(true));
     for job in own_jobs(visit).await? {
-        let has_ended = jobs::has_ended(&state(&visit.app, job.clone()));
+        let has_ended = jobs::has_ended(&state(&visit.app, job.clone()).await?);
         if has_ended && (all || named.contains(&job.id)) {
             // It forgets them by itself later.
             let _ = remove(&visit.app, &job).await;

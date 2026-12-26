@@ -199,8 +199,17 @@ pub async fn job_of(app: &App, api_key_id: &str, id: &str) -> Result<MediaJob, A
 }
 
 /// The newest state known.
-pub fn state(app: &App, job: MediaJob) -> Value {
-    app.jobs.latest(&job.id).unwrap_or(job.job.0)
+pub async fn state(app: &App, job: MediaJob) -> Result<Value, ApiError> {
+    if let Some(state) = app.jobs.latest(&job.id) {
+        return Ok(state);
+    }
+    if jobs::has_ended(&job.job.0) {
+        return Ok(job.job.0);
+    }
+    // It ended after `job` was read. The end is saved before a job is no longer followed.
+    let saved = app.db.media_job(&job.api_key_id, &job.kind, &job.id).await;
+    let saved = saved.map_err(|error| database(&error))?;
+    Ok(saved.unwrap_or(job).job.0)
 }
 
 pub async fn show(
@@ -208,8 +217,11 @@ pub async fn show(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let job = own_job(&app, &headers, &id).await;
-    answer(job.map(|job| Json(state(&app, job)).into_response()))
+    let found = async {
+        let job = own_job(&app, &headers, &id).await?;
+        Ok(Json(state(&app, job).await?).into_response())
+    };
+    answer(found.await)
 }
 
 pub async fn list(
@@ -259,7 +271,10 @@ async fn page(
     let has_more = found.len() > limit as usize;
     found.truncate(limit as usize);
     let ids: Vec<_> = found.iter().map(|job| job.id.clone()).collect();
-    let data: Vec<_> = found.into_iter().map(|job| state(app, job)).collect();
+    let mut data = Vec::with_capacity(found.len());
+    for job in found {
+        data.push(state(app, job).await?);
+    }
     Ok(Json(list_json(&data, &ids, has_more)).into_response())
 }
 
@@ -418,6 +433,20 @@ mod tests {
         assert_eq!(content.headers()["content-type"], "video/mp4");
         let content = content.text().await.unwrap();
         assert!(content.ends_with("?variant=thumbnail"), "{content}");
+    }
+
+    #[tokio::test]
+    async fn a_video_that_ends_while_it_is_looked_up_has_ended() {
+        let mock = Mock::start().await;
+        let server = server(mock.url()).await;
+        let video = create(&server).await;
+        let id = video["id"].as_str().unwrap();
+        let unfinished = server.app.db.unfinished_media_jobs().await.unwrap();
+        let job = unfinished.into_iter().find(|job| job.id == id).unwrap();
+        mock.videos("completed");
+        eventually(|| server.app.jobs.latest(id).is_none()).await;
+        let state = state(&server.app, job).await.unwrap();
+        assert_eq!(state["status"], "completed");
     }
 
     #[tokio::test]

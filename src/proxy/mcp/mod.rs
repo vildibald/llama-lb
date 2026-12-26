@@ -326,7 +326,7 @@ impl Tools {
             let mut shutdown = self.app.shutdown.subscribe();
             let state = loop {
                 let job = videos::job_of(&self.app, &caller.key.id, &input.id).await?;
-                let state = videos::state(&self.app, job);
+                let state = videos::state(&self.app, job).await?;
                 if jobs::has_ended(&state) || Instant::now() >= end {
                     break state;
                 }
