@@ -466,13 +466,15 @@ mod tests {
             let order = &by_name("order")["schema"];
             assert_eq!(order["enum"], serde_json::json!(["asc", "desc"]));
             assert_eq!(order["default"], "desc", "{path} order default");
-            assert_eq!(
-                paths[path][method]["responses"].get("400"),
-                Some(&serde_json::json!({"$ref": "#/components/responses/ClientBadRequest"})),
-                "{path} must document 400 for bad pagination"
+            let bad = &paths[path][method]["responses"]["400"];
+            assert!(
+                bad["content"]["text/plain"]["schema"]["type"] == "string"
+                    && bad["content"]["application/json"]["schema"]["$ref"]
+                        == "#/components/schemas/ClientErrorOpenAi",
+                "{path} 400 must document both the plain-text extractor and JSON error bodies"
             );
         }
-        // The video content variant is a closed set, not free text.
+        // The documented variants are video and thumbnail; the handler forwards any value upstream.
         let parameters = paths["/v1/videos/{id}/content"]["get"]["parameters"]
             .as_array()
             .unwrap();
@@ -613,7 +615,11 @@ mod tests {
         let compaction = &spec["components"]["schemas"]["CompactionResponse"];
         assert_eq!(
             compaction["required"],
-            serde_json::json!(["output", "usage"])
+            serde_json::json!(["object", "output", "usage"])
+        );
+        assert_eq!(
+            spec["components"]["schemas"]["InputTokensResponse"]["required"],
+            serde_json::json!(["object", "input_tokens"])
         );
         assert_eq!(
             compaction["properties"]["usage"]["required"],
@@ -852,10 +858,76 @@ mod tests {
                 ["$ref"],
             "#/components/schemas/CompletionResponse"
         );
-        let file = &paths["/v1/videos/{id}/content"]["get"]["responses"]["200"]["content"]["video/mp4"]
-            ["schema"];
-        assert_eq!(file["type"], "string");
-        assert_eq!(file["format"], "binary");
+        let content = &paths["/v1/videos/{id}/content"]["get"]["responses"]["200"]["content"];
+        // `variant=thumbnail` is a JPEG on WanGP, the video itself is mp4.
+        for media in ["video/mp4", "image/jpeg"] {
+            let file = &content[media]["schema"];
+            assert_eq!(file["type"], "string", "{media}");
+            assert_eq!(file["format"], "binary", "{media}");
+        }
+    }
+
+    fn check_management_errors(paths: &serde_json::Map<String, Value>) {
+        // Every stored-state operation maps a database error through
+        // `internal()` to 502; the body-taking ones also return 400 and
+        // 413 from `read_body` and validation.
+        for (path, method) in [
+            ("/v1/responses/{id}", "get"),
+            ("/v1/responses/{id}", "delete"),
+            ("/v1/responses/{id}/cancel", "post"),
+            ("/v1/conversations", "post"),
+            ("/v1/conversations/{id}", "get"),
+            ("/v1/conversations/{id}", "post"),
+            ("/v1/conversations/{id}", "delete"),
+            ("/v1/conversations/{id}/items", "get"),
+            ("/v1/conversations/{id}/items", "post"),
+            ("/v1/conversations/{id}/items/{item_id}", "get"),
+            ("/v1/conversations/{id}/items/{item_id}", "delete"),
+        ] {
+            assert_eq!(
+                paths[path][method]["responses"]["502"]["$ref"],
+                "#/components/responses/ClientBadGateway",
+                "{path} {method} must document 502 for database failures"
+            );
+        }
+        for (path, method) in [
+            ("/v1/conversations", "post"),
+            ("/v1/conversations/{id}", "post"),
+            ("/v1/conversations/{id}/items", "post"),
+        ] {
+            assert_eq!(
+                paths[path][method]["responses"]["400"]["$ref"],
+                "#/components/responses/ClientBadRequest",
+                "{path} {method} must document 400"
+            );
+            assert_eq!(
+                paths[path][method]["responses"]["413"]["$ref"],
+                "#/components/responses/ClientPayloadTooLarge",
+                "{path} {method} must document 413"
+            );
+        }
+        // Failed WanGP jobs and unfetchable stills pictures are
+        // gateway-generated 500s on all three image endpoints.
+        for path in [
+            "/v1/images/generations",
+            "/v1/images/edits",
+            "/v1/images/mask",
+        ] {
+            assert_eq!(
+                paths[path]["post"]["responses"]["500"]["$ref"],
+                "#/components/responses/ClientInternalError",
+                "{path} must document the gateway-generated 500"
+            );
+        }
+        // The content 400 comes from the backend, not the gateway.
+        let bad = &paths["/v1/videos/{id}/content"]["get"]["responses"]["400"];
+        assert!(
+            bad["description"]
+                .as_str()
+                .is_some_and(|description| description.starts_with("Forwarded from the backend"))
+                && bad.get("content").is_none(),
+            "video content 400 must be documented as forwarded"
+        );
     }
 
     #[test]
@@ -903,6 +975,7 @@ mod tests {
         check_schema_details(&spec);
         check_family_bodies(paths);
         check_family_streams_and_files(paths);
+        check_management_errors(paths);
         check_forwarded_video_errors(paths);
         check_refs_resolve(&spec);
         // ApiKey documents the per-key slot limit, the overview the new fields.
