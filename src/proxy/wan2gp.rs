@@ -482,8 +482,22 @@ pub fn failure(status: StatusCode, message: &str) -> Response {
     answer(status, &json!({"error": error}))
 }
 
+/// Why a request was refused, for the request log. It is kept with the answer, whose body is only
+/// passed on.
+#[derive(Debug, Clone)]
+pub struct Refusal(pub String);
+
 pub fn answer(status: StatusCode, body: &Value) -> Response {
-    response(status, "application/json", body.to_string())
+    let mut response = response(status, "application/json", body.to_string());
+    if let Some(message) = body["error"]["message"]
+        .as_str()
+        .filter(|_| !status.is_success())
+    {
+        response
+            .extensions_mut()
+            .insert(Refusal(message.to_owned()));
+    }
+    response
 }
 
 fn response(status: StatusCode, content_type: &'static str, body: String) -> Response {
@@ -667,6 +681,9 @@ mod tests {
             assert_eq!(error["error"]["message"], "this model has no LoRAs");
             assert_eq!(error["error"]["type"], "invalid_request_error");
         }
+        let reason = Some("this model has no LoRAs");
+        let logged = || server.app.metrics.recent("a1").into_iter();
+        eventually(|| logged().filter(|r| r.error.as_deref() == reason).count() == 2).await;
         // It is not the key of the client that is wrong.
         mock.refuse(401, "the key is wrong");
         assert_eq!(server.post(GENERATIONS, &body).await.status(), 502);
