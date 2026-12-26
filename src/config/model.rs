@@ -296,6 +296,19 @@ pub struct Model {
     /// A disabled model is not offered to clients. Its names are free for other models.
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Largest context window, for client setup scripts. Unset: clients use their default.
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    /// Largest output, for client setup scripts. Unset: clients use their default.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    /// Reasoning efforts a client may ask for, e.g. `none`, `low`, `high`, `xhigh`, `max`.
+    /// Empty: setup scripts leave reasoning to the client.
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
+    /// The effort setup scripts choose by default; must be in [`Self::reasoning_efforts`].
+    #[serde(default)]
+    pub default_reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -156,6 +156,65 @@ async fn tags_of_a_model_are_the_defaults_of_its_backends() {
     assert_eq!(backend["output"], json!(["text"]));
 }
 
+/// Model items are keyed by `name`, not `id`, so `Admin::item` cannot find them.
+async fn model_by_name(admin: &Admin) -> Value {
+    admin.get("/models").await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "model-a")
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_setup_script_fields_of_a_model_can_be_set_and_cleared() {
+    let admin = Admin::start().await;
+    let patch = json!({
+        "context_window": 393_216,
+        "max_output_tokens": 131_072,
+        "reasoning_efforts": ["none", "low", "high"],
+        "default_reasoning_effort": "high",
+    });
+    assert_eq!(admin.patch("/models/model-a", patch).await, 204);
+    let model = model_by_name(&admin).await;
+    assert_eq!(model["context_window"], json!(393_216));
+    assert_eq!(model["max_output_tokens"], json!(131_072));
+    assert_eq!(model["reasoning_efforts"], json!(["none", "low", "high"]));
+    assert_eq!(model["default_reasoning_effort"], json!("high"));
+
+    // A default that is not listed, and an unknown effort, are refused.
+    assert_eq!(
+        admin
+            .patch(
+                "/models/model-a",
+                json!({"default_reasoning_effort": "max"})
+            )
+            .await,
+        422
+    );
+    assert_eq!(
+        admin
+            .patch("/models/model-a", json!({"reasoning_efforts": ["hgih"]}))
+            .await,
+        422
+    );
+
+    // Clearing puts the fields back to unset.
+    let clear = json!({
+        "context_window": null,
+        "max_output_tokens": null,
+        "reasoning_efforts": [],
+        "default_reasoning_effort": null,
+    });
+    assert_eq!(admin.patch("/models/model-a", clear).await, 204);
+    let model = model_by_name(&admin).await;
+    assert_eq!(model["context_window"], Value::Null);
+    assert_eq!(model["max_output_tokens"], Value::Null);
+    assert_eq!(model["reasoning_efforts"], json!([]));
+    assert_eq!(model["default_reasoning_effort"], Value::Null);
+}
+
 #[tokio::test]
 async fn items_are_created_and_deleted() {
     let admin = Admin::start().await;

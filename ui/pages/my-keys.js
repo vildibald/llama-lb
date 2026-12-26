@@ -1,6 +1,7 @@
 import { h, time } from "../dom.js";
 import { entries } from "../entries.js";
 import { created, modelsCell, stateCell } from "./keys.js";
+import { installPanel } from "./key-install.js";
 import { api } from "../api.js";
 
 /** The user's own keys. The answer also has what the user may choose from. */
@@ -34,5 +35,6 @@ export function myKeys(main, context) {
       mine.openrouter_fallback && { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
     ].filter(Boolean),
     created,
+    more: () => installPanel(),
   });
 }

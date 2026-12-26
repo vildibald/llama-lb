@@ -27,6 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Lint
         run: make lint
+      - name: Install Python test dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
       - name: Test
         run: make test
 

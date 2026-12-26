@@ -52,6 +52,10 @@ models:
     aliases: [qwen, default]
     fallback_order: [model-b]      # default: any other model, most free slots first
     input: [text, image]           # for backends without their own input; output works the same
+    context_window: 393216         # optional: for client setup scripts (/install/opencode, /install/omp)
+    max_output_tokens: 131072
+    reasoning_efforts: [none, low, medium, high, xhigh, max]
+    default_reasoning_effort: xhigh
   - name: model-b
 
 backends:

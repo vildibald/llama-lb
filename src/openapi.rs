@@ -107,6 +107,7 @@ mod tests {
     /// fails if the spec's path set or any path's methods drift from it.
     const METHODS: &[(&str, &[&str])] = &[
         ("/healthz", &["get"]),
+        ("/install/{tool}", &["get"]),
         ("/v1/models", &["get"]),
         ("/v1/chat/completions", &["post"]),
         ("/v1/completions", &["post"]),
@@ -288,6 +289,9 @@ mod tests {
                     continue;
                 } else if public.contains(&path.as_str()) {
                     serde_json::json!([])
+                } else if path.starts_with("/install/") {
+                    // No key returns the keyless bootstrap, a key the script.
+                    serde_json::json!([{}, {"ApiKeyAuth": []}, {"ApiKeyHeader": []}])
                 } else if path.starts_with("/v1/")
                     || path.starts_with("/comfyui/")
                     || path == "/mcp"
@@ -1078,6 +1082,30 @@ mod tests {
         // ApiKey documents the per-key slot limit, the overview the new fields.
         let api_key = &spec["components"]["schemas"]["ApiKey"]["properties"]["max_slots"];
         assert_eq!(api_key["type"], serde_json::json!(["integer", "null"]));
+        // Model's setup-script fields are serialized as null when unset, so
+        // they must stay nullable in the spec, efforts with the full enum.
+        let model = &spec["components"]["schemas"]["Model"]["properties"];
+        for field in ["context_window", "max_output_tokens"] {
+            assert_eq!(
+                model[field]["type"],
+                serde_json::json!(["integer", "null"]),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            model["default_reasoning_effort"]["type"],
+            serde_json::json!(["string", "null"])
+        );
+        assert_eq!(
+            model["default_reasoning_effort"]["enum"],
+            serde_json::json!([
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", null
+            ])
+        );
+        assert_eq!(
+            model["reasoning_efforts"]["items"]["enum"],
+            serde_json::json!(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+        );
         for field in ["aggregate", "slot_prompts"] {
             assert!(
                 spec["components"]["schemas"]["Overview"]["properties"]

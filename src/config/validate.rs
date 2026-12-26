@@ -84,11 +84,38 @@ impl Config {
         check_ids("models", self.models.iter().map(|m| m.name.as_str()), out);
         self.check_model_names(out);
         for model in &self.models {
+            let at = format!("models.{}", model.name);
             for target in &model.fallback_order {
                 if !self.has_model(target) {
+                    out.push(format!("{at}.fallback_order: unknown model {target:?}"));
+                }
+            }
+            if model.context_window.is_some_and(|window| window == 0) {
+                out.push(format!("{at}.context_window: must be at least 1"));
+            }
+            if model.max_output_tokens.is_some_and(|tokens| tokens == 0) {
+                out.push(format!("{at}.max_output_tokens: must be at least 1"));
+            }
+            if model.reasoning_efforts.iter().any(String::is_empty) {
+                out.push(format!("{at}.reasoning_efforts: empty effort"));
+            }
+            for effort in &model.reasoning_efforts {
+                if !effort.is_empty() && !crate::proxy::effort::LEVELS.contains(&effort.as_str()) {
+                    out.push(format!("{at}.reasoning_efforts: unknown effort {effort:?}"));
+                }
+            }
+            if let Some(effort) = &model.default_reasoning_effort
+                && !model.reasoning_efforts.contains(effort)
+            {
+                out.push(format!(
+                    "{at}.default_reasoning_effort: {effort:?} is not in reasoning_efforts"
+                ));
+            }
+            let mut seen = HashSet::new();
+            for effort in &model.reasoning_efforts {
+                if !seen.insert(effort) {
                     out.push(format!(
-                        "models.{}.fallback_order: unknown model {target:?}",
-                        model.name
+                        "{at}.reasoning_efforts: {effort:?} is used more than once"
                     ));
                 }
             }
@@ -388,6 +415,23 @@ mod tests {
             => "models: \"model-b\" names more than one enabled model";
         unknown_fallback: |c| c.models[1].fallback_order.push("nope".into())
             => "models.model-b.fallback_order: unknown model \"nope\"";
+        zero_context_window: |c| c.models[0].context_window = Some(0)
+            => "models.model-a.context_window: must be at least 1";
+        zero_max_output_tokens: |c| c.models[0].max_output_tokens = Some(0)
+            => "models.model-a.max_output_tokens: must be at least 1";
+        empty_reasoning_effort: |c| c.models[0].reasoning_efforts.push(String::new())
+            => "models.model-a.reasoning_efforts: empty effort";
+        unknown_reasoning_effort: |c| c.models[0].reasoning_efforts.push("hgih".into())
+            => "models.model-a.reasoning_efforts: unknown effort \"hgih\"";
+        duplicate_reasoning_effort: |c| {
+            c.models[0].reasoning_efforts = vec!["high".into(), "high".into()];
+        }
+            => "models.model-a.reasoning_efforts: \"high\" is used more than once";
+        default_effort_not_listed: |c| {
+            c.models[0].reasoning_efforts = vec!["high".into()];
+            c.models[0].default_reasoning_effort = Some("max".into());
+        }
+            => "models.model-a.default_reasoning_effort: \"max\" is not in reasoning_efforts";
         duplicate_backend: |c| c.backends[1].id = "a1".into()
             => "backends: \"a1\" is used more than once";
         empty_backend_id: |c| c.backends[1].id = String::new()

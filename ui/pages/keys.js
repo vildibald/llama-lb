@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { h, status, time } from "../dom.js";
 import { entries } from "../entries.js";
+import { commandRow, installCommands, installPanel, plainHttpWarning } from "./key-install.js";
 
 /** What decides which requests a key, or all keys of a user, may make. */
 export const limitFields = ({ models, accounts }, { who, slots }) => [
@@ -32,9 +33,13 @@ export function created({ id, key }) {
       copy.textContent = "Press Ctrl+C";
     }
   } }, "Copy");
+  const warning = plainHttpWarning();
   return h("div", { class: "message warning", id: "new-key" },
     h("p", {}, `${id} was created. Copy the key now: it is not stored and will not be shown again.`),
-    h("div", { class: "row" }, text, copy));
+    h("div", { class: "row" }, text, copy),
+    ...(warning ? [warning] : []),
+    h("p", {}, "Or set up a tool with one command. It installs the tool and writes this key into its configuration:"),
+    ...installCommands(key).map(({ tool, command }) => commandRow(command, `Install ${tool} with the new key`)));
 }
 
 export function keys(main, context) {
@@ -65,5 +70,6 @@ export function keys(main, context) {
       }),
     ],
     created,
+    more: () => installPanel(),
   });
 }

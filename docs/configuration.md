@@ -23,8 +23,8 @@ Changes are stored in the database and applied on top of the file, field by fiel
 |---|---|---|
 | `server.listen` | `0.0.0.0:8080` | |
 | `server.public_base_path` | `/` | path the reverse proxy serves llama-lb under |
-| `server.public_url` | none | address of llama-lb for clients, with the path, for the links of the [MCP server](mcp.md) |
-| `server.trusted_proxies` | none | networks whose `X-Forwarded-For` is believed |
+| `server.public_url` | none | address of llama-lb for clients, with the path, for the links of the [MCP server](mcp.md) and the [client setup scripts](install-clients.md) |
+| `server.trusted_proxies` | none | networks whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed; the latter decides whether the [client setup scripts](install-clients.md) may use `https` |
 | `server.request_timeout_secs` | 600 | longest silence of a backend, before and between response bytes |
 | `server.max_body_mb` | 32 | largest request body |
 | `server.log_format` | `json` | or `pretty`; `RUST_LOG` sets the level |
@@ -51,7 +51,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `oidc.admin_role`, `oidc.standard_role` | `llama-lb:admin`, `llama-lb:standard` | the roles at the provider that make a user an admin or a standard user |
 | `oidc.rauthy_api_key` | none | `NAME$SECRET` of an API key of Rauthy, to move users there |
 
-**Models** have a `name`, optional `aliases`, an optional `fallback_order`, `input` and `output` as defaults for their backends (see [routing.md](routing.md#input-and-output)), and `enabled` (default `true`). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.
+**Models** have a `name`, optional `aliases`, an optional `fallback_order`, `input` and `output` as defaults for their backends (see [routing.md](routing.md#input-and-output)), and `enabled` (default `true`). For client setup scripts, see [install-clients.md](install-clients.md), optional are `context_window`, `max_output_tokens`, `reasoning_efforts` and `default_reasoning_effort` (which must be one of the efforts). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.
 
 **Backends** need `id`, `model`, `base_url` and `slots`, the number of requests the engine runs at once. llama-lb must be the engine's only client, because it counts slots itself. Optional are `upstream_model`, `api` (default: `openai` and `anthropic`), `input` and `output` (see [routing.md](routing.md#input-and-output)), `api_key`, `health_path` (`/health`), `engine` (`strata`, `radiance`, `basalt`, `llamacpp`, `vllm`, `sglang`, `comfyui`, `wan2gp`, or `generic` for any other, which is the default) and `enabled`. Add `responses` to `api` only for a backend that supports `POST /v1/responses`; Responses is opt-in. A backend with an image or video model has `api: [images]` or `[videos]`, see [media.md](media.md). A ComfyUI server has `engine: comfyui` and no `api`. WanGP has `images` and `videos`, and serves ComfyUI's API too, see [wan2gp.md](wan2gp.md).
 

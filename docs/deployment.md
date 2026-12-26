@@ -61,7 +61,7 @@ After a change of `config.yaml`: `docker kill -s HUP llama-lb`, and look for err
 
 Answers are streamed and can take minutes, so the proxy must not buffer them or give up early. It should set `X-Forwarded-For`, and its address belongs into `server.trusted_proxies`. A proxy on the Docker host has an address of the Docker network, usually within `172.16.0.0/12`.
 
-Caddy:
+Caddy (sets `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` by default, and keeps the `Host` header):
 
 ```
 llm.example.com {
@@ -87,6 +87,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
@@ -94,7 +95,9 @@ server {
 }
 ```
 
-Below a sub-path, such as `https://example.com/llm/`, nothing has to be set when the proxy removes the path. When it passes the path on, set `server.public_base_path: /llm`.
+Below a sub-path, such as `https://example.com/llm/`, set `server.public_base_path: /llm` when the proxy passes the path on. When the proxy removes the path, set `server.public_url: https://example.com/llm` instead: the server cannot tell the path was stripped, and the [client setup scripts](install-clients.md) would otherwise send keys to the bare host.
+
+The proxy's address belongs into `server.trusted_proxies` so that `X-Forwarded-Proto` is believed, and the proxy must preserve the `Host` header (or `server.public_url` must be set). That matters for the [client setup scripts](install-clients.md): without a trusted `https` signal (or an explicit `server.public_url`), a plain-`http` origin is refused, since the scripts would send the API key in cleartext.
 
 To offer only the client API to the internet, let the proxy pass on `/v1/` alone. `/`, `/admin/` and `/usage/` are then only reachable from inside.
 

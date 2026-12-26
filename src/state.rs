@@ -469,6 +469,8 @@ pub struct App {
     pub logins: Limiter,
     /// Wrong API keys on the usage page.
     pub key_logins: Limiter,
+    /// Wrong API keys on the install scripts.
+    pub install_logins: Limiter,
     /// Reasoning efforts that models rejected.
     pub refusals: Refusals,
     /// Media jobs that backends are working on.
@@ -503,6 +505,7 @@ impl App {
             oidc: Provider::from_config(live.snapshot().config())?,
             logins: Limiter::default(),
             key_logins: Limiter::default(),
+            install_logins: Limiter::default(),
             refusals: Refusals::default(),
             jobs: Jobs::default(),
             pictures: Pictures::default(),
