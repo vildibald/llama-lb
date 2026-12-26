@@ -27,7 +27,21 @@ RUN pip install --no-cache-dir torch==2.10.0 torchvision==0.25.0 torchaudio==2.1
     && pip install --no-cache-dir -r requirements.txt \
     && (pip uninstall -y triton || true)
 
+# LoRAs for the image model and for the video models, both small.
+ADD --checksum=sha256:48e0f378ee2dc3e8e37618e5601c6eb9e818f991cd7225f2df3af05634c90cc9 \
+    https://huggingface.co/kfkas/test_lora_dreambooth/resolve/1269e8dda040e155a70e82e301bd69439138878a/pytorch_lora_weights.safetensors \
+    loras/stable_diffusion_1_4/dog.safetensors
+ADD --checksum=sha256:5035805659a2b6180f95cec0521a860ad3fae01d9887f151db6167765b999806 \
+    https://huggingface.co/DiffSynth-Studio/Wan2.1-1.3b-lora-speedcontrol-v1/resolve/1d7b7c08370c12484623e1c48d39739bf63ab791/model.safetensors \
+    loras/wan_1.3B/speed.safetensors
+
+# WanGP knows the layers of the image model without the prefix.
+RUN python -c "from safetensors.torch import load_file, save_file; \
+        path = 'loras/stable_diffusion_1_4/dog.safetensors'; \
+        save_file({name.removeprefix('unet.'): value for name, value in load_file(path).items()}, path)"
+
 COPY cpu_device.py wgp_config.json ./
+COPY finetunes/ finetunes/
 # Where WanGP itself replaces CUDA on a Mac, before anything else has used it.
 RUN sed -i '0,/^import torch$/s//import torch\nimport cpu_device; cpu_device.install()/' wgp.py \
     && grep -q '^import cpu_device' wgp.py \

@@ -2,7 +2,7 @@
 
 [WanGP](https://github.com/deepbeepmeep/Wan2GP) makes images and videos, but has no HTTP API that another machine could use. A [plugin](../integrations/wan2gp/README.md) adds one. llama-lb translates OpenAI's image and video endpoints, its [MCP tools](mcp.md) and workflows of ComfyUI for it.
 
-**Tested with the real WanGP, but not on a GPU.** `make test-e2e` runs it on a CPU, with small models: [what it covers](building.md#wangp). Editing of pictures, starting from a picture with an image model, LoRAs and speed on a GPU are not tested, so go through the [first test](#first-test) before you rely on it.
+**Tested with the real WanGP, but not on a GPU.** `make test-e2e` runs it on a CPU, with small models: [what it covers](building.md#wangp). Speed, memory and the larger models on a GPU are not tested, so go through the [first test](#first-test) before you rely on it.
 
 ## Setup
 
@@ -39,7 +39,7 @@ Endpoints and rules are those in [media.md](media.md). Fields that are not set k
 | `n` | images per job; for a video model, 1 to 5 frames |
 | `output_format` | `png` (default), `jpeg` or `webp` |
 | `stream` | one event per picture when it is complete, without previews |
-| `image`, `image[]` | reference pictures of `/v1/images/edits` |
+| `image`, `image[]` | reference pictures of `/v1/images/edits`, with their background |
 | `seconds` | `video_length` |
 | `first_frame` or `input_reference`, `last_frame` | the first and the last picture of a video |
 
@@ -63,7 +63,7 @@ Other nodes, and values WanGP cannot follow, are refused with ComfyUI's own erro
 - **Model names:** every loader offers only `upstream_model`, so select it in all loaders of an existing workflow.
 - **Ignored:** `sampler_name`, `scheduler`, `weight_dtype`, the `type` and `device` of text encoders and `filename_prefix`. WanGP uses the sampler of its model. The same seed does not give the same picture as in ComfyUI.
 - **Frame rate:** `fps` in `CreateVideo` must be that of the model.
-- **Image to image:** `VAEEncode` with a `denoise` below 1 works if the model has `image_to_image` in its capabilities.
+- **Image to image:** `VAEEncode` with a `denoise` below 1 works if the model has `image_to_image` in its capabilities. Of WanGP's own models, these are Wan's larger text to video models and MiniMax H3. LTX-2 and Krea 2 are not among them, because the strength means something else there or is ignored.
 - **Uploads** are kept in the memory of llama-lb for an hour, 256 MB for all together. Each API key sees only its own.
 - **History:** the newest 200 prompts of the API key. Their files can be fetched for an hour.
 - **`/ws`** reports the queue, the progress and the results, without previews.

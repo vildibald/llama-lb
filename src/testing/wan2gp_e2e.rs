@@ -27,10 +27,13 @@ const IMAGE: &str = "llama-lb-e2e-wan2gp";
 const VOLUME: &str = "llama-lb-e2e-wan2gp";
 const PORT: u16 = 7990;
 /// The smallest models that `WanGP` has for pictures, for videos from a text, whose frames are also
-/// pictures, and for videos from a picture.
+/// pictures, for videos from a picture, and for editing pictures.
 const PICTURES: &str = "stable_diffusion_1_4";
 const TEXT_VIDEOS: &str = "t2v_1.3B";
 const VIDEOS: &str = "fun_inp_1.3B";
+const EDITS: &str = "vace_1.3B";
+/// Defined in `e2e/wan2gp/finetunes`, because no small model of `WanGP` can start from a picture.
+const FROM_PICTURES: &str = "t2v_1.3B_pictures";
 /// Without a GPU, and with a download the first time.
 const PATIENCE: Duration = Duration::from_mins(60);
 const SIZE: u32 = 256;
@@ -52,18 +55,28 @@ async fn start(key: &str) -> ContainerAsync<GenericImage> {
     container.start().await.expect("run `make test-e2e`")
 }
 
-/// llama-lb in front of `WanGP`: model-a makes pictures, model-b videos from pictures, and model-c
-/// videos from texts.
+/// llama-lb in front of `WanGP`: model-a makes pictures, model-b videos from pictures, model-c videos
+/// from texts, model-d edits pictures, and model-e starts from them.
 async fn server(url: &str, key: &str) -> TestServer {
     TestServer::start(|c| {
-        let mut model = c.models[1].clone();
-        model.name = "model-c".into();
-        c.models.push(model);
         c.backends[1].model = "model-c".into();
+        for name in ["model-c", "model-d", "model-e"] {
+            let mut model = c.models[1].clone();
+            model.name = name.into();
+            c.models.push(model);
+        }
+        for name in ["model-d", "model-e"] {
+            let mut backend = c.backends[1].clone();
+            backend.id = format!("backend-{name}");
+            backend.model = name.into();
+            c.backends.push(backend);
+        }
         for (backend, (model, api)) in c.backends.iter_mut().zip([
             (PICTURES, vec![Api::Images, Api::ComfyUi]),
             (TEXT_VIDEOS, vec![Api::Videos]),
             (VIDEOS, vec![Api::Videos]),
+            (EDITS, vec![Api::Images]),
+            (FROM_PICTURES, vec![Api::Images, Api::ComfyUi]),
         ]) {
             url.clone_into(&mut backend.base_url);
             backend.engine = Engine::Wan2gp;
@@ -92,25 +105,40 @@ fn check_picture(data: &[u8]) {
     assert!(brightest - darkest > 20, "{darkest} to {brightest}");
 }
 
-fn check_pictures(answer: &Value, count: usize) {
+fn check_pictures(answer: &Value, count: usize) -> Vec<Vec<u8>> {
     let pictures = answer["data"].as_array().unwrap();
     assert_eq!(pictures.len(), count);
-    for picture in pictures {
-        check_picture(
-            &STANDARD
-                .decode(picture["b64_json"].as_str().unwrap())
-                .unwrap(),
-        );
+    let decode = |picture: &Value| STANDARD.decode(picture["b64_json"].as_str().unwrap());
+    let pictures: Vec<_> = pictures.iter().map(|p| decode(p).unwrap()).collect();
+    for picture in &pictures {
+        check_picture(picture);
     }
+    pictures
 }
 
-/// A picture to start a video from.
-fn first_frame() -> Part {
+/// The mean difference between two pictures, of 255 at most.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    let [a, b] = [a, b].map(|data| image::load_from_memory(data).unwrap().to_rgb8());
+    assert_eq!(a.dimensions(), b.dimensions());
+    let sum: u32 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(a, b)| u32::from(a.abs_diff(*b)))
+        .sum();
+    f64::from(sum) / f64::from(SIZE * SIZE * 3)
+}
+
+/// A picture to start from.
+fn gradient() -> Vec<u8> {
     let shade = |value: u32| u8::try_from(value).unwrap();
     let picture = RgbImage::from_fn(SIZE, SIZE, |x, y| Rgb([shade(x), shade(y), 128]));
     let mut png = Cursor::new(Vec::new());
     picture.write_to(&mut png, ImageFormat::Png).unwrap();
-    Part::bytes(png.into_inner()).file_name("start.png")
+    png.into_inner()
+}
+
+fn first_frame() -> Part {
+    Part::bytes(gradient()).file_name("start.png")
 }
 
 /// Starts a video and returns its path.
@@ -155,6 +183,7 @@ async fn describes_its_models(server: &TestServer) {
     let pictures = of("model-a");
     assert_eq!(pictures["image_generation"], true, "{pictures}");
     assert_eq!(pictures["image_edit"], false, "{pictures}");
+    assert_eq!(pictures["image_to_image"], false, "{pictures}");
     assert_eq!(pictures["default_size"], "512x512", "{pictures}");
     let videos = of("model-b");
     assert_eq!(videos["video_generation"], true, "{videos}");
@@ -166,15 +195,53 @@ async fn describes_its_models(server: &TestServer) {
     assert_eq!(videos["text_to_video"], true, "{videos}");
     assert_eq!(videos["first_frame"], false, "{videos}");
     assert_eq!(videos["image_from_video"], true, "{videos}");
+    assert_eq!(of("model-d")["image_edit"], true, "{models}");
+    assert_eq!(of("model-e")["image_to_image"], true, "{models}");
 }
 
-async fn makes_pictures(server: &TestServer, model: &str, count: usize) {
+async fn makes_pictures(
+    server: &TestServer,
+    model: &str,
+    count: usize,
+    loras: Value,
+) -> Vec<Vec<u8>> {
     let body = json!({
         "model": model, "prompt": "a lighthouse at sunset", "n": count, "seed": 1,
         "size": format!("{SIZE}x{SIZE}"), "num_inference_steps": 2, "guidance_scale": 1,
+        "loras": loras,
     });
     let answer = server.post("/v1/images/generations", &body).await;
-    check_pictures(&json(answer, 200).await, count);
+    check_pictures(&json(answer, 200).await, count)
+}
+
+/// The same seed gives the same picture, so only the `LoRA` can change it.
+async fn uses_a_lora(server: &TestServer, model: &str, name: &str) {
+    let lora = |scale: u32| json!([{"name": name, "scale": scale}]);
+    let without = makes_pictures(server, model, 1, Value::Null).await;
+    let with = makes_pictures(server, model, 1, lora(1)).await;
+    let change = difference(&without[0], &with[0]);
+    assert!(change > 2.0, "{change}");
+    let unused = makes_pictures(server, model, 1, lora(0)).await;
+    let change = difference(&without[0], &unused[0]);
+    assert!(change < 1.0, "{change}");
+}
+
+async fn edits_a_picture(server: &TestServer) {
+    let form = Form::new()
+        .text("model", "model-d")
+        .text("prompt", "a lighthouse at sunset")
+        .text("size", format!("{SIZE}x{SIZE}"))
+        .text("seed", "1")
+        .text("num_inference_steps", "2")
+        .text("guidance_scale", "1")
+        .part("image", first_frame());
+    let request = server.http.post(server.url("/v1/images/edits"));
+    let answer = request.bearer_auth(KEY).multipart(form).send().await;
+    let edited = check_pictures(&json(answer.unwrap(), 200).await, 1);
+    // A picture that is not used would change nothing.
+    let without = makes_pictures(server, "model-d", 1, Value::Null).await;
+    let change = difference(&without[0], &edited[0]);
+    assert!(change > 5.0, "{change}");
 }
 
 async fn makes_a_video_from_a_picture(server: &TestServer) {
@@ -194,25 +261,29 @@ async fn stops_a_cancelled_video(server: &TestServer) {
     wait(server, &path, |video| video["phase"] == "inference").await;
     let request = server.http.delete(server.url(&path)).bearer_auth(KEY);
     assert_eq!(request.send().await.unwrap().status(), 200);
-    makes_pictures(server, "model-a", 1).await;
+    makes_pictures(server, "model-a", 1, Value::Null).await;
 }
 
-async fn runs_a_workflow_of_comfyui(server: &TestServer) {
-    let workflow = json!({
+fn workflow(model: &str) -> Value {
+    json!({
         "3": {"class_type": "KSampler", "inputs": {
             "model": ["4", 0], "seed": 7, "steps": 2, "cfg": 1, "sampler_name": "euler",
             "scheduler": "simple", "positive": ["6", 0], "negative": ["6", 0],
             "latent_image": ["5", 0], "denoise": 1,
         }},
-        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": PICTURES}},
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": model}},
         "5": {"class_type": "EmptyLatentImage", "inputs": {
             "width": SIZE, "height": SIZE, "batch_size": 1,
         }},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "a cat", "clip": ["4", 1]}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "x"}},
-    });
-    let base = "/comfyui/model-a";
+    })
+}
+
+/// Returns the picture that the workflow makes.
+async fn run(server: &TestServer, model: &str, workflow: Value) -> Vec<u8> {
+    let base = format!("/comfyui/{model}");
     let body = json!({"prompt": workflow});
     let answer = server.post(&format!("{base}/prompt"), &body).await;
     let id = json(answer, 200).await["prompt_id"].clone();
@@ -225,7 +296,30 @@ async fn runs_a_workflow_of_comfyui(server: &TestServer) {
     assert_eq!(entry["status"]["status_str"], "success", "{entry}");
     let name = entry["outputs"]["9"]["images"][0]["filename"].as_str();
     let path = format!("{base}/view?filename={}&type=output", name.unwrap());
-    check_picture(&server.get(&path).await.bytes().await.unwrap());
+    let picture = server.get(&path).await.bytes().await.unwrap();
+    check_picture(&picture);
+    picture.to_vec()
+}
+
+/// With a low strength, the result has to look like the picture.
+async fn starts_from_a_picture(server: &TestServer) {
+    let form = Form::new().part("image", first_frame());
+    let request = server
+        .http
+        .post(server.url("/comfyui/model-e/upload/image"));
+    let answer = request.bearer_auth(KEY).multipart(form).send().await;
+    let name = json(answer.unwrap(), 200).await["name"].clone();
+    let mut workflow = workflow(FROM_PICTURES);
+    workflow["3"]["inputs"]["steps"] = json!(4);
+    let without = run(server, "model-e", workflow.clone()).await;
+    workflow["1"] = json!({"class_type": "LoadImage", "inputs": {"image": name}});
+    workflow["5"] = json!({"class_type": "VAEEncode", "inputs": {
+        "pixels": ["1", 0], "vae": ["4", 2],
+    }});
+    workflow["3"]["inputs"]["denoise"] = json!(0.25);
+    let with = run(server, "model-e", workflow).await;
+    let [without, with] = [without, with].map(|picture| difference(&gradient(), &picture));
+    assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
 }
 
 async fn refuses_what_it_cannot_do(server: &TestServer, url: &str) {
@@ -292,15 +386,28 @@ async fn wan2gp_e2e() {
         "requests are refused",
         refuses_what_it_cannot_do(&server, &url)
     );
-    step!("pictures", makes_pictures(&server, "model-a", 2));
-    step!("a ComfyUI workflow", runs_a_workflow_of_comfyui(&server));
+    step!(
+        "pictures",
+        makes_pictures(&server, "model-a", 2, Value::Null)
+    );
+    step!("a LoRA", uses_a_lora(&server, "model-a", "dog.safetensors"));
+    step!(
+        "a ComfyUI workflow",
+        run(&server, "model-a", workflow(PICTURES))
+    );
     step!(
         "a video from a picture",
         makes_a_video_from_a_picture(&server)
     );
     step!(
         "pictures of a video model",
-        makes_pictures(&server, "model-c", 2)
+        makes_pictures(&server, "model-c", 2, Value::Null)
     );
+    step!("an image to image workflow", starts_from_a_picture(&server));
+    step!(
+        "a LoRA of a video model",
+        uses_a_lora(&server, "model-e", "speed.safetensors")
+    );
+    step!("an edited picture", edits_a_picture(&server));
     step!("a cancelled video", stops_a_cancelled_video(&server));
 }

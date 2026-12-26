@@ -45,9 +45,10 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 `make test-e2e` starts the real [WanGP](wan2gp.md) with the plugin in a container, and sends it requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU: `e2e/wan2gp/cpu_device.py` redirects what WanGP does on a GPU to the CPU, so the kernels for GPUs and the offloading from them are not tested. The pictures only have to be pictures, because more steps would take too long.
 
-The first run builds an image of about 5 GB and downloads about 17 GB of models. After that, it takes about 4 minutes on a laptop with 8 cores, and up to 10 GB of memory.
+The first run builds an image of about 5 GB and downloads about 18 GB of models. After that, it takes about 10 minutes on a laptop with 8 cores, and up to 10 GB of memory.
 
-- WanGP and its plugin with Stable Diffusion 1.4 are pinned in `e2e/wan2gp/Dockerfile`. Update the commit there and in the [README of the plugin](../integrations/wan2gp/README.md) together.
+- WanGP, its plugin with Stable Diffusion 1.4 and two LoRAs are pinned in `e2e/wan2gp/Dockerfile`. Update the commit there and in the [README of the plugin](../integrations/wan2gp/README.md) together.
+- None of WanGP's small models can start from a picture. `e2e/wan2gp/finetunes` lets Wan 2.1 1.3B do it, in the way WanGP itself does for Wan 2.1 14B.
 - The models stay in the Docker volume `llama-lb-e2e-wan2gp`. `docker volume rm llama-lb-e2e-wan2gp` deletes them.
 - Do not publish the image: WanGP has a licence of its own.
 
