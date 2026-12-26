@@ -3,6 +3,9 @@ import { status } from "../dom.js";
 import { entries } from "../entries.js";
 import { MODALITIES } from "../forms.js";
 
+/** From the least to the most effort, as in `src/proxy/effort.rs`. */
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 export function models(main, context) {
   return entries(main, context, {
     path: "models",
@@ -33,8 +36,8 @@ export function models(main, context) {
       { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain, for backends without a setting of their own. Nothing checked: the preset of each backend's engine." },
       { name: "context_window", label: "Context window", type: "number", min: 1, required: false, hint: "For client setup scripts. Empty: the client's default." },
       { name: "max_output_tokens", label: "Maximum output", type: "number", min: 1, required: false, hint: "For client setup scripts. Empty: the client's default." },
-      { name: "reasoning_efforts", label: "Reasoning efforts", type: "list", initial: [], placeholder: "none, low, medium, high, xhigh, max", hint: "For client setup scripts. Empty: reasoning is left to the client." },
-      { name: "default_reasoning_effort", label: "Default reasoning effort", type: "text", required: false, hint: "One of the efforts above, used by client setup scripts. Without one, the first effort is used." },
+      { name: "reasoning_efforts", label: "Reasoning efforts", type: "several", initial: [], options: EFFORTS, hint: "For client setup scripts. Empty: reasoning is left to the client." },
+      { name: "default_reasoning_effort", label: "Default reasoning effort", type: "select", dependsOn: "reasoning_efforts", hint: "One of the checked efforts above, used by client setup scripts. Without one, the least-effort checked one is used." },
       { name: "enabled", label: "Enabled", type: "check", text: "Offered to clients", initial: true },
     ],
   });

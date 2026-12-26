@@ -35,10 +35,26 @@ const CONTROLS = {
     const input = h("input", { id, value: (value ?? []).join(", "), placeholder, autocomplete: "off", spellcheck: "false" });
     return { element: input, get: () => input.value.split(",").map((s) => s.trim()).filter(Boolean) };
   },
-  select(value, { options }, id) {
+  select(value, { options, dependsOn }, id) {
+    const input = h("select", { id });
+    const show = (list) => input.replaceChildren(...list.map(([option, text]) => h("option", { value: option }, text)));
+    if (dependsOn) {
+      // Only the values of the control named by `dependsOn`, which must return an array;
+      // `form` calls `refresh` on each change.
+      show([["", "Least-effort checked"], ...(value ? [[value, value]] : [])]);
+      input.value = value ?? "";
+      return {
+        element: input,
+        get: () => input.value || null,
+        refresh(values) {
+          const current = input.value;
+          show([["", "Least-effort checked"], ...values.map((option) => [option, option])]);
+          input.value = values.includes(current) ? current : "";
+        },
+      };
+    }
     const known = options.some(([option]) => option === (value ?? ""));
-    const all = known ? options : [...options, [value, value]];
-    const input = h("select", { id }, all.map(([option, text]) => h("option", { value: option }, text)));
+    show(known ? options : [...options, [value, value]]);
     input.value = value ?? "";
     return { element: input, get: () => input.value || null };
   },
@@ -117,7 +133,6 @@ export function form({ fields, item, submit, save, cancel, reset }) {
     const id = `field-${++ids}`;
     const start = item ? item[field.name] : field.initial;
     const control = CONTROLS[field.type](start, field, id);
-    const before = JSON.stringify(control.get());
     const problem = h("div", { class: "problem", id: `${id}-problem`, role: "alert" });
     control.element.setAttribute("aria-describedby", `${id}-problem`);
     const isChanged = item?.origin?.in_yaml && item.origin.overridden.includes(field.name);
@@ -131,8 +146,19 @@ export function form({ fields, item, submit, save, cancel, reset }) {
           h("button", { type: "button", class: "link", onclick: () => run(() => reset(field.name)) }, "Reset to YAML"))),
       control.element,
       field.hint && h("div", { class: "hint" }, field.hint), problem);
-    return { field, control, before, problem, element };
+    return { field, control, problem, element };
   });
+
+  // A control with `dependsOn` only offers the values of the named control.
+  for (const row of rows) {
+    const source = row.field.dependsOn && rows.find((other) => other.field.name === row.field.dependsOn);
+    if (source && row.control.refresh) {
+      const sync = () => row.control.refresh(source.control.get());
+      source.control.element.addEventListener("change", sync);
+      sync();
+    }
+  }
+  for (const row of rows) row.before = JSON.stringify(row.control.get());
 
   /** The values that were changed; for a new item, all that were filled in. */
   function values() {
