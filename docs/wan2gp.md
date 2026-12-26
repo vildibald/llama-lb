@@ -2,7 +2,7 @@
 
 [WanGP](https://github.com/deepbeepmeep/Wan2GP) makes images and videos, but has no HTTP API that another machine could use. A [plugin](../integrations/wan2gp/README.md) adds one. llama-lb translates OpenAI's image and video endpoints, its [MCP tools](mcp.md) and workflows of ComfyUI for it.
 
-**Not tested with a real WanGP yet.** The plugin was written from WanGP's source code and tested with a stand-in. Go through the [first test](#first-test) before you rely on it.
+**Tested with the real WanGP, but not on a GPU.** `make test-e2e` runs it on a CPU, with small models: [what it covers](building.md#wangp). Editing of pictures, starting from a picture with an image model, LoRAs and speed on a GPU are not tested, so go through the [first test](#first-test) before you rely on it.
 
 ## Setup
 
@@ -23,7 +23,7 @@ backends:
 ```
 
 - `upstream_model` is the `model_type` in WanGP's settings files. `/v1/models` shows what the model can do.
-- `api` can have `images` and `videos`, whichever the model makes. A model that only makes videos has `[videos]`, and still answers image requests with [frames of a short video](media.md#images-from-video-models). WanGP does not answer chats.
+- `api` can have `images` and `videos`, whichever the model makes. A model that only makes videos has `[videos]`, and still answers image requests with [frames of a short video](media.md#images-from-video-models), unless it needs a picture to start with (`text_to_video` is false). WanGP does not answer chats.
 - WanGP does one job at a time, so `slots` is the length of its queue. Several models of one WanGP are several backends, which wait for each other there. Jobs from WanGP's own interface make them wait too.
 - `server.request_timeout_secs` does not limit the wait for a picture, but clients and reverse proxies may have limits of their own.
 

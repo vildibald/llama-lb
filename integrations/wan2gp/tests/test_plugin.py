@@ -210,6 +210,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.ask("PUT", "/jobs/x", b"{")[0], 400)
         self.assertEqual(self.ask("PUT", "/jobs/x", b"[]")[0], 400)
 
+    def test_a_model_can_need_a_picture_to_start_with(self):
+        can = self.ask("GET", "/models/from_picture")[1]["capabilities"]
+        self.assertEqual((can["text_to_video"], can["first_frame"], can["image_from_video"]), (False, True, False))
+        self.refused(self.submit("x", model="from_picture"), "start")
+        self.upload("a")
+        self.assertEqual(self.submit("x", model="from_picture", files={"image_start": ["a"]})[0], 202)
+
     def test_inputs_must_fit_the_model(self):
         for id in ("a", "b"):
             self.upload(id)

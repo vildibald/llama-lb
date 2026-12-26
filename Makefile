@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools generate check-generated lint fmt test load-test coverage build release run run-release run-dev docker clean distclean
+.PHONY: all tools generate check-generated lint fmt test load-test test-e2e coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -40,6 +40,11 @@ test:
 # Compares llama-lb with a mock backend alone, see docs/deployment.md.
 load-test:
 	$(CARGO) test --release load_test -- --ignored --nocapture
+
+# The real WanGP in a container, on the CPU: needs Docker and downloads models, see docs/building.md.
+test-e2e:
+	docker build -t llama-lb-e2e-wan2gp e2e/wan2gp
+	$(CARGO) test wan2gp_e2e -- --ignored --nocapture
 
 coverage:
 	$(CARGO) llvm-cov --summary-only

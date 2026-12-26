@@ -78,6 +78,8 @@ rmcp = { version = "3.17", default-features = false, features = ["server", "macr
 
 [dev-dependencies]
 tempfile = "3"
+# The container of `make test-e2e`. Talks to the local Docker only, so without TLS.
+testcontainers = { version = "0.29", default-features = false }
 # test-util: tests of timers without real waiting.
 tokio = { version = "1.55", features = ["test-util"] }
 

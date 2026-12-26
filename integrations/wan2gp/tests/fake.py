@@ -69,7 +69,15 @@ class FakeSession:
 
     def get_model_def(self, model_type):
         model = MODELS.get(model_type)
-        return model and {"fps": 24, "image_batch_size_max": 4, "frames_minimum": model.get("frames", 17)}
+        if model is None:
+            return None
+        letters = ("T" if model.get("text", True) else "") + ("S" if model.get("start") else "")
+        return {
+            "fps": 24,
+            "image_batch_size_max": 4,
+            "frames_minimum": model.get("frames", 17),
+            "image_prompt_types_allowed": letters,
+        }
 
     def get_model_metadata(self, model_type):
         model = MODELS[model_type]
@@ -78,7 +86,7 @@ class FakeSession:
         return {
             "main_output": model["main_output"],
             "media_inputs": {"image": {flag: model.get(flag, False) for flag in flags}},
-            "capabilities": {"text_to_image": True, "text_to_video": model.get("text", True), "lora": model_type != "wan_t2v"},
+            "capabilities": {"text_to_image": True, "text_to_video": "video" in model["main_output"], "lora": model_type != "wan_t2v"},
             "setting_values": {"video_prompt_type": {"guide_preprocessing": guides}},
         }
 
