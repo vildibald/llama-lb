@@ -49,6 +49,9 @@ jobs:
             echo "::error::tag $tag already exists"; exit 1
           fi
           sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
+          # The spec's info.version is pinned to the crate version by a test.
+          sed -i '0,/"version": "[^"]*"/s//"version": "'"$VERSION"'"/' openapi/openapi.json
+          jq -e --arg v "$VERSION" '.info.version == $v' openapi/openapi.json > /dev/null
           cargo update --workspace
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
