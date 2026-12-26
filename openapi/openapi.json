@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "llama-lb",
-    "version": "0.10.0",
+    "version": "0.10.1",
     "description": "Slot-aware load balancer and API gateway for self-hosted LLM engines. Client endpoints pass requests through to local backends (or OpenRouter on fallback); the admin API manages configuration and shows live state. Routes are also served below `server.public_base_path` when one is configured. Client request and response bodies follow the upstream OpenAI and Anthropic APIs; see the linked specifications.",
     "license": {
       "name": "MIT"
