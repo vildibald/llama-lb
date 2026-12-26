@@ -9,6 +9,7 @@ mod db;
 mod error;
 mod health;
 mod healthcheck;
+mod install;
 mod jobs;
 mod keys;
 mod live;

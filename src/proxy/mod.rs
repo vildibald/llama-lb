@@ -1,6 +1,6 @@
 //! The API for clients.
 
-mod comfyui;
+pub mod comfyui;
 pub mod effort;
 mod forward;
 mod mcp;

@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
 
 /// From the least to the most effort.
-const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// An object in the body, if any, and the field in it.
 type Field = (Option<&'static str>, &'static str);
