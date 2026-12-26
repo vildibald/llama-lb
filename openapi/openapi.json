@@ -171,7 +171,17 @@
         }
       },
       "ClientUnauthorized": {
-        "description": "No, an unknown, or a disabled API key.",
+        "description": "No, an unknown, a disabled, or an expired API key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ClientErrorOpenAi"
+            }
+          }
+        }
+      },
+      "ClientForbidden": {
+        "description": "The API key lacks the scope for this route.",
         "content": {
           "application/json": {
             "schema": {
@@ -221,7 +231,17 @@
         }
       },
       "ClientUnauthorizedAnthropic": {
-        "description": "No, an unknown, or a disabled API key.",
+        "description": "No, an unknown, a disabled, or an expired API key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ClientErrorAnthropic"
+            }
+          }
+        }
+      },
+      "ClientForbiddenAnthropic": {
+        "description": "The API key lacks the scope for this route.",
         "content": {
           "application/json": {
             "schema": {
@@ -646,6 +666,32 @@
             ],
             "minimum": 1,
             "description": "How many local slots the key may hold at once; null means no limit."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "*",
+                "chat",
+                "responses",
+                "images",
+                "videos",
+                "comfyui",
+                "mcp"
+              ]
+            },
+            "default": [
+              "*"
+            ],
+            "description": "The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future."
           },
           "enabled": {
             "type": "boolean",
@@ -1128,6 +1174,32 @@
           "openrouter_fallback": {
             "type": "boolean",
             "default": true
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "*",
+                "chat",
+                "responses",
+                "images",
+                "videos",
+                "comfyui",
+                "mcp"
+              ]
+            },
+            "default": [
+              "*"
+            ],
+            "description": "The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future."
           },
           "enabled": {
             "type": "boolean",
@@ -2328,6 +2400,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -2396,6 +2471,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -2463,6 +2541,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -2540,6 +2621,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -2615,6 +2699,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -2711,6 +2798,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -2767,6 +2857,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -2827,6 +2920,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -2871,6 +2967,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -2950,6 +3049,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "description": "The job does not exist for this key, or a backend 404 forwarded unchanged."
           },
@@ -3008,6 +3110,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -3088,7 +3193,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "403": {
-            "description": "llama-lb does not offer this path."
+            "description": "llama-lb does not offer this path, or the API key lacks the scope `comfyui`."
           }
         }
       },
@@ -3158,7 +3263,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "403": {
-            "description": "llama-lb does not offer this path."
+            "description": "llama-lb does not offer this path, or the API key lacks the scope `comfyui`."
           }
         }
       }
@@ -3215,7 +3320,7 @@
             "$ref": "#/components/responses/ClientBadGateway"
           },
           "403": {
-            "description": "llama-lb does not offer this path."
+            "description": "llama-lb does not offer this path, or the API key lacks the scope `comfyui`."
           }
         }
       }
@@ -3262,6 +3367,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           }
         }
       }
@@ -3427,6 +3535,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorizedAnthropic"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbiddenAnthropic"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFoundAnthropic"
           },
@@ -3490,6 +3601,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorizedAnthropic"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbiddenAnthropic"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFoundAnthropic"
@@ -3557,6 +3671,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3620,6 +3737,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3679,6 +3799,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3734,6 +3857,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3776,6 +3902,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -3851,6 +3980,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3911,6 +4043,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -3961,6 +4096,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "409": {
             "$ref": "#/components/responses/ClientConflict"
           },
@@ -4008,6 +4146,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -4062,6 +4203,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -4110,6 +4254,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
@@ -4185,6 +4332,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -4253,6 +4403,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -4307,6 +4460,9 @@
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"
           },
@@ -4352,6 +4508,9 @@
           },
           "401": {
             "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
           },
           "404": {
             "$ref": "#/components/responses/ClientNotFound"

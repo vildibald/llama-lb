@@ -236,6 +236,12 @@ impl Config {
             if key.max_slots.is_some_and(|limit| limit == 0) {
                 out.push(format!("{at}.max_slots: must be at least 1"));
             }
+            // A time in the past is fine: the server has to start with expired keys too.
+            if key.expires_at.is_some_and(|end| end <= 0) {
+                out.push(format!(
+                    "{at}.expires_at: must be a time in Unix milliseconds"
+                ));
+            }
         }
     }
 
@@ -474,6 +480,8 @@ mod tests {
             => "comfyui.allowed_paths: \"/\" must start with / and name a path";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)
             => "api_keys.laptop.max_slots: must be at least 1";
+        negative_expiry: |c| c.api_keys[0].expires_at = Some(-1)
+            => "api_keys.laptop.expires_at: must be a time in Unix milliseconds";
     }
 
     #[test]
@@ -495,6 +503,12 @@ mod tests {
                 "models: \"model-a\" names more than one enabled model",
             ]
         );
+    }
+
+    #[test]
+    fn an_expired_key_does_not_stop_the_server() {
+        let found = problems(|c| c.api_keys[0].expires_at = Some(1));
+        assert_eq!(found, Vec::<String>::new());
     }
 
     #[test]

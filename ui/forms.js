@@ -17,6 +17,12 @@ const CONTROLS = {
     const input = h("input", { id, type: "number", min, step: 1, required, value: value ?? "" });
     return { element: input, get: () => (input.value === "" ? null : Number(input.value)) };
   },
+  /** A time in the zone of the browser; the server has Unix milliseconds. */
+  datetime(value, { required }, id) {
+    const local = value ? new Date(value - new Date(value).getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : "";
+    const input = h("input", { id, type: "datetime-local", required, value: local });
+    return { element: input, get: () => (input.value ? new Date(input.value).getTime() : null) };
+  },
   /** The server never sends the secret, so an empty field means no change. */
   secret(value, { required, minlength }, id) {
     const input = h("input", { id, type: "password", autocomplete: "new-password", required, minlength, placeholder: value ? `${value}, leave empty to keep it` : "" });

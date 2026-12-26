@@ -61,4 +61,17 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `allow_model_fallback`, `enabled` and `max_slots`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+
+`expires_at` is a time in Unix milliseconds from when on the key is refused with 401; unset means never. Requests that are already running are not cut off. `scopes` lists the routes the key may use, and other routes answer 403. The default `["*"]` allows all, an empty list none:
+
+| Scope | Routes |
+|---|---|
+| `chat` | `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and its `count_tokens` |
+| `responses` | `/v1/responses` and `/v1/conversations`, with everything below them |
+| `images` | `/v1/images/…` and `/v1/loras` |
+| `videos` | `/v1/videos…` and `/v1/loras` |
+| `comfyui` | `/comfyui/{model}/…` |
+| `mcp` | `/mcp`, with all its tools for pictures and videos |
+
+`/v1/models`, `/usage/` and the install scripts work with every valid key. No scope opens the admin API, which takes no API keys.

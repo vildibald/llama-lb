@@ -22,7 +22,7 @@ use super::{
     media::{self, Client, MediaBody},
 };
 use crate::{
-    config::Api,
+    config::{Api, Scope},
     db::{JobPage, MediaJob, VIDEO, now_ms},
     error::ApiError,
     jobs,
@@ -57,7 +57,7 @@ async fn create(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
         return shutdown_error().response(Api::Videos);
     }
     let result = async {
-        let caller = app.authenticate(&headers)?;
+        let caller = app.authenticate(&headers, &[Scope::Videos])?;
         let body = MediaBody::read(&caller, &headers, body).await?;
         submit(&app, caller, headers, body).await
     };
@@ -194,7 +194,7 @@ fn database(error: &anyhow::Error) -> ApiError {
 
 /// A job of the caller. Those of others do not exist for it.
 async fn own_job(app: &App, headers: &HeaderMap, id: &str) -> Result<MediaJob, ApiError> {
-    let caller = app.authenticate(headers)?;
+    let caller = app.authenticate(headers, &[Scope::Videos])?;
     job_of(app, &caller.key.id, id).await
 }
 
@@ -250,7 +250,7 @@ async fn page(app: &App, query: &ListQuery, headers: &HeaderMap) -> Result<Respo
     let key = if let Some(after) = &query.after {
         own_job(app, headers, after).await?.api_key_id
     } else {
-        app.authenticate(headers)?.key.id
+        app.authenticate(headers, &[Scope::Videos])?.key.id
     };
     let page = JobPage {
         after: query.after.as_deref(),

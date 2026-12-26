@@ -531,6 +531,38 @@ pub struct OpenRouterAccount {
     pub default_model: String,
 }
 
+/// A group of client routes. The admin API is not among them, because it takes no API keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// All groups, also future ones.
+    #[serde(rename = "*")]
+    Any,
+    /// Chat and text completions, in the formats of `OpenAI` and Anthropic.
+    Chat,
+    /// Responses and conversations.
+    Responses,
+    Images,
+    Videos,
+    ComfyUi,
+    /// The MCP server with all its tools, whatever they make.
+    Mcp,
+}
+
+impl Scope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "*",
+            Self::Chat => "chat",
+            Self::Responses => "responses",
+            Self::Images => "images",
+            Self::Videos => "videos",
+            Self::ComfyUi => "comfyui",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiKey {
@@ -555,6 +587,12 @@ pub struct ApiKey {
     /// How many local slots the key may hold at once; unset means no limit.
     #[serde(default)]
     pub max_slots: Option<u32>,
+    /// The routes the key may use.
+    #[serde(default = "any_scope")]
+    pub scopes: Vec<Scope>,
+    /// From when on the key is refused, in Unix milliseconds; unset means never.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Who issued the key. It can never do more than this user may, whatever its own fields say.
@@ -566,6 +604,20 @@ pub struct ApiKey {
 impl ApiKey {
     pub fn is_enabled(&self) -> bool {
         self.enabled && self.user.as_ref().is_none_or(|user| user.enabled)
+    }
+
+    /// Whether the key works at this time, in Unix milliseconds.
+    pub fn is_valid(&self, now: i64) -> bool {
+        self.is_enabled() && self.expires_at.is_none_or(|end| now < end)
+    }
+
+    /// Whether the key has one of these scopes. Routes for every key need none.
+    pub fn has_scope(&self, needs: &[Scope]) -> bool {
+        needs.is_empty()
+            || self
+                .scopes
+                .iter()
+                .any(|scope| *scope == Scope::Any || needs.contains(scope))
     }
 
     pub fn allows(&self, model: &str) -> bool {
@@ -668,6 +720,10 @@ fn any_or_named(models: &[String], model: &str) -> bool {
 
 fn any_model() -> Vec<String> {
     vec!["*".to_owned()]
+}
+
+fn any_scope() -> Vec<Scope> {
+    vec![Scope::Any]
 }
 
 #[cfg(test)]

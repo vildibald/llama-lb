@@ -126,7 +126,7 @@ async fn forward(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let caller = app.authenticate(headers)?;
+    let caller = app.authenticate(headers, &[endpoint.kind.scope()])?;
     let limit = caller.snapshot.config().server.max_body_mb << 20;
     let body = to_bytes(body, limit).await.map_err(|error| {
         if error.into_inner().is::<LengthLimitError>() {

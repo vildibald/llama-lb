@@ -101,3 +101,5 @@ openrouter:
 #     openrouter_fallback: true
 #     allow_model_fallback: true   # may be served by another local model
 #     max_slots: 2                  # how many local slots the key may hold at once; unset: no limit
+#     scopes: [chat, responses]     # also: images, videos, comfyui, mcp; default: ["*"]
+#     expires_at: 1830297600000     # Unix milliseconds; unset: never

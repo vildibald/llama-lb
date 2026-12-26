@@ -16,9 +16,9 @@ claude mcp add --transport http llama-lb https://llama-lb.example/mcp --header "
 | `get_video` | waits up to 50 seconds, then returns the progress or a link |
 | `cancel_video` | cancels or deletes a video |
 
-The tools take slots, follow the limits of the API key and appear in the request log like other requests.
+The tools take slots, follow the limits of the API key and appear in the request log like other requests. A key with restricted [scopes](configuration.md) needs `mcp`, which is enough for all tools.
 
 - Pictures are kept in memory for an hour, 256 MB in total; then the oldest go first. A restart deletes them. Only the API key that made or uploaded a picture can use its id.
-- Links work without the API key, so whoever has one can open it. They end after an hour, or when the key is disabled. A link to a video also ends when Radiance deletes the video.
+- Links work without the API key, so whoever has one can open it. They end after an hour, or when the key is disabled or expires. A link to a video also ends when Radiance deletes the video.
 - Links start with the address the client used. Set `server.public_url` if that is wrong, for example `https://example.com/llm` when a reverse proxy removes a path. The proxy should send `Host` and `X-Forwarded-Proto`.
 - A picture that takes longer than the client's timeout is lost. In Claude Code, raise `MCP_TOOL_TIMEOUT` (in milliseconds) for slow models.
