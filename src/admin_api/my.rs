@@ -64,6 +64,8 @@ async fn list(
                 "max_slots": key.max_slots,
                 "allow_model_fallback": key.allow_model_fallback,
                 "openrouter_fallback": key.openrouter_fallback,
+                "scopes": key.scopes,
+                "expires_at": key.expires_at,
                 "enabled": key.enabled,
                 "key_prefix": row.and_then(|row| row.key_prefix.as_ref()),
                 "last_used_at": row.and_then(|row| row.last_used_at),

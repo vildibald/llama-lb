@@ -1,6 +1,6 @@
 import { h, time } from "../dom.js";
 import { entries } from "../entries.js";
-import { created, modelsCell, stateCell } from "./keys.js";
+import { created, expiresCell, keyFields, modelsCell, stateCell } from "./keys.js";
 import { installPanel } from "./key-install.js";
 import { api } from "../api.js";
 
@@ -18,10 +18,12 @@ export function myKeys(main, context) {
       { title: "Key", cell: (k) => (k.key_prefix ? `${k.key_prefix}…` : "–") },
       { title: "Models", cell: modelsCell },
       { title: "Last used", cell: (k) => time(k.last_used_at) },
+      { title: "Expires", cell: expiresCell },
       { title: "State", cell: stateCell },
     ],
     fields: (mine, item) => [
       { name: "name", label: "Name", type: "text", required: true, hint: "What uses the key." },
+      ...keyFields,
       {
         name: "models", label: "Models", type: "several", initial: ["*"], any: "All models you may use, also new ones",
         // A model that is gone or not allowed any more stays, so that it can be unchecked.

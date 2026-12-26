@@ -1207,6 +1207,51 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
 }
 
 #[tokio::test]
+async fn scopes_and_expiry_are_set_by_admins_and_users() {
+    let admin = Admin::start().await;
+    let (_, token) = add_user(&admin, bob()).await;
+    let end = now_ms() + 3_600_000;
+    for (token, list) in [(&admin.token, "/keys"), (&token, "/my/keys")] {
+        let send =
+            async |method, path: &str, body| as_user(&admin, token, method, path, body).await;
+        let item = async |id: &str| {
+            let (_, keys) = send(Method::GET, list, Value::Null).await;
+            let mut items = keys["items"].as_array().unwrap().iter();
+            items.find(|item| item["id"] == id).cloned().unwrap()
+        };
+        let (_, plain) = send(Method::POST, list, json!({"name": "plain"})).await;
+        let plain = item(plain["id"].as_str().unwrap()).await;
+        assert_eq!(plain["scopes"], json!(["*"]));
+        assert!(plain.as_object().unwrap()["expires_at"].is_null());
+
+        let body = json!({"name": "chat", "scopes": ["chat", "images"], "expires_at": end});
+        let (status, new) = send(Method::POST, list, body).await;
+        assert_eq!(status, 201, "{new}");
+        let id = new["id"].as_str().unwrap();
+        let path = format!("{list}/{id}");
+        let key = item(id).await;
+        assert_eq!(key["scopes"], json!(["chat", "images"]));
+        assert_eq!(key["expires_at"], end);
+
+        for (bad, status) in [
+            (json!({"scopes": ["admin"]}), 422),
+            (json!({"expires_at": "tomorrow"}), 422),
+            (json!({"expires_at": now_ms() - 1}), 400),
+            // Seconds.
+            (json!({"expires_at": end / 1000}), 400),
+        ] {
+            let (found, _) = send(Method::PATCH, &path, bad.clone()).await;
+            assert_eq!(found, status, "{bad}");
+        }
+        let clear = json!({"scopes": ["*"], "expires_at": null});
+        assert_eq!(send(Method::PATCH, &path, clear).await.0, 204);
+        let key = item(id).await;
+        assert_eq!(key["scopes"], json!(["*"]));
+        assert!(key["expires_at"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn all_keys_of_a_user_share_their_slots() {
     let mock = Mock::start().await;
     mock.hold(true);

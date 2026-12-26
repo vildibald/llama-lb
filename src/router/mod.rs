@@ -17,6 +17,8 @@ pub use slots::claim;
 pub use slots::{Card, Claim, Pool, Pools, SlotGuard};
 pub use usage::{Holder, SlotNumbers, Usage};
 
+use crate::config::Scope;
+
 /// The client endpoint being routed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointKind {
@@ -30,6 +32,23 @@ pub enum EndpointKind {
     Images,
     Videos,
     ComfyUi,
+}
+
+impl EndpointKind {
+    /// What an API key needs for the endpoint.
+    pub const fn scope(self) -> Scope {
+        match self {
+            Self::ChatCompletions | Self::Completions | Self::Messages | Self::CountTokens => {
+                Scope::Chat
+            }
+            Self::Responses | Self::ResponsesInputTokens | Self::ResponsesCompact => {
+                Scope::Responses
+            }
+            Self::Images => Scope::Images,
+            Self::Videos => Scope::Videos,
+            Self::ComfyUi => Scope::ComfyUi,
+        }
+    }
 }
 
 /// How a request came to its target.

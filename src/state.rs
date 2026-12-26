@@ -13,8 +13,8 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     auth::{api_key, basic, limit::Limiter, oidc::Provider, session::Sessions},
-    config::ApiKey,
-    db::{Db, NewResponse},
+    config::{ApiKey, Scope},
+    db::{Db, NewResponse, now_ms},
     error::ApiError,
     jobs::Jobs,
     live::{Live, Snapshot},
@@ -554,8 +554,22 @@ impl App {
         self.responses.drain().await
     }
 
-    /// Identifies the client by `Authorization: Bearer`, `x-api-key` or HTTP Basic auth.
-    pub fn authenticate(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
+    /// Identifies the client, whose key must have one of the scopes. Without any, every valid key
+    /// will do.
+    pub fn authenticate(&self, headers: &HeaderMap, needs: &[Scope]) -> Result<Caller, ApiError> {
+        let caller = self.identify(headers)?;
+        if caller.key.has_scope(needs) {
+            return Ok(caller);
+        }
+        let needs: Vec<_> = needs.iter().map(|scope| scope.as_str()).collect();
+        Err(ApiError::Forbidden(format!(
+            "this API key may not be used here, it needs the scope {}",
+            needs.join(" or ")
+        )))
+    }
+
+    /// Finds the key in `Authorization: Bearer`, `x-api-key` or HTTP Basic auth.
+    fn identify(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok()?.split_once(' '))
@@ -570,7 +584,7 @@ impl App {
         self.caller(&key).ok_or(ApiError::Unauthorized)
     }
 
-    /// The owner of an API key, if the key is valid and enabled.
+    /// The owner of an API key, if the key is enabled and has not expired.
     pub fn caller(&self, key: &str) -> Option<Caller> {
         let caller = self.key_holder(key)?;
         self.touch(&caller.key.id);
@@ -581,7 +595,7 @@ impl App {
     pub fn key_holder(&self, key: &str) -> Option<Caller> {
         let snapshot = self.live.snapshot();
         let key = snapshot.api_key(&api_key::hash(key))?.clone();
-        key.is_enabled().then_some(Caller { snapshot, key })
+        key.is_valid(now_ms()).then_some(Caller { snapshot, key })
     }
 
     /// Notes that a key is in use, without making the request wait for the database.

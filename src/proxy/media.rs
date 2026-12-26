@@ -27,7 +27,7 @@ use super::{
     stills, wan2gp,
 };
 use crate::{
-    config::{Api, Backend, Engine, Model},
+    config::{Api, Backend, Engine, Model, Scope},
     error::ApiError,
     health,
     live::Snapshot,
@@ -264,7 +264,7 @@ async fn forward(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let caller = app.authenticate(headers)?;
+    let caller = app.authenticate(headers, &[endpoint.kind.scope()])?;
     let body = MediaBody::read(&caller, headers, body).await?;
     send(app, &caller, endpoint, headers, body).await
 }
@@ -435,7 +435,7 @@ async fn list_loras(
     headers: &HeaderMap,
     model: Option<&str>,
 ) -> Result<Response, ApiError> {
-    let caller = app.authenticate(headers)?;
+    let caller = app.authenticate(headers, &[Scope::Images, Scope::Videos])?;
     let model = model_named(&caller, model)?;
     let mut result = Err(unavailable(model));
     let backends = [Api::Images, Api::Videos]

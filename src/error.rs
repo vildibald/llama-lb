@@ -12,7 +12,7 @@ use crate::config::Api;
 /// Why a request was not served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// No, an unknown, or a disabled API key.
+    /// No, an unknown, a disabled, or an expired API key.
     Unauthorized,
     /// The model does not exist or the key may not use it. Which one is not told.
     ModelNotFound(String),
@@ -26,7 +26,7 @@ pub enum ApiError {
     ResponseNotFound,
     /// The video does not exist or belongs to another API key.
     VideoNotFound(String),
-    /// The gateway does not offer this path of a backend.
+    /// The gateway does not offer this path of a backend, or the API key lacks the scope.
     Forbidden(String),
     /// The stored state cannot accept this operation.
     ResponseConflict(String),
@@ -158,6 +158,12 @@ mod tests {
                 400,
                 "invalid_request_error",
                 "invalid_request_error",
+            ),
+            (
+                ApiError::Forbidden("m".into()),
+                403,
+                "invalid_request_error",
+                "permission_error",
             ),
             (
                 ApiError::BodyTooLarge,

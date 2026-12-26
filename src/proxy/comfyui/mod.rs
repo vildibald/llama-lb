@@ -38,7 +38,7 @@ use super::{
     videos::is_plain,
 };
 use crate::{
-    config::{Api, Backend, Engine, Model},
+    config::{Api, Backend, Engine, Model, Scope},
     db::{COMFYUI, MediaJob, now_ms},
     error::ApiError,
     jobs,
@@ -87,7 +87,7 @@ struct Visit {
 
 impl Visit {
     async fn new(app: &Arc<App>, headers: &HeaderMap, model: &str) -> Result<Self, ApiError> {
-        let caller = app.authenticate(headers)?;
+        let caller = app.authenticate(headers, &[Scope::ComfyUi])?;
         let model = model_named(&caller, Some(model))?.clone();
         let session = SESSION_HEADERS
             .iter()

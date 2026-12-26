@@ -13,13 +13,23 @@ export const limitFields = ({ models, accounts }, { who, slots }) => [
   { name: "openrouter_model", label: "OpenRouter model", type: "text", placeholder: "The default model of the account" },
 ];
 
+/** What a key has in addition to its limits. */
+export const keyFields = [
+  { name: "scopes", label: "Endpoints", type: "several", options: ["chat", "responses", "images", "videos", "comfyui", "mcp"], any: "All endpoints, also new ones", initial: ["*"] },
+  { name: "expires_at", label: "Expires", type: "datetime", required: false, hint: "The key stops working at this time. Empty: never." },
+];
+
 export async function choices(signal) {
   const [models, accounts] = await Promise.all([api("models", { signal }), api("openrouter", { signal })]);
   return { models: models.items.map((m) => m.name), accounts: accounts.items.map((a) => a.id) };
 }
 
 export const modelsCell = (item) => (item.models.includes("*") ? "all" : item.models.join(", ") || "none");
-export const stateCell = (item) => (item.enabled ? status("good", "Enabled") : status("neutral", "Disabled"));
+export const expiresCell = (key) => time(key.expires_at);
+export function stateCell(item) {
+  if (!item.enabled) return status("neutral", "Disabled");
+  return item.expires_at && item.expires_at <= Date.now() ? status("warning", "Expired") : status("good", "Enabled");
+}
 
 /** The only time the key can be seen. */
 export function created({ id, key }) {
@@ -58,12 +68,14 @@ export function keys(main, context) {
       { title: "Key", cell: (k) => (k.key_prefix ? `${k.key_prefix}…` : "–") },
       { title: "Models", cell: modelsCell },
       { title: "Last used", cell: (k) => time(k.last_used_at) },
+      { title: "Expires", cell: expiresCell },
       { title: "State", cell: stateCell },
     ],
     fields: (data, item) => [
       { name: "name", label: "Name", type: "text", required: true, hint: "Who or what uses the key." },
       // Keys of the YAML file belong to nobody.
       ...(item?.origin?.in_yaml ? [] : [{ name: "user", label: "User", type: "select", options: [["", "Nobody"], ...data.users.map((u) => [u, u])], hint: "The limits of a standard user apply to the key, and deleting the user deletes it." }]),
+      ...keyFields,
       ...limitFields(data, {
         slots: "How many local slots the key may hold at once.",
         who: item?.user && "For the key of a standard user, the account and model set for the user apply.",

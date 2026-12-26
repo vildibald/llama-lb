@@ -52,7 +52,7 @@ Every command takes `--config` or `LLAMA_LB_CONFIG` to find the database. In Doc
 
 `admin add`, `admin passwd` and `admin unlink` ask for a password of at least 12 characters. When the input is a pipe, they read it from the first line. `passwd`, `unlink`, `role`, `disable` and `remove` also end all sessions of that user.
 
-`apikey create` also takes `--models model-a,model-b`, `--openrouter-account` and `--openrouter-model`. Only a hash of the key is stored, so a lost key has to be replaced. A running server accepts new keys and rejects revoked ones within two seconds.
+`apikey create` also takes `--models model-a,model-b`, `--openrouter-account`, `--openrouter-model`, `--max-slots`, `--scopes chat,images` and `--expires-at 2027-01-01T00:00:00Z`; [configuration.md](configuration.md) lists the scopes. Only a hash of the key is stored, so a lost key has to be replaced. A running server accepts new keys and rejects revoked ones within two seconds.
 
 ## Admin API
 
@@ -63,6 +63,8 @@ The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, s
 Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
 
 `/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there. `users/sync` and `users/import` work with the accounts of [Rauthy](oidc.md), and `keys` takes `user` to give a key to a user.
+
+To rotate a key, create a new one, switch the program over, and delete the old one. `expires_at` on the old key ends it even if that is forgotten. It must be in the future when it is set, and null removes it. Users can set `scopes` and `expires_at` of their own keys under `my/keys`.
 
 Standard users can only use `me`, `password`, `move`, `logout` and what is under `/admin/api/my`: `my/keys` for their own API keys, `my/usage/models` and `my/usage/performance` for their usage. Everything else answers 403.
 

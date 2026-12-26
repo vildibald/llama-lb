@@ -265,6 +265,23 @@ mod tests {
         }
     }
 
+    /// Every client route that needs a scope says what happens without it.
+    fn check_scope_errors(paths: &serde_json::Map<String, Value>) {
+        let scoped = |path: &str| {
+            (path.starts_with("/v1/") && path != "/v1/models")
+                || path.starts_with("/comfyui/")
+                || path == "/mcp"
+        };
+        for (path, item) in paths.iter().filter(|(path, _)| scoped(path)) {
+            for (method, operation) in item.as_object().unwrap() {
+                assert!(
+                    operation["responses"].get("403").is_some(),
+                    "{path} {method} does not document 403"
+                );
+            }
+        }
+    }
+
     fn check_security(paths: &serde_json::Map<String, Value>) {
         // Every operation states its security exactly: both API-key forms
         // for client operations, both session forms for the admin API,
@@ -1082,6 +1099,26 @@ mod tests {
         // ApiKey documents the per-key slot limit, the overview the new fields.
         let api_key = &spec["components"]["schemas"]["ApiKey"]["properties"]["max_slots"];
         assert_eq!(api_key["type"], serde_json::json!(["integer", "null"]));
+        for schema in ["ApiKey", "OwnApiKey"] {
+            let fields = &spec["components"]["schemas"][schema]["properties"];
+            assert_eq!(
+                fields["expires_at"]["type"],
+                serde_json::json!(["integer", "null"])
+            );
+            assert_eq!(
+                fields["scopes"]["items"]["enum"],
+                serde_json::json!([
+                    "*",
+                    "chat",
+                    "responses",
+                    "images",
+                    "videos",
+                    "comfyui",
+                    "mcp"
+                ])
+            );
+        }
+        check_scope_errors(paths);
         // Model's setup-script fields are serialized as null when unset, so
         // they must stay nullable in the spec, efforts with the full enum.
         let model = &spec["components"]["schemas"]["Model"]["properties"];
