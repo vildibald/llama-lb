@@ -10,10 +10,10 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{Api, Config, Modality, OpenRouterAccount, Secret},
+    config::{Api, Config, Modality, OpenRouterAccount, Scope, Secret},
     db::{
         ApiKeyRow, Change, Kind, NewConversation, NewConversationItem, NewResponse,
-        NewResponseItem, Override,
+        NewResponseItem, Override, now_ms,
     },
     router::EndpointKind,
     testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
@@ -85,6 +85,116 @@ async fn rejects_a_disabled_key() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "invalid_api_key");
+}
+
+#[tokio::test]
+async fn a_key_works_until_it_expires() {
+    for (expires_at, status) in [
+        (now_ms() - 1, StatusCode::UNAUTHORIZED),
+        (now_ms() + 3_600_000, StatusCode::OK),
+    ] {
+        let server = TestServer::start(|c| c.api_keys[0].expires_at = Some(expires_at)).await;
+        assert_eq!(server.get("/v1/models").await.status(), status);
+    }
+
+    // Without a change of the config in between.
+    let server = TestServer::start(|c| c.api_keys[0].expires_at = Some(now_ms() + 1000)).await;
+    assert_eq!(server.get("/v1/models").await.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let response = server.get("/v1/models").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "invalid_api_key");
+}
+
+/// Every client route that takes an API key, with the scopes that open it.
+const SCOPED: &[(&str, &str, &[Scope])] = &[
+    ("GET", "/v1/models", &[]),
+    ("POST", "/v1/chat/completions", &[Scope::Chat]),
+    ("POST", "/v1/completions", &[Scope::Chat]),
+    ("POST", "/v1/messages", &[Scope::Chat]),
+    ("POST", "/v1/messages/count_tokens", &[Scope::Chat]),
+    ("POST", "/v1/responses", &[Scope::Responses]),
+    ("POST", "/v1/responses/input_tokens", &[Scope::Responses]),
+    ("POST", "/v1/responses/compact", &[Scope::Responses]),
+    ("GET", "/v1/responses/x", &[Scope::Responses]),
+    ("DELETE", "/v1/responses/x", &[Scope::Responses]),
+    ("GET", "/v1/responses/x/input_items", &[Scope::Responses]),
+    ("POST", "/v1/responses/x/cancel", &[Scope::Responses]),
+    ("POST", "/v1/conversations", &[Scope::Responses]),
+    ("GET", "/v1/conversations/x", &[Scope::Responses]),
+    ("POST", "/v1/conversations/x", &[Scope::Responses]),
+    ("DELETE", "/v1/conversations/x", &[Scope::Responses]),
+    ("GET", "/v1/conversations/x/items", &[Scope::Responses]),
+    ("POST", "/v1/conversations/x/items", &[Scope::Responses]),
+    ("GET", "/v1/conversations/x/items/y", &[Scope::Responses]),
+    ("DELETE", "/v1/conversations/x/items/y", &[Scope::Responses]),
+    ("POST", "/v1/images/generations", &[Scope::Images]),
+    ("POST", "/v1/images/edits", &[Scope::Images]),
+    ("POST", "/v1/images/mask", &[Scope::Images]),
+    ("GET", "/v1/videos", &[Scope::Videos]),
+    ("GET", "/v1/videos?after=x", &[Scope::Videos]),
+    ("POST", "/v1/videos", &[Scope::Videos]),
+    ("GET", "/v1/videos/x", &[Scope::Videos]),
+    ("DELETE", "/v1/videos/x", &[Scope::Videos]),
+    ("GET", "/v1/videos/x/content", &[Scope::Videos]),
+    (
+        "GET",
+        "/v1/loras?model=nope",
+        &[Scope::Images, Scope::Videos],
+    ),
+    ("GET", "/comfyui/nope/queue", &[Scope::ComfyUi]),
+    ("POST", "/comfyui/nope/prompt", &[Scope::ComfyUi]),
+    ("POST", "/mcp", &[Scope::Mcp]),
+];
+
+#[tokio::test]
+async fn a_key_opens_only_the_routes_of_its_scopes() {
+    for scopes in [
+        vec![],
+        vec![Scope::Any],
+        vec![Scope::Chat],
+        vec![Scope::Responses],
+        vec![Scope::Images],
+        vec![Scope::Videos],
+        vec![Scope::ComfyUi],
+        vec![Scope::Mcp],
+        vec![Scope::Chat, Scope::Images],
+    ] {
+        let server = TestServer::start(|c| c.api_keys[0].scopes.clone_from(&scopes)).await;
+        for (method, path, needs) in SCOPED {
+            let method = method.parse().unwrap();
+            let request = server.http.request(method, server.url(path));
+            let request = request.bearer_auth(KEY).json(&json!({"model": "nope"}));
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}");
+            let opens = needs.is_empty()
+                || scopes.contains(&Scope::Any)
+                || needs.iter().any(|need| scopes.contains(need));
+            assert_eq!(
+                status != StatusCode::FORBIDDEN,
+                opens,
+                "{path} with {scopes:?}: {status}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_scope_is_named_in_the_format_of_the_api() {
+    let server = TestServer::start(|c| c.api_keys[0].scopes = vec![Scope::Mcp]).await;
+    let response = server.post("/v1/messages", &chat("model-a", false)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "permission_error");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("needs the scope chat"), "{message}");
+
+    let response = server.get("/v1/loras?model=model-a").await;
+    let body: Value = response.json().await.unwrap();
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.ends_with("scope images or videos"), "{message}");
 }
 
 #[tokio::test]

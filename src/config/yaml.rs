@@ -75,7 +75,7 @@ fn expand(text: &str, env: &impl Fn(&str) -> Option<String>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Api, Engine, LogFormat};
+    use crate::config::{Api, Engine, LogFormat, Scope};
 
     fn env(name: &str) -> Option<String> {
         match name {
@@ -180,6 +180,8 @@ mod tests {
         let key = &config.api_keys[0];
         assert_eq!(key.models, ["*"]);
         assert!(key.allow_model_fallback && key.openrouter_fallback && key.enabled);
+        assert_eq!(key.scopes, [Scope::Any]);
+        assert_eq!(key.expires_at, None);
     }
 
     #[test]

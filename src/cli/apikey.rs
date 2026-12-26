@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{table, time};
 use crate::{
-    db::{Db, Patch},
+    db::{Db, Patch, now_ms},
     keys,
     live::Live,
 };
@@ -28,6 +28,13 @@ pub enum Command {
         /// Maximum number of local slots the key may hold at once; unlimited when omitted
         #[arg(long)]
         max_slots: Option<u32>,
+        /// Routes the key may use, separated by commas: chat, responses, images, videos, comfyui,
+        /// mcp; all when omitted
+        #[arg(long, value_delimiter = ',')]
+        scopes: Option<Vec<String>>,
+        /// When the key stops working, such as 2027-01-01T00:00:00Z; never when omitted
+        #[arg(long)]
+        expires_at: Option<jiff::Timestamp>,
     },
     /// List all keys
     List,
@@ -44,6 +51,8 @@ impl Command {
                 openrouter_account,
                 openrouter_model,
                 max_slots,
+                scopes,
+                expires_at,
             } => {
                 let mut fields = Patch::new();
                 fields.insert("name".into(), json!(name));
@@ -58,6 +67,12 @@ impl Command {
                 }
                 if let Some(max_slots) = max_slots {
                     fields.insert("max_slots".into(), json!(max_slots));
+                }
+                if let Some(scopes) = scopes {
+                    fields.insert("scopes".into(), json!(scopes));
+                }
+                if let Some(end) = expires_at {
+                    fields.insert("expires_at".into(), json!(end.as_millisecond()));
                 }
                 let (id, key) = keys::create(live, None, fields).await?;
                 writeln!(out, "created {id}; this is the only time the key is shown:")?;
@@ -81,10 +96,12 @@ impl Command {
                             row.and_then(|r| r.key_prefix.clone())
                                 .map_or_else(|| "-".to_owned(), |prefix| prefix + "…"),
                             key.models.join(","),
-                            if key.is_enabled() {
+                            if !key.is_enabled() {
+                                "revoked"
+                            } else if key.is_valid(now_ms()) {
                                 "active"
                             } else {
-                                "revoked"
+                                "expired"
                             }
                             .to_owned(),
                             time(row.and_then(|r| r.last_used_at)),
@@ -113,7 +130,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{auth::api_key, config, db::testing::temp_db};
+    use crate::{
+        auth::api_key,
+        config::{self, Scope},
+        db::testing::temp_db,
+    };
 
     async fn setup() -> (Live, Db, TempDir) {
         let (db, dir) = temp_db().await;
@@ -137,6 +158,8 @@ mod tests {
             openrouter_account: account.map(str::to_owned),
             openrouter_model: Some("some/other".into()),
             max_slots: Some(2),
+            scopes: Some(vec!["chat".into(), "mcp".into()]),
+            expires_at: Some("2100-01-01T00:00:00Z".parse().unwrap()),
         }
     }
 
@@ -158,6 +181,8 @@ mod tests {
         assert_eq!(created.models, ["model-b"]);
         assert_eq!(created.openrouter_model.as_deref(), Some("some/other"));
         assert_eq!(created.max_slots, Some(2));
+        assert_eq!(created.scopes, [Scope::Chat, Scope::Mcp]);
+        assert_eq!(created.expires_at, Some(4_102_444_800_000));
 
         // The key itself is nowhere in the database files.
         for entry in fs::read_dir(dir.path()).unwrap() {
@@ -187,6 +212,18 @@ mod tests {
         let list = run(&live, &db, Command::List).await.unwrap();
         assert_eq!(list.matches("revoked").count(), 2, "{list}");
         assert!(list.contains(&key[..8]) && !list.contains(&key[..9]));
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_is_listed_as_such() {
+        let (db, dir) = temp_db().await;
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, include_str!("../../tests/fixtures/config.yaml")).unwrap();
+        let mut file = config::load(&path).unwrap();
+        file.api_keys[0].expires_at = Some(1);
+        let live = Live::load(&path, file, db.clone()).await.unwrap();
+        let list = run(&live, &db, Command::List).await.unwrap();
+        assert!(list.contains("expired"), "{list}");
     }
 
     #[tokio::test]

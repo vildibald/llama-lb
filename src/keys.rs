@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
     auth::api_key,
     config::{ApiKey, User},
-    db::{ApiKeyRow, Change, Patch, Stored},
+    db::{ApiKeyRow, Change, Patch, Stored, now_ms},
     live::{ChangeError, Live, Snapshot},
 };
 
@@ -177,6 +177,13 @@ fn check(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
             return Err(ChangeError::BadRequest(format!("{field} cannot be set")));
         }
     }
+    // Also catches seconds in place of milliseconds.
+    let end = fields.get("expires_at").and_then(Value::as_i64);
+    if end.is_some_and(|end| end <= now_ms()) {
+        return Err(ChangeError::BadRequest(
+            "expires_at must be in the future, in Unix milliseconds".to_owned(),
+        ));
+    }
     check_models(snapshot, fields)
 }
 
@@ -200,12 +207,14 @@ fn owner(stored: &Stored, id: i64) -> Result<User, ChangeError> {
 }
 
 /// What users may set for their own keys. The rest, which decides about costs, is up to admins.
-const OWN_FIELDS: [&str; 6] = [
+const OWN_FIELDS: [&str; 8] = [
     "name",
     "models",
     "max_slots",
     "allow_model_fallback",
     "openrouter_fallback",
+    "scopes",
+    "expires_at",
     "enabled",
 ];
 

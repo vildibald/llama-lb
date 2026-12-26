@@ -234,6 +234,8 @@ mod tests {
             openrouter_account: None,
             openrouter_model: None,
             max_slots: None,
+            scopes: None,
+            expires_at: None,
         }
         .run(&live, &db, &mut Vec::new())
         .await
@@ -358,6 +360,10 @@ mod tests {
             "some/other",
             "--max-slots",
             "2",
+            "--scopes",
+            "chat,images",
+            "--expires-at",
+            "2100-01-01T00:00:00Z",
         ])
         .unwrap();
         match cli.command {
@@ -367,6 +373,8 @@ mod tests {
                 openrouter_account,
                 openrouter_model,
                 max_slots,
+                scopes,
+                expires_at,
             }) => {
                 assert_eq!(name, "Phone");
                 assert_eq!(
@@ -376,6 +384,8 @@ mod tests {
                 assert_eq!(openrouter_account.as_deref(), Some("personal"));
                 assert_eq!(openrouter_model.as_deref(), Some("some/other"));
                 assert_eq!(max_slots, Some(2));
+                assert_eq!(scopes, Some(vec!["chat".to_owned(), "images".to_owned()]));
+                assert_eq!(expires_at.unwrap().as_millisecond(), 4_102_444_800_000);
             }
             _ => panic!("expected apikey create"),
         }

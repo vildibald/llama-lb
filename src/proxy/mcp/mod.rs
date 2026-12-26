@@ -42,7 +42,7 @@ use super::{
     videos,
 };
 use crate::{
-    config::{Api, Backend, Modality, Model},
+    config::{Api, Backend, Modality, Model, Scope},
     db::now_ms,
     error::ApiError,
     jobs,
@@ -72,7 +72,7 @@ async fn serve(State(app): State<Arc<App>>, request: Request) -> Response {
     if *app.shutdown.borrow() {
         return shutdown_error().response(Api::OpenAi);
     }
-    if let Err(error) = app.authenticate(request.headers()) {
+    if let Err(error) = app.authenticate(request.headers(), &[Scope::Mcp]) {
         return error.response(Api::OpenAi);
     }
     // Checks of the host protect servers without a password from other websites.
@@ -395,8 +395,8 @@ impl ServerHandler for Tools {
 impl Tools {
     fn caller(&self, context: &Context) -> Result<Caller, ApiError> {
         let parts = context.extensions.get::<Parts>();
-        self.app
-            .authenticate(&parts.ok_or(ApiError::Unauthorized)?.headers)
+        let headers = &parts.ok_or(ApiError::Unauthorized)?.headers;
+        self.app.authenticate(headers, &[Scope::Mcp])
     }
 
     /// Tells the client now and then that a tool is still at work, and stops the work when the
@@ -813,6 +813,22 @@ mod tests {
         assert_eq!(other["models"].as_array().unwrap().len(), 1);
         let refused = call(&server, OTHER, "generate_image", json!({"prompt": "x"})).await;
         assert!(failure(&refused).contains("no model"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn the_scope_of_the_server_is_enough_until_the_key_expires() {
+        let mock = Mock::start().await;
+        let server = server(&mock, |c| {
+            c.api_keys[0].scopes = vec![Scope::Mcp];
+            c.api_keys[0].expires_at = Some(now_ms() + 2000);
+        })
+        .await;
+        let result = call(&server, KEY, "generate_image", json!({"prompt": "x"})).await;
+        let link = data(&result)["url"].as_str().unwrap().to_owned();
+        let open = async || server.http.get(&link).send().await.unwrap().status();
+        assert_eq!(open().await, 200);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert_eq!(open().await, 403);
     }
 
     #[tokio::test]

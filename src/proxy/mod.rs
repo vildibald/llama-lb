@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 
 use self::forward::{Endpoint, new_id};
 use crate::{
-    config::Api,
+    config::{Api, Scope},
     db::{
         ConversationState, Db, NewConversation, NewConversationItem, ResponseState,
         is_constraint_error,
@@ -153,7 +153,7 @@ fn endpoint(
 
 /// Lists the models and aliases the key may use.
 async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let caller = match app.authenticate(&headers) {
+    let caller = match app.authenticate(&headers, &[]) {
         Ok(caller) => caller,
         Err(error) => return error.response(Api::OpenAi),
     };
@@ -189,7 +189,7 @@ where
     F: FnOnce(Caller) -> Fut + Send,
     Fut: Future<Output = Result<Value, ApiError>> + Send,
 {
-    let caller = match app.authenticate(headers) {
+    let caller = match app.authenticate(headers, &[Scope::Responses]) {
         Ok(caller) => caller,
         Err(error) => return error.response(Api::Responses),
     };

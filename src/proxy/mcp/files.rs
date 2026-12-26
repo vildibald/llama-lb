@@ -16,7 +16,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{Api, Secret},
+    config::{Api, Scope, Secret},
     crypto::Keys,
     db::now_ms,
     error::ApiError,
@@ -150,14 +150,16 @@ fn open(keys: &Keys, token: &str, now: i64) -> Option<Link> {
     (link.expires > now).then_some(link)
 }
 
-/// The link and the API key it was made for, which may have been disabled since.
+/// The link and the API key it was made for, which may have been disabled or have expired since.
 fn check(app: &App, token: &str) -> Result<(Link, Caller), ApiError> {
     let refused = || ApiError::Forbidden("this link is not valid or has expired".to_owned());
-    let link = open(&app.live.keys, token, now_ms()).ok_or_else(refused)?;
+    let now = now_ms();
+    let link = open(&app.live.keys, token, now).ok_or_else(refused)?;
     let snapshot = app.live.snapshot();
     let mut keys = snapshot.config().api_keys.iter();
     let key = keys
-        .find(|key| key.id == link.api_key_id && key.is_enabled())
+        .find(|key| key.id == link.api_key_id)
+        .filter(|key| key.is_valid(now) && key.has_scope(&[Scope::Mcp]))
         .cloned()
         .ok_or_else(refused)?;
     Ok((link, Caller { snapshot, key }))
