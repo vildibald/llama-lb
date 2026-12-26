@@ -1403,8 +1403,7 @@
         "type": "object",
         "description": "OpenAI image edit request in JSON form, passed through to the backend.",
         "required": [
-          "model",
-          "prompt"
+          "model"
         ],
         "additionalProperties": true,
         "properties": {
@@ -1415,8 +1414,14 @@
             "type": "string"
           },
           "image": {
-            "type": "string",
-            "description": "The image to edit, as a URL or data URI."
+            "type": [
+              "string",
+              "array"
+            ],
+            "description": "One image, or an array of images, as URLs or data URIs.",
+            "items": {
+              "type": "string"
+            }
           },
           "mask": {
             "type": "string",
@@ -1435,8 +1440,46 @@
         "type": "object",
         "description": "OpenAI image edit request as multipart/form-data, passed through to the backend.",
         "required": [
+          "model"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "format": "binary"
+          },
+          "mask": {
+            "type": "string",
+            "format": "binary"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "size": {
+            "type": "string"
+          },
+          "image[]": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "binary"
+            },
+            "description": "Repeated parts for multiple images."
+          }
+        }
+      },
+      "ImageMaskForm": {
+        "type": "object",
+        "description": "Cuts out the subject of an image as multipart/form-data (Radiance only). The mask is the result, not an input.",
+        "required": [
           "model",
-          "prompt",
           "image"
         ],
         "additionalProperties": true,
@@ -1444,56 +1487,11 @@
           "model": {
             "type": "string"
           },
-          "prompt": {
-            "type": "string"
-          },
           "image": {
             "type": "string",
             "format": "binary"
           },
-          "mask": {
-            "type": "string",
-            "format": "binary"
-          },
-          "n": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "size": {
-            "type": "string"
-          }
-        }
-      },
-      "ImageMaskForm": {
-        "type": "object",
-        "description": "OpenAI image mask request as multipart/form-data, passed through to the backend.",
-        "required": [
-          "model",
-          "prompt",
-          "image",
-          "mask"
-        ],
-        "additionalProperties": true,
-        "properties": {
-          "model": {
-            "type": "string"
-          },
           "prompt": {
-            "type": "string"
-          },
-          "image": {
-            "type": "string",
-            "format": "binary"
-          },
-          "mask": {
-            "type": "string",
-            "format": "binary"
-          },
-          "n": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "size": {
             "type": "string"
           }
         }
@@ -1554,7 +1552,11 @@
             "type": "string"
           },
           "seconds": {
-            "type": "number"
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Duration in seconds; engines accept a number or a numeric string."
           },
           "size": {
             "type": "string"
@@ -1581,7 +1583,11 @@
             "type": "string"
           },
           "seconds": {
-            "type": "number"
+            "type": [
+              "number",
+              "string"
+            ],
+            "description": "Duration in seconds; engines accept a number or a numeric string."
           },
           "size": {
             "type": "string"
@@ -1732,12 +1738,12 @@
       },
       "ResponsesRequest": {
         "type": "object",
-        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback (input_tokens and compact are local only). Storage is off for initial requests unless `store: true`, `background: true`, or the request is a continuation (`previous_response_id` or a conversation with stored history).",
+        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback (input_tokens and compact are local only). Storage defaults on for continuations (any `previous_response_id` or `conversation` selector) and for `background` requests; initial requests are stateless unless `store: true`.",
         "additionalProperties": true,
         "properties": {
           "model": {
             "type": "string",
-            "description": "Required for initial requests; omitted on continuations, where it is inherited from the stored response or conversation."
+            "description": "Required unless continuing a stored response (`previous_response_id`, or a conversation with stored history); a conversation with no stored response still needs it."
           },
           "input": {
             "description": "Required for initial requests; on continuations an omitted input is treated as an empty array."
@@ -1871,17 +1877,23 @@
       "InputTokensRequest": {
         "type": "object",
         "description": "Counts the input tokens of a Responses API request without running it.",
-        "required": [
-          "model",
-          "input"
-        ],
         "additionalProperties": true,
         "properties": {
           "model": {
-            "type": "string"
+            "type": "string",
+            "description": "Required unless continuing a stored response (`previous_response_id`, or a conversation with stored history)."
           },
           "input": {
-            "description": "A string, or an array of input items."
+            "description": "Required unless continuing a stored response; an omitted input is treated as an empty array."
+          },
+          "previous_response_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "description": "A conversation id, or an object with an id; null means none."
           }
         }
       },
@@ -2029,6 +2041,27 @@
               }
             },
             "additionalProperties": true
+          }
+        }
+      },
+      "ImageMaskRequest": {
+        "type": "object",
+        "description": "Cuts out the subject of an image (Radiance only). The mask is the result, not an input.",
+        "required": [
+          "model",
+          "image"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "description": "The image to cut out, as a URL or data URI."
+          },
+          "prompt": {
+            "type": "string"
           }
         }
       }
@@ -2389,7 +2422,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ImageEditRequest"
+                "$ref": "#/components/schemas/ImageMaskRequest"
               }
             },
             "multipart/form-data": {
@@ -2663,9 +2696,12 @@
             "$ref": "#/components/responses/ClientNotFound"
           },
           "502": {
-            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached (or, for DELETE, the local record cannot be removed). The body is the backend's in the first case and a llama-lb error in the second."
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached, the job cannot be looked up in the local database or the local record cannot be removed. The body is the backend's in the first case and a llama-lb error in the second."
           },
           "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "504": {
             "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
@@ -2729,9 +2765,12 @@
             "$ref": "#/components/responses/ClientNotFound"
           },
           "502": {
-            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached. The body is the backend's in the first case and a llama-lb error in the second."
+            "description": "Forwarded from the backend when the backend answers with 502, or generated by llama-lb when the backend cannot be reached, the job cannot be looked up in the local database. The body is the backend's in the first case and a llama-lb error in the second."
           },
           "503": {
+            "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
+          },
+          "504": {
             "description": "Forwarded from the backend: this operation talks to the backend directly, so the status and body are the backend's, not a llama-lb error."
           }
         }
@@ -3603,6 +3642,9 @@
           },
           "400": {
             "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       }
@@ -3895,6 +3937,9 @@
           },
           "400": {
             "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
           }
         }
       },
