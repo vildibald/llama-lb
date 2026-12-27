@@ -43,7 +43,7 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ## Tests with real engines
 
-`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp`, `make test-e2e-comfyui` and `make test-e2e-wan2gp` run only one of the tests.
+`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp`, `test-e2e-radiance`, `test-e2e-basalt`, `test-e2e-strata`, `test-e2e-comfyui` and `test-e2e-wan2gp` run only one of the tests.
 
 ### llama.cpp
 
@@ -54,6 +54,25 @@ The first run downloads about 3 GB. After that, it takes about half a minute on 
 - llama.cpp and the model are pinned in `e2e/llamacpp/Dockerfile`.
 - The model is in the image `llama-lb-e2e-llamacpp`. `docker rmi llama-lb-e2e-llamacpp` and `docker builder prune` delete it; the latter also deletes the build cache of other images.
 - llama.cpp has no `/v1/responses/compact`, so that is not tested. Pictures and audio are not tested either.
+
+### Radiance
+
+`make test-e2e-radiance` tests the text APIs in the same way with Radiance on its CPU kernels and Qwen3.5 0.8B, and [images](media.md) with Real-ESRGAN, which makes a picture larger.
+
+The first run downloads about 2.5 GB. After that, it takes about a minute and a quarter on a laptop with 8 cores, and up to 4 GB of memory.
+
+- Radiance and the models are pinned in `e2e/radiance/Dockerfile`. The models are in the image `llama-lb-e2e-radiance`.
+- The model for text is not quantised, because Radiance has some kernels for quantised ones only for GPUs. The kernels for GPUs are not tested.
+- Making pictures from a text, videos, `/v1/images/mask` and `/v1/loras` are not tested, because the models are too large for a CPU or have to be converted first.
+
+### Basalt and Strata
+
+Both engines need a GPU. So `make test-e2e-basalt` and `make test-e2e-strata` run their real servers with the scripted engines from their own tests. These speak the protocol of the real ones, but their answers are fixed. The tests cover the APIs, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, a wrong key of the backend, and what happens while the model is unloaded. They cannot find mistakes of a model or of the real engines.
+
+Each image takes about 0.5 GB of disk space, and no model is downloaded. After the first run, each test takes less than half a minute.
+
+- The servers are pinned in `e2e/basalt/Dockerfile` and `e2e/strata/Dockerfile`. After an update, `start.py` next to it may need a change too, because it uses their test code.
+- Tool calls and pictures are not tested.
 
 ### ComfyUI
 

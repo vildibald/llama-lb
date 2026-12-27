@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools generate check-generated lint fmt test load-test test-e2e test-e2e-llamacpp test-e2e-comfyui test-e2e-wan2gp coverage build release run run-release run-dev docker clean distclean
+.PHONY: all tools generate check-generated lint fmt test load-test test-e2e test-e2e-llamacpp test-e2e-comfyui test-e2e-wan2gp test-e2e-radiance test-e2e-basalt test-e2e-strata coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -41,8 +41,8 @@ test:
 load-test:
 	$(CARGO) test --release load_test -- --ignored --nocapture
 
-# Real engines in containers, on the CPU: needs Docker and downloads models, see docs/building.md.
-test-e2e: test-e2e-llamacpp test-e2e-comfyui test-e2e-wan2gp
+# Real engines in containers, without a GPU: needs Docker and downloads models, see docs/building.md.
+test-e2e: test-e2e-llamacpp test-e2e-radiance test-e2e-basalt test-e2e-strata test-e2e-comfyui test-e2e-wan2gp
 
 test-e2e-llamacpp:
 	docker build -t llama-lb-e2e-llamacpp e2e/llamacpp
@@ -55,6 +55,18 @@ test-e2e-comfyui:
 test-e2e-wan2gp:
 	docker build -t llama-lb-e2e-wan2gp e2e/wan2gp
 	$(CARGO) test wan2gp_e2e -- --ignored --nocapture
+
+test-e2e-radiance:
+	docker build -t llama-lb-e2e-radiance e2e/radiance
+	$(CARGO) test radiance_e2e -- --ignored --nocapture
+
+test-e2e-basalt:
+	docker build -t llama-lb-e2e-basalt e2e/basalt
+	$(CARGO) test basalt_e2e -- --ignored --nocapture
+
+test-e2e-strata:
+	docker build -t llama-lb-e2e-strata e2e/strata
+	$(CARGO) test strata_e2e -- --ignored --nocapture
 
 coverage:
 	$(CARGO) llvm-cov --summary-only

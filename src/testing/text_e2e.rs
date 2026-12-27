@@ -1,0 +1,303 @@
+//! What the end-to-end tests with engines for text share.
+//!
+//! Models may word their answers in any way, and some engines have fixed ones, so mostly their
+//! structure is checked.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep};
+
+use super::{
+    TestServer,
+    e2e::{json, logged},
+    eventually,
+};
+use crate::{
+    config::{Api, Engine, Secret},
+    db::LogEntry,
+    health,
+};
+
+/// The status of a request whose client has gone.
+const CLIENT_CLOSED: i64 = 499;
+
+/// An engine that serves a text model.
+#[derive(Clone, Copy)]
+pub struct TextEngine<'a> {
+    pub engine: Engine,
+    pub url: &'a str,
+    pub key: &'a str,
+    pub model: &'a str,
+    pub slots: u32,
+}
+
+impl TextEngine<'_> {
+    /// llama-lb with the engine as the only backend, of model-a.
+    pub async fn server(&self) -> TestServer {
+        TestServer::start(|c| {
+            c.routing.model_fallback = false;
+            c.routing.openrouter_fallback = false;
+            c.routing.queue_wait_ms = 120_000;
+            c.backends.truncate(1);
+            let backend = &mut c.backends[0];
+            self.url.clone_into(&mut backend.base_url);
+            backend.engine = self.engine;
+            backend.api = vec![Api::OpenAi, Api::Anthropic, Api::Responses];
+            backend.slots = self.slots;
+            backend.upstream_model = Some(self.model.into());
+            backend.api_key = Some(Secret::new(self.key));
+        })
+        .await
+    }
+
+    pub async fn get(&self, path: &str) -> reqwest::Response {
+        let request = reqwest::Client::new().get(format!("{}{path}", self.url));
+        request.bearer_auth(self.key).send().await.unwrap()
+    }
+
+    /// Loads or unloads the model, with the path of Basalt and Strata.
+    pub async fn control(&self, path: &str) {
+        let request = reqwest::Client::new().post(format!("{}{path}", self.url));
+        let request = request.bearer_auth(self.key).json(&json!({}));
+        json(request.send().await.unwrap(), 200).await;
+    }
+}
+
+/// A question with a predictable answer, in the format of chats and messages. Streams ask it in other
+/// words, because an engine that remembers the whole prompt has no speed to report.
+pub fn question(stream: bool) -> Value {
+    let content = if stream {
+        "Name the capital of France."
+    } else {
+        "What is the capital of France?"
+    };
+    json!({
+        "model": "model-a", "stream": stream, "temperature": 0, "max_tokens": 64,
+        "messages": [{"role": "user", "content": content}],
+    })
+}
+
+/// A chat whose answer only ends at `max_tokens`. The engine of Basalt's tests looks for the word.
+fn long_chat(stream: bool, max_tokens: u32) -> Value {
+    let mut body = question(stream);
+    body["messages"][0]["content"] = json!("LONGREPLY: tell me a long story.");
+    body["max_tokens"] = json!(max_tokens);
+    body["ignore_eos"] = json!(true);
+    body
+}
+
+/// The events of a stream, without the `[DONE]` of the OpenAI format.
+pub async fn events(server: &TestServer, path: &str, body: &Value) -> Vec<Value> {
+    let response = server.post(path, body).await;
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    let data = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    data.filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}
+
+/// The texts at a JSON pointer in all events, joined.
+pub fn joined(events: &[Value], pointer: &str) -> String {
+    let texts = events.iter().filter_map(|event| event.pointer(pointer));
+    texts.filter_map(Value::as_str).collect()
+}
+
+/// The engines report their token counts in all formats, and the speeds in some.
+pub fn check_numbers(entry: &LogEntry, has_speeds: bool) {
+    assert_eq!(entry.status, 200, "{entry:?}");
+    assert!(entry.prompt_tokens > Some(0), "{entry:?}");
+    assert!(entry.completion_tokens > Some(0), "{entry:?}");
+    assert_eq!(entry.ttft_ms.is_some(), entry.stream, "{entry:?}");
+    if has_speeds {
+        assert_eq!(entry.metric_source, "engine", "{entry:?}");
+        assert!(entry.prefill_tps > Some(0.0), "{entry:?}");
+        assert!(entry.tg_tps > Some(0.0), "{entry:?}");
+    }
+}
+
+/// Checks the backend now and returns whether it is up.
+pub async fn is_up(server: &TestServer) -> bool {
+    let snapshot = server.app.live.snapshot();
+    let (backend, pool) = snapshot.backends().next().unwrap();
+    health::check(&server.app, backend, pool).await;
+    !pool.health.is_down()
+}
+
+pub async fn is_healthy(server: &TestServer) {
+    assert!(is_up(server).await);
+    let models = json(server.get("/v1/models").await, 200).await;
+    let mut models = models["data"].as_array().unwrap().iter();
+    assert!(models.any(|model| model["id"] == "model-a"));
+}
+
+/// The answers have to contain `expected`.
+pub async fn chats(server: &TestServer, last: &mut Option<i64>, expected: &str) {
+    let path = "/v1/chat/completions";
+    let answer = json(server.post(path, &question(false)).await, 200).await;
+    let text = answer["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(text.contains(expected), "{answer}");
+    check_numbers(&logged(server, last).await, true);
+
+    let events = events(server, path, &question(true)).await;
+    let text = joined(&events, "/choices/0/delta/content");
+    assert!(text.contains(expected), "{events:?}");
+    check_numbers(&logged(server, last).await, true);
+}
+
+pub async fn completes_texts(
+    server: &TestServer,
+    last: &mut Option<i64>,
+    expected: &str,
+    has_speeds: bool,
+) {
+    let path = "/v1/completions";
+    let mut body = json!({
+        "model": "model-a", "prompt": "The capital of France is", "temperature": 0,
+        "max_tokens": 6,
+    });
+    let answer = json(server.post(path, &body).await, 200).await;
+    let text = answer["choices"][0]["text"].as_str().unwrap();
+    assert!(text.contains(expected), "{answer}");
+    check_numbers(&logged(server, last).await, has_speeds);
+
+    body["stream"] = json!(true);
+    let events = events(server, path, &body).await;
+    let text = joined(&events, "/choices/0/text");
+    assert!(text.contains(expected), "{events:?}");
+    check_numbers(&logged(server, last).await, has_speeds);
+}
+
+pub async fn answers_messages(
+    server: &TestServer,
+    last: &mut Option<i64>,
+    expected: &str,
+    has_speeds: bool,
+) {
+    let path = "/v1/messages";
+    let answer = json(server.post(path, &question(false)).await, 200).await;
+    let mut parts = answer["content"].as_array().unwrap().iter();
+    let text = parts.find_map(|part| part["text"].as_str()).unwrap();
+    assert!(text.contains(expected), "{answer}");
+    let entry = logged(server, last).await;
+    check_numbers(&entry, has_speeds);
+
+    let events = events(server, path, &question(true)).await;
+    let text = joined(&events, "/delta/text");
+    assert!(text.contains(expected), "{events:?}");
+    assert_eq!(events.last().unwrap()["type"], "message_stop");
+    check_numbers(&logged(server, last).await, has_speeds);
+
+    let body = json!({"model": "model-a", "messages": question(false)["messages"]});
+    let count = server.post("/v1/messages/count_tokens", &body).await;
+    let count = json(count, 200).await;
+    assert_eq!(count["input_tokens"].as_i64(), entry.prompt_tokens);
+}
+
+/// The engines store no responses, so llama-lb has to send the history. `expected` is in the answer to
+/// what the name was, which is Zelda.
+pub async fn answers_responses(server: &TestServer, last: &mut Option<i64>, expected: &str) {
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "input": "My name is Zelda. Say hello.", "temperature": 0,
+        "max_output_tokens": 48, "store": true,
+    });
+    let answer = json(server.post(path, &body).await, 200).await;
+    let first = logged(server, last).await;
+    check_numbers(&first, false);
+
+    body["previous_response_id"] = answer["id"].clone();
+    body["input"] = json!("What is my name?");
+    body["stream"] = json!(true);
+    let events = events(server, path, &body).await;
+    let text = joined(&events, "/delta");
+    assert!(text.contains(expected), "{events:?}");
+    let second = logged(server, last).await;
+    check_numbers(&second, false);
+    assert!(second.prompt_tokens > first.prompt_tokens, "{second:?}");
+}
+
+pub async fn counts_tokens_of_responses(server: &TestServer) {
+    let body = json!({"model": "model-a", "input": "hi"});
+    let count = server.post("/v1/responses/input_tokens", &body).await;
+    let count = json(count, 200).await;
+    assert!(count["input_tokens"].as_u64() > Some(0), "{count}");
+}
+
+pub async fn reports_progress_if_asked(server: &TestServer) {
+    for asked in [false, true] {
+        let mut body = question(true);
+        // Long enough for Strata, and different from the start, so that no engine remembers it.
+        let words = "word ".repeat(100);
+        body["messages"][0]["content"] = json!(format!("{asked}: {words}"));
+        body["max_tokens"] = json!(4);
+        if asked {
+            body["return_progress"] = json!(true);
+        }
+        let events = events(server, "/v1/chat/completions", &body).await;
+        let mut progress = events.iter().map(|event| &event["prompt_progress"]);
+        let shown = progress.any(|progress| progress["total"].as_u64() > Some(0));
+        assert_eq!(shown, asked, "{events:?}");
+    }
+}
+
+pub async fn queues_for_a_slot(server: &TestServer, slots: u32) {
+    let body = long_chat(false, 24);
+    let requests = (0..3 * slots).map(|_| server.post("/v1/chat/completions", &body));
+    let mut answers = Box::pin(futures::future::join_all(requests));
+    let mut most = 0;
+    let answers = loop {
+        tokio::select! {
+            answers = &mut answers => break answers,
+            () = sleep(Duration::from_millis(5)) => most = most.max(server.in_flight()),
+        }
+    };
+    assert_eq!(most, slots);
+    for answer in answers {
+        json(answer, 200).await;
+    }
+    eventually(|| server.in_flight() == 0).await;
+}
+
+/// `running` asks the engine how many requests it is working on.
+pub async fn stops_when_the_client_leaves(
+    server: &TestServer,
+    last: &mut Option<i64>,
+    running: impl AsyncFn() -> u64,
+) {
+    // Would take minutes, or half of one with the engines of tests.
+    let body = long_chat(true, 4000);
+    let mut response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), 200);
+    response.chunk().await.unwrap().unwrap();
+    assert_eq!(server.in_flight(), 1);
+    assert_eq!(running().await, 1);
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+    let begin = Instant::now();
+    while running().await > 0 {
+        assert!(begin.elapsed() < Duration::from_secs(10), "still running");
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(logged(server, last).await.status, CLIENT_CLOSED);
+}
+
+/// The engine's own message about the key must not reach the client.
+pub async fn hides_a_wrong_key(engine: &TextEngine<'_>) {
+    let key = "a-wrong-key-0123456789";
+    let server = TextEngine { key, ..*engine }.server().await;
+    let count = json!({"model": "model-a", "messages": question(false)["messages"]});
+    for (path, body) in [
+        ("/v1/chat/completions", question(false)),
+        ("/v1/chat/completions", question(true)),
+        ("/v1/messages", question(false)),
+        ("/v1/messages/count_tokens", count),
+        ("/v1/responses", json!({"model": "model-a", "input": "hi"})),
+    ] {
+        let answer = json(server.post(path, &body).await, 502).await;
+        let text = answer.to_string().to_lowercase();
+        assert!(!text.contains("api key"), "{answer}");
+    }
+}

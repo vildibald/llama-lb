@@ -1,0 +1,13 @@
+server:
+  host: 0.0.0.0
+  port: 8000
+  api-key-env: RADIANCE_API_KEY
+models:
+  qwen:
+    model: /models/qwen
+    max-num-seqs: 2
+    max-model-len: 8192
+    # Short answers. A request can still ask for it.
+    chat-template-kwargs: {"enable_thinking": false}
+  esrgan:
+    model: /models/esrgan.rad

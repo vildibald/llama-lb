@@ -249,7 +249,7 @@ async fn sends_events(server: &TestServer, last: &mut Option<i64>) {
 
 /// With a low strength, the result has to look like the picture.
 async fn starts_from_a_picture(server: &TestServer, last: &mut Option<i64>) {
-    let name = upload(server, "start.png", gradient()).await;
+    let name = upload(server, "start.png", gradient(SIZE)).await;
     let mut workflow = workflow(30, 4);
     let without = run(server, workflow.clone(), last).await;
     workflow["1"] = json!({"class_type": "LoadImage", "inputs": {"image": name}});
@@ -258,7 +258,7 @@ async fn starts_from_a_picture(server: &TestServer, last: &mut Option<i64>) {
     }});
     workflow["3"]["inputs"]["denoise"] = json!(0.25);
     let with = run(server, workflow, last).await;
-    let [without, with] = [without, with].map(|picture| difference(&gradient(), &picture));
+    let [without, with] = [without, with].map(|picture| difference(&gradient(SIZE), &picture));
     println!("difference: {with:.1}, without the picture {without:.1}");
     assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
 }

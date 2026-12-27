@@ -106,9 +106,9 @@ pub fn difference(a: &[u8], b: &[u8]) -> f64 {
 }
 
 /// A picture to start from.
-pub fn gradient() -> Vec<u8> {
-    let shade = |value: u32| u8::try_from(value).unwrap();
-    let picture = RgbImage::from_fn(SIZE, SIZE, |x, y| Rgb([shade(x), shade(y), 128]));
+pub fn gradient(size: u32) -> Vec<u8> {
+    let shade = |value: u32| u8::try_from(value * 256 / size).unwrap();
+    let picture = RgbImage::from_fn(size, size, |x, y| Rgb([shade(x), shade(y), 128]));
     let mut png = Cursor::new(Vec::new());
     picture.write_to(&mut png, ImageFormat::Png).unwrap();
     png.into_inner()
