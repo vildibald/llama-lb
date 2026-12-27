@@ -120,4 +120,6 @@ For clients of ComfyUI, llama-lb can also pass the work to [WanGP](wan2gp.md#com
 
 The browser interface of ComfyUI is not available through llama-lb.
 
+`make test-e2e-comfyui` tests most of this with a real ComfyUI: [what it covers](building.md#comfyui).
+
 **API keys that share a server are not fully separated.** ComfyUI has one folder for all files, so a client that guesses a name can read or overwrite the files of others. A workflow can also do whatever the installed nodes allow. Give access only to people you trust with the server, or use a server and a model name for each group, and limit the keys with `models`.

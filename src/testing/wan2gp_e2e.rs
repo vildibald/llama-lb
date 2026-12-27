@@ -1,12 +1,8 @@
 //! An end-to-end test with the real `WanGP`, started by `make test-e2e-wan2gp`. `e2e/wan2gp` has its image.
 
-use std::{
-    io::Cursor,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use image::{ImageFormat, Rgb, RgbImage};
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use testcontainers::{
@@ -17,7 +13,7 @@ use testcontainers::{
 
 use super::{
     KEY, TestServer,
-    e2e::{json, print_log, ready, step},
+    e2e::{SIZE, check_picture, difference, gradient, json, print_log, ready, step},
 };
 use crate::{
     auth::api_key,
@@ -39,7 +35,6 @@ const EDITS: &str = "vace_1.3B";
 const FROM_PICTURES: &str = "t2v_1.3B_pictures";
 /// Without a GPU, and with a download the first time.
 const PATIENCE: Duration = Duration::from_mins(60);
-const SIZE: u32 = 256;
 
 async fn start(key: &str) -> ContainerAsync<GenericImage> {
     let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/integrations/wan2gp");
@@ -90,15 +85,6 @@ async fn server(url: &str, key: &str) -> TestServer {
     .await
 }
 
-/// Broken arithmetic gives a picture of one colour, so there have to be several.
-fn check_picture(data: &[u8]) {
-    let picture = image::load_from_memory(data).unwrap().to_luma8();
-    assert_eq!(picture.dimensions(), (SIZE, SIZE));
-    let darkest = picture.iter().min().unwrap();
-    let brightest = picture.iter().max().unwrap();
-    assert!(brightest - darkest > 20, "{darkest} to {brightest}");
-}
-
 fn check_pictures(answer: &Value, count: usize) -> Vec<Vec<u8>> {
     let pictures = answer["data"].as_array().unwrap();
     assert_eq!(pictures.len(), count);
@@ -108,27 +94,6 @@ fn check_pictures(answer: &Value, count: usize) -> Vec<Vec<u8>> {
         check_picture(picture);
     }
     pictures
-}
-
-/// The mean difference between two pictures, of 255 at most.
-fn difference(a: &[u8], b: &[u8]) -> f64 {
-    let [a, b] = [a, b].map(|data| image::load_from_memory(data).unwrap().to_rgb8());
-    assert_eq!(a.dimensions(), b.dimensions());
-    let sum: u32 = a
-        .iter()
-        .zip(b.iter())
-        .map(|(a, b)| u32::from(a.abs_diff(*b)))
-        .sum();
-    f64::from(sum) / f64::from(SIZE * SIZE * 3)
-}
-
-/// A picture to start from.
-fn gradient() -> Vec<u8> {
-    let shade = |value: u32| u8::try_from(value).unwrap();
-    let picture = RgbImage::from_fn(SIZE, SIZE, |x, y| Rgb([shade(x), shade(y), 128]));
-    let mut png = Cursor::new(Vec::new());
-    picture.write_to(&mut png, ImageFormat::Png).unwrap();
-    png.into_inner()
 }
 
 fn first_frame() -> Part {
@@ -347,7 +312,7 @@ async fn refuses_what_it_cannot_do(server: &TestServer, url: &str) {
 async fn wan2gp_e2e() {
     let key = api_key::generate();
     let container = start(&key).await;
-    let url = ready(&container, PORT, &key).await;
+    let url = ready(&container, PORT, "/health", &key).await;
     let health = reqwest::get(format!("{url}/health")).await.unwrap();
     assert_eq!(health.status(), 401);
 
