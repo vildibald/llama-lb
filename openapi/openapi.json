@@ -778,10 +778,630 @@
           }
         }
       },
-      "Patch": {
+      "BackendCreate": {
         "type": "object",
-        "additionalProperties": true,
-        "description": "Fields to set. A null value clears the field. The id field cannot be changed."
+        "description": "A new backend.",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "model",
+          "base_url",
+          "slots"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "description": "Name of the model it serves, which has to exist."
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Starts with http:// or https://."
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model's name on the backend; null means the same name."
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "api": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientApi"
+            },
+            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it.",
+            "default": [
+              "openai",
+              "anthropic"
+            ]
+          },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain. Empty: as the model says, or else the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            },
+            "default": []
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain. Empty: as the model says, or else the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            },
+            "default": []
+          },
+          "engine": {
+            "$ref": "#/components/schemas/Engine",
+            "default": "generic"
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key itself, in plain text. It is stored encrypted, and answers mask it. Null or empty means none, also when the YAML file has one."
+          },
+          "health_path": {
+            "type": "string",
+            "description": "Starts with a slash.",
+            "default": "/health"
+          }
+        }
+      },
+      "BackendUpdate": {
+        "type": "object",
+        "description": "Changes of a backend. Fields that are missing stay as they are. The id cannot be changed.",
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Name of the model it serves, which has to exist."
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Starts with http:// or https://."
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model's name on the backend; null means the same name."
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "api": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientApi"
+            },
+            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it."
+          },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain. Empty: as the model says, or else the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            }
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain. Empty: as the model says, or else the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            }
+          },
+          "engine": {
+            "$ref": "#/components/schemas/Engine"
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key itself, in plain text. It is stored encrypted, and answers mask it. Null or empty means none, also when the YAML file has one."
+          },
+          "health_path": {
+            "type": "string",
+            "description": "Starts with a slash."
+          }
+        }
+      },
+      "ModelCreate": {
+        "type": "object",
+        "description": "A new model.",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The name clients send; also the model's id."
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "fallback_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Models to fall back to, in order. Empty: any other model, most free slots first.",
+            "default": []
+          },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain, for backends without their own `input`. Empty: the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            },
+            "default": []
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain, for backends without their own `output`. Empty: the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            },
+            "default": []
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "A disabled model is not offered to clients."
+          },
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Largest context window, for client setup scripts. Unset: the client's default."
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Largest output, for client setup scripts. Unset: the client's default."
+          },
+          "reasoning_efforts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "description": "Reasoning efforts a client may ask for.",
+            "default": []
+          },
+          "default_reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              null
+            ],
+            "description": "The effort client setup scripts choose by default; must be in reasoning_efforts."
+          }
+        }
+      },
+      "ModelUpdate": {
+        "type": "object",
+        "description": "Changes of a model. Fields that are missing stay as they are. The name is its id and cannot be changed.",
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fallback_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Models to fall back to, in order. Empty: any other model, most free slots first."
+          },
+          "input": {
+            "type": "array",
+            "description": "What requests may contain, for backends without their own `input`. Empty: the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            }
+          },
+          "output": {
+            "type": "array",
+            "description": "What answers may contain, for backends without their own `output`. Empty: the preset of the engine.",
+            "items": {
+              "$ref": "#/components/schemas/Modality"
+            }
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "A disabled model is not offered to clients."
+          },
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Largest context window, for client setup scripts. Unset: the client's default."
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Largest output, for client setup scripts. Unset: the client's default."
+          },
+          "reasoning_efforts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "description": "Reasoning efforts a client may ask for."
+          },
+          "default_reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              null
+            ],
+            "description": "The effort client setup scripts choose by default; must be in reasoning_efforts."
+          }
+        }
+      },
+      "OpenRouterAccountCreate": {
+        "type": "object",
+        "description": "A new OpenRouter account.",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "api_key",
+          "default_model"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "api_key": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The key itself, in plain text. It is stored encrypted, and answers mask it. An account cannot be without one."
+          },
+          "default_model": {
+            "type": "string"
+          }
+        }
+      },
+      "OpenRouterAccountUpdate": {
+        "type": "object",
+        "description": "Changes of an OpenRouter account. Fields that are missing stay as they are. The id cannot be changed.",
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The key itself, in plain text. It is stored encrypted, and answers mask it. An account cannot be without one."
+          },
+          "default_model": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiKeyCreate": {
+        "type": "object",
+        "description": "A new API key. Its id is made from the name.",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ],
+            "description": "Names of the models the key may use; `*` allows all."
+          },
+          "openrouter_account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Id of an OpenRouter account; null means the default account."
+          },
+          "openrouter_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null means the account's default model."
+          },
+          "openrouter_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "allow_model_fallback": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots the key may hold at once; null means no limit."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "default": [
+              "*"
+            ],
+            "description": "The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the user the key belongs to; null means none. Keys of the YAML file cannot belong to one."
+          }
+        }
+      },
+      "ApiKeyUpdate": {
+        "type": "object",
+        "description": "Changes of an API key. Fields that are missing stay as they are. The id cannot be changed, and stays the same when the name changes.",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the models the key may use; `*` allows all."
+          },
+          "openrouter_account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Id of an OpenRouter account; null means the default account."
+          },
+          "openrouter_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null means the account's default model."
+          },
+          "openrouter_fallback": {
+            "type": "boolean"
+          },
+          "allow_model_fallback": {
+            "type": "boolean"
+          },
+          "max_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many local slots the key may hold at once; null means no limit."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "description": "The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the user the key belongs to; null means none. Keys of the YAML file cannot belong to one."
+          }
+        }
+      },
+      "SettingsUpdate": {
+        "type": "object",
+        "description": "Changes of global settings, by section. Sections and fields that are missing stay as they are.",
+        "additionalProperties": false,
+        "properties": {
+          "routing": {
+            "type": "object",
+            "description": "How requests find a backend.",
+            "additionalProperties": false,
+            "properties": {
+              "max_attempts": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many backends a request is tried on when connecting fails."
+              },
+              "queue_wait_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How long to wait for a free slot before falling back to OpenRouter."
+              },
+              "session_affinity": {
+                "type": "boolean",
+                "description": "Whether the requests of a session go to the same backend while it is up."
+              },
+              "affinity_wait_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How long a session waits for a free slot on its own backend before it uses another one."
+              },
+              "model_fallback": {
+                "type": "boolean"
+              },
+              "openrouter_fallback": {
+                "type": "boolean"
+              }
+            }
+          },
+          "health": {
+            "type": "object",
+            "description": "Health checks of the backends.",
+            "additionalProperties": false,
+            "properties": {
+              "interval_secs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "dead_interval_secs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "timeout_secs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "mark_dead_on_connect_error": {
+                "type": "boolean"
+              }
+            }
+          },
+          "retention": {
+            "type": "object",
+            "description": "How long history is kept, in days.",
+            "additionalProperties": false,
+            "properties": {
+              "request_log_days": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "responses_days": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Stored responses and conversations. Active responses never expire."
+              },
+              "stats_days": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Per-minute performance and slot usage."
+              }
+            }
+          },
+          "openrouter": {
+            "type": "object",
+            "description": "OpenRouter as a whole. Its accounts have operations of their own.",
+            "additionalProperties": false,
+            "properties": {
+              "base_url": {
+                "type": "string",
+                "description": "Starts with http:// or https://."
+              },
+              "default_account": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Id of the account for API keys that name none."
+              }
+            }
+          }
+        }
       },
       "Overview": {
         "type": "object",
@@ -5681,7 +6301,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/BackendCreate"
               }
             }
           }
@@ -5737,7 +6357,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/BackendUpdate"
               }
             }
           }
@@ -5959,7 +6579,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/ModelCreate"
               }
             }
           }
@@ -6015,7 +6635,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/ModelUpdate"
               }
             }
           }
@@ -6193,7 +6813,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/OpenRouterAccountCreate"
               }
             }
           }
@@ -6249,7 +6869,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/OpenRouterAccountUpdate"
               }
             }
           }
@@ -6471,7 +7091,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/ApiKeyCreate"
               }
             }
           }
@@ -6527,7 +7147,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/ApiKeyUpdate"
               }
             }
           }
@@ -7373,7 +7993,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Patch"
+                "$ref": "#/components/schemas/SettingsUpdate"
               }
             }
           }

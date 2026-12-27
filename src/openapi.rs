@@ -111,10 +111,16 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use serde::{Serialize, de::DeserializeOwned};
     use serde_json::Value;
 
     use super::*;
-    use crate::testing::TestServer;
+    use crate::{
+        config::{OpenRouterAccount, testing::config},
+        testing::TestServer,
+    };
 
     const MCP_FILES_PATH: &str = "/mcp/files/{token}";
 
@@ -986,6 +992,180 @@ mod tests {
         );
     }
 
+    /// Path and schema of the entities that admins write, and the field with their id.
+    const WRITTEN: [(&str, &str, &str); 4] = [
+        ("backends", "Backend", "id"),
+        ("models", "Model", "name"),
+        ("openrouter", "OpenRouterAccount", "id"),
+        ("keys", "ApiKey", "id"),
+    ];
+
+    /// Every admin body that changes the configuration names the fields it takes.
+    fn check_write_schemas(spec: &Value, paths: &serde_json::Map<String, Value>) {
+        let schemas = &spec["components"]["schemas"];
+        let check_body = |path: &str, method: &str, schema: &str| {
+            assert_eq!(
+                paths[path][method]["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{schema}"),
+                "{path} {method}"
+            );
+        };
+        let check_closed = |schema: &Value, name: &str| {
+            assert_eq!(schema["additionalProperties"], false, "{name}");
+        };
+        for (path, entity, id_field) in WRITTEN {
+            let (create, update) = (format!("{entity}Create"), format!("{entity}Update"));
+            check_body(&format!("/admin/api/{path}"), "post", &create);
+            check_body(&format!("/admin/api/{path}/{{id}}"), "patch", &update);
+            check_closed(&schemas[&create], &create);
+            check_closed(&schemas[&update], &update);
+            assert!(schemas[&update].get("required").is_none(), "{update}");
+            let fields = schemas[&update]["properties"].as_object().unwrap();
+            assert!(!fields.contains_key(id_field), "{update}");
+        }
+        check_body("/admin/api/my/keys", "post", "OwnApiKey");
+        check_body("/admin/api/my/keys/{id}", "patch", "OwnApiKey");
+
+        check_body("/admin/api/settings", "patch", "SettingsUpdate");
+        let settings = &schemas["SettingsUpdate"];
+        check_closed(settings, "SettingsUpdate");
+        for (name, section) in settings["properties"].as_object().unwrap() {
+            check_closed(section, name);
+        }
+        assert!(schemas.get("Patch").is_none(), "Patch allows any field");
+    }
+
+    /// Compares a schema with the type that its values end up in: the names of the fields, which
+    /// of them may be null and, for a new entity, which of them it needs.
+    fn check_fields<T: Serialize + DeserializeOwned>(
+        name: &str,
+        schema: &Value,
+        example: &T,
+        left_out: &[&str],
+        is_valid: impl Fn(&T) -> bool,
+    ) {
+        let Value::Object(example) = serde_json::json!(example) else {
+            panic!("{name} is not an object");
+        };
+        let accepts = |fields: serde_json::Map<String, Value>| {
+            serde_json::from_value(fields.into()).is_ok_and(|value| is_valid(&value))
+        };
+        assert!(accepts(example.clone()), "{name}");
+        let fields = schema["properties"].as_object().unwrap();
+        let documented: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
+        let known: BTreeSet<&str> = example
+            .keys()
+            .map(String::as_str)
+            .filter(|field| !left_out.contains(field))
+            .collect();
+        assert_eq!(documented, known, "{name}");
+        for (field, schema) in fields {
+            let mut with_null = example.clone();
+            with_null.insert(field.clone(), Value::Null);
+            let nullable = schema["type"]
+                .as_array()
+                .is_some_and(|types| types.contains(&"null".into()));
+            assert_eq!(nullable, accepts(with_null), "{name}.{field} may be null");
+        }
+        if let Some(required) = schema["required"].as_array() {
+            for field in fields.keys() {
+                let mut without = example.clone();
+                without.shift_remove(field);
+                let is_required = required.contains(&field.as_str().into());
+                assert_eq!(is_required, !accepts(without), "{name}.{field} is required");
+            }
+        }
+    }
+
+    #[test]
+    fn write_schemas_match_the_config() {
+        let spec: Value = serde_json::from_str(SPEC).unwrap();
+        let mut schemas = spec["components"]["schemas"].clone();
+        let config = config();
+
+        let backend = &config.backends[0];
+        check_fields(
+            "BackendCreate",
+            &schemas["BackendCreate"],
+            backend,
+            &[],
+            |_| true,
+        );
+        check_fields(
+            "BackendUpdate",
+            &schemas["BackendUpdate"],
+            backend,
+            &["id"],
+            |_| true,
+        );
+
+        let model = &config.models[0];
+        check_fields("ModelCreate", &schemas["ModelCreate"], model, &[], |_| true);
+        check_fields(
+            "ModelUpdate",
+            &schemas["ModelUpdate"],
+            model,
+            &["name"],
+            |_| true,
+        );
+
+        // The validation of the config refuses accounts without a key.
+        let account = &config.openrouter.accounts[0];
+        let has_key = |account: &OpenRouterAccount| account.api_key.is_some();
+        let schema = &schemas["OpenRouterAccountCreate"];
+        check_fields("OpenRouterAccountCreate", schema, account, &[], has_key);
+        let schema = &schemas["OpenRouterAccountUpdate"];
+        check_fields("OpenRouterAccountUpdate", schema, account, &["id"], has_key);
+
+        for name in ["ApiKeyCreate", "ApiKeyUpdate"] {
+            let schema = &mut schemas[name];
+            // Stored apart from the other fields of the key.
+            let user = schema["properties"]
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("user");
+            assert_eq!(user.unwrap()["type"], serde_json::json!(["string", "null"]));
+            // Keys in the YAML file need no name, but new ones get their id from it.
+            let required = schema.as_object_mut().unwrap().shift_remove("required");
+            let expected = (name == "ApiKeyCreate").then(|| serde_json::json!(["name"]));
+            assert_eq!(required, expected, "{name}");
+            check_fields(
+                name,
+                schema,
+                &config.api_keys[0],
+                &["id", "key_sha256"],
+                |_| true,
+            );
+        }
+
+        let sections = &schemas["SettingsUpdate"]["properties"];
+        let names: Vec<&String> = sections.as_object().unwrap().keys().collect();
+        assert_eq!(names, ["routing", "health", "retention", "openrouter"]);
+        check_fields(
+            "routing",
+            &sections["routing"],
+            &config.routing,
+            &[],
+            |_| true,
+        );
+        check_fields("health", &sections["health"], &config.health, &[], |_| true);
+        check_fields(
+            "retention",
+            &sections["retention"],
+            &config.retention,
+            &[],
+            |_| true,
+        );
+        let schema = &sections["openrouter"];
+        check_fields(
+            "openrouter",
+            schema,
+            &config.openrouter,
+            &["accounts"],
+            |_| true,
+        );
+    }
+
     #[test]
     fn the_spec_documents_every_route() {
         let spec: Value = serde_json::from_str(SPEC).unwrap();
@@ -1029,6 +1209,7 @@ mod tests {
         check_mcp_files_errors(paths);
         check_forwarded_video_errors(paths);
         check_refs_resolve(&spec);
+        check_write_schemas(&spec, paths);
         // ApiKey documents the per-key slot limit, the overview the new fields.
         let api_key = &spec["components"]["schemas"]["ApiKey"]["properties"]["max_slots"];
         assert_eq!(api_key["type"], serde_json::json!(["integer", "null"]));

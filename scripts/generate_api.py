@@ -41,16 +41,24 @@ UNTYPED_RESPONSES = {
 # Schemas with a type that is written by hand: domain types, and changes, in which a missing field
 # is not the same as null.
 RUST_TYPES = {
+    "ApiKeyCreate": "crate::db::Patch",
+    "ApiKeyUpdate": "crate::db::Patch",
+    "BackendCreate": "crate::db::Patch",
+    "BackendUpdate": "crate::db::Patch",
     "ClientApi": "crate::config::Api",
     "Engine": "crate::config::Engine",
     "LogEntry": "crate::db::LogEntry",
     "Modality": "crate::config::Modality",
+    "ModelCreate": "crate::db::Patch",
+    "ModelUpdate": "crate::db::Patch",
     "NewUser": "crate::admin_api::NewUser",
+    "OpenRouterAccountCreate": "crate::db::Patch",
+    "OpenRouterAccountUpdate": "crate::db::Patch",
     "Origin": "crate::config::Origin",
     "OwnApiKey": "crate::db::Patch",
-    "Patch": "crate::db::Patch",
     "Role": "crate::db::Role",
     "Scope": "crate::config::Scope",
+    "SettingsUpdate": "crate::db::Patch",
     "UserChange": "crate::admin_api::UserChange",
 }
 
