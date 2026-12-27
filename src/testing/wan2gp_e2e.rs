@@ -97,7 +97,7 @@ fn check_pictures(answer: &Value, count: usize) -> Vec<Vec<u8>> {
 }
 
 fn first_frame() -> Part {
-    Part::bytes(gradient()).file_name("start.png")
+    Part::bytes(gradient(SIZE)).file_name("start.png")
 }
 
 /// Starts a video and returns its path.
@@ -277,7 +277,7 @@ async fn starts_from_a_picture(server: &TestServer) {
     }});
     workflow["3"]["inputs"]["denoise"] = json!(0.25);
     let with = run(server, "model-e", workflow).await;
-    let [without, with] = [without, with].map(|picture| difference(&gradient(), &picture));
+    let [without, with] = [without, with].map(|picture| difference(&gradient(SIZE), &picture));
     assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
 }
 

@@ -1,5 +1,6 @@
 //! A running llama-lb for tests.
 
+mod basalt_e2e;
 mod comfy;
 mod comfyui_e2e;
 mod e2e;
@@ -7,6 +8,9 @@ mod llamacpp_e2e;
 mod load;
 mod mock;
 mod oidc;
+mod radiance_e2e;
+mod strata_e2e;
+mod text_e2e;
 mod wan2gp;
 mod wan2gp_e2e;
 
