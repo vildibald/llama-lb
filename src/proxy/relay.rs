@@ -781,9 +781,8 @@ fn no_text(value: &Value) -> bool {
 }
 
 /// Whether one choice carries no answer content, tool calls, or a finish.
-/// `role` is checked too: a chunk announcing the role is the first real
-/// chunk of an answer, not a progress report, even when it carries no text
-/// yet. `tool_calls` and `function_call` are checked by presence rather
+/// A `role` alone does not count: it is a preamble sent before generation
+/// starts. `tool_calls` and `function_call` are checked by presence rather
 /// than by shape, so an empty array still counts as a tool call.
 fn choice_is_content_free(choice: &Value) -> bool {
     let delta = &choice["delta"];
@@ -792,7 +791,6 @@ fn choice_is_content_free(choice: &Value) -> bool {
         && no_text(&delta["reasoning_content"])
         && no_text(&delta["reasoning"])
         && no_text(&delta["refusal"])
-        && no_text(&delta["role"])
         && delta["tool_calls"].is_null()
         && delta["function_call"].is_null()
         && no_text(&choice["finish_reason"])
@@ -802,7 +800,8 @@ fn choice_is_content_free(choice: &Value) -> bool {
 /// content. A chunk that also carries content or tool calls is not dropped, so a
 /// progress report merged into a real chunk cannot lose the answer. A missing
 /// or empty `choices` array carries no content either, so a bare progress
-/// frame is a progress chunk too.
+/// frame is a progress chunk too. So is one with a role, which llama.cpp puts in all
+/// of them, and announces again before the answer.
 fn is_progress_event(event: &Value) -> bool {
     if !event["prompt_progress"].is_object() {
         return false;
@@ -815,9 +814,7 @@ fn is_progress_event(event: &Value) -> bool {
 }
 
 /// Whether an event carries no answer yet: only progress, a role
-/// announcement, empty deltas, or no choices at all. Unlike
-/// [`is_progress_event`], a `role` does not count as content here — it is a
-/// preamble sent before generation starts — so a stream that is still in
+/// announcement, empty deltas, or no choices at all. A stream that is still in
 /// prefill can be held for failover until the first answer-bearing chunk.
 /// A usage report or a `finish_reason` is not pre-generation: it ends or
 /// closes the stream.
@@ -828,19 +825,9 @@ pub fn is_pre_generation_event(event: &Value) -> bool {
     event.get("choices").map_or_else(
         || event["prompt_progress"].is_object(),
         |choices| {
-            choices.as_array().is_some_and(|choices| {
-                choices.iter().all(|choice| {
-                    let delta = &choice["delta"];
-                    no_text(&choice["text"])
-                        && no_text(&delta["content"])
-                        && no_text(&delta["reasoning_content"])
-                        && no_text(&delta["reasoning"])
-                        && no_text(&delta["refusal"])
-                        && delta["tool_calls"].is_null()
-                        && delta["function_call"].is_null()
-                        && no_text(&choice["finish_reason"])
-                })
-            })
+            choices
+                .as_array()
+                .is_some_and(|choices| choices.iter().all(choice_is_content_free))
         },
     )
 }
@@ -911,6 +898,8 @@ mod tests {
     fn progress_events_are_content_free_chunks() {
         for event in [
             json!({"choices": [{"delta": {"content": null}}], "prompt_progress": {"total": 10}}),
+            // As llama.cpp sends it.
+            json!({"choices": [{"delta": {"role": "assistant", "content": null}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"delta": {}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"text": "", "finish_reason": null}], "prompt_progress": {"total": 10}}),
             // A missing or empty `choices` array carries no content.
@@ -919,11 +908,10 @@ mod tests {
         ] {
             assert!(is_progress_event(&event), "{event}");
         }
-        // Content, reasoning, tool calls, a role announcement, a refusal, a
+        // Content, reasoning, tool calls, a refusal, a
         // function call, or a finish next to a progress report are real.
         // Structured (non-string) content counts as content too.
         for event in [
-            json!({"choices": [{"delta": {"role": "assistant", "content": null}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"delta": {"content": "x"}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"delta": {"content": [{"type": "text", "text": "x"}]}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"delta": {"reasoning_content": "x"}}], "prompt_progress": {"total": 10}}),
@@ -942,7 +930,7 @@ mod tests {
     #[test]
     fn pre_generation_events_are_progress_or_preamble_only() {
         for event in [
-            // A role announcement is a preamble, unlike a progress chunk.
+            // A role announcement is a preamble.
             json!({"choices": [{"delta": {"role": "assistant", "content": null}}], "prompt_progress": {"total": 10}}),
             json!({"choices": [{"delta": {"role": "assistant"}}]}),
             json!({"choices": [{"delta": {}}], "prompt_progress": {"total": 10}}),

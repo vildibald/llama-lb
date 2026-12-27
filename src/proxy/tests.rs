@@ -435,7 +435,7 @@ impl ProgressUpstream {
                 async move {
                     requests.lock().unwrap().push(body);
                     let chunks = vec![
-                        "data: {\"choices\":[{\"delta\":{\"content\":null}}],\"prompt_progress\":{\"total\":1234,\"cache\":0,\"processed\":10,\"time_ms\":1}}\n\n"
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"prompt_progress\":{\"total\":1234,\"cache\":0,\"processed\":10,\"time_ms\":1}}\n\n"
                             .to_owned(),
                         "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
                             .to_owned(),

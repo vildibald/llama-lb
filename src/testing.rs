@@ -1,6 +1,8 @@
 //! A running llama-lb for tests.
 
 mod comfy;
+mod e2e;
+mod llamacpp_e2e;
 mod load;
 mod mock;
 mod oidc;
