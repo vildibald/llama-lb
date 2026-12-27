@@ -15,13 +15,13 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     TestServer,
-    e2e::{json, print_log, ready, step},
+    e2e::{json, logged, print_log, ready, step},
     eventually,
 };
 use crate::{
     auth::api_key,
     config::{Api, Engine, Secret},
-    db::{LogEntry, LogFilter},
+    db::LogEntry,
     health,
 };
 
@@ -103,25 +103,6 @@ async fn events(server: &TestServer, path: &str, body: &Value) -> Vec<Value> {
 fn joined(events: &[Value], pointer: &str) -> String {
     let texts = events.iter().filter_map(|event| event.pointer(pointer));
     texts.filter_map(Value::as_str).collect()
-}
-
-/// Waits for the log entry of the only request since the last call.
-async fn logged(server: &TestServer, last: &mut Option<i64>) -> LogEntry {
-    let filter = LogFilter {
-        after: *last,
-        ..LogFilter::default()
-    };
-    let begin = Instant::now();
-    loop {
-        let mut entries = server.app.db.requests(&filter, 10).await.unwrap();
-        assert!(entries.len() < 2, "{entries:?}");
-        if let Some(entry) = entries.pop() {
-            *last = Some(entry.id);
-            return entry;
-        }
-        assert!(begin.elapsed() < Duration::from_secs(10), "not logged");
-        sleep(Duration::from_millis(50)).await;
-    }
 }
 
 /// llama.cpp reports its token counts in all formats, and the speeds in most.
@@ -350,7 +331,7 @@ async fn hides_a_wrong_key(url: &str) {
 async fn llamacpp_e2e() {
     let key = api_key::generate();
     let container = start(&key).await;
-    let url = ready(&container, PORT, &key).await;
+    let url = ready(&container, PORT, "/health", &key).await;
     let server = server(&url, &key).await;
     let mut last = None;
     step!("health and models", is_healthy(&server));

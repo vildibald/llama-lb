@@ -43,7 +43,7 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ## Tests with real engines
 
-`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp` and `make test-e2e-wan2gp` run only one of the tests.
+`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp`, `make test-e2e-comfyui` and `make test-e2e-wan2gp` run only one of the tests.
 
 ### llama.cpp
 
@@ -54,6 +54,16 @@ The first run downloads about 3 GB. After that, it takes about half a minute on 
 - llama.cpp and the model are pinned in `e2e/llamacpp/Dockerfile`.
 - The model is in the image `llama-lb-e2e-llamacpp`. `docker rmi llama-lb-e2e-llamacpp` and `docker builder prune` delete it; the latter also deletes the build cache of other images.
 - llama.cpp has no `/v1/responses/compact`, so that is not tested. Pictures and audio are not tested either.
+
+### ComfyUI
+
+`make test-e2e-comfyui` tests [sharing a ComfyUI server](media.md#comfyui-servers) with the real ComfyUI and Stable Diffusion 1.5: workflows with and without a picture to start from, the events of the WebSocket, errors, stopping prompts, and that two API keys cannot see or stop each other's prompts. The pictures only have to be pictures, because more steps would take too long.
+
+The first run downloads about 3.5 GB, and the image takes about 9 GB of disk space. After that, it takes about a minute on a laptop with 8 cores, and up to 5 GB of memory.
+
+- ComfyUI and the model are pinned in `e2e/comfyui/Dockerfile`. The packages ComfyUI needs are only pinned as far as it does so itself.
+- The model is in the image `llama-lb-e2e-comfyui`. `docker rmi llama-lb-e2e-comfyui` and `docker builder prune` delete it.
+- Custom nodes, `comfyui.allowed_paths` and several servers are not tested.
 
 ### WanGP
 
