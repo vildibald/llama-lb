@@ -15,6 +15,7 @@ mod responses;
 mod stills;
 #[cfg(test)]
 mod tests;
+mod tool_names;
 mod videos;
 mod wan2gp;
 
