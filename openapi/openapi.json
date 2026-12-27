@@ -449,6 +449,7 @@
           "engine",
           "api_key",
           "health_path",
+          "workflows",
           "origin"
         ],
         "properties": {
@@ -507,6 +508,9 @@
           },
           "health_path": {
             "type": "string"
+          },
+          "workflows": {
+            "$ref": "#/components/schemas/Workflows"
           },
           "origin": {
             "$ref": "#/components/schemas/Origin"
@@ -778,6 +782,28 @@
           }
         }
       },
+      "Workflows": {
+        "type": "object",
+        "description": "Workflows with which a ComfyUI server answers requests in OpenAI's format, exported with \"Export (API)\" and with placeholders such as `{{prompt}}` or `{{steps=20}}`, see docs/media.md. Only for the engine comfyui. A change replaces all of them.",
+        "additionalProperties": false,
+        "properties": {
+          "generations": {
+            "type": "object",
+            "description": "For `POST /v1/images/generations`.",
+            "additionalProperties": true
+          },
+          "edits": {
+            "type": "object",
+            "description": "For `POST /v1/images/edits`.",
+            "additionalProperties": true
+          },
+          "videos": {
+            "type": "object",
+            "description": "For `POST /v1/videos`.",
+            "additionalProperties": true
+          }
+        }
+      },
       "BackendCreate": {
         "type": "object",
         "description": "A new backend.",
@@ -821,7 +847,7 @@
             "items": {
               "$ref": "#/components/schemas/ClientApi"
             },
-            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it.",
+            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it. ComfyUI servers ignore this and take the formats of their `workflows`.",
             "default": [
               "openai",
               "anthropic"
@@ -858,6 +884,9 @@
             "type": "string",
             "description": "Starts with a slash.",
             "default": "/health"
+          },
+          "workflows": {
+            "$ref": "#/components/schemas/Workflows"
           }
         }
       },
@@ -893,7 +922,7 @@
             "items": {
               "$ref": "#/components/schemas/ClientApi"
             },
-            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it."
+            "description": "The formats it takes. Backends need at least one, except for the engines comfyui and wan2gp. `comfyui` is not set here: the engine brings it. ComfyUI servers ignore this and take the formats of their `workflows`."
           },
           "input": {
             "type": "array",
@@ -922,6 +951,9 @@
           "health_path": {
             "type": "string",
             "description": "Starts with a slash."
+          },
+          "workflows": {
+            "$ref": "#/components/schemas/Workflows"
           }
         }
       },

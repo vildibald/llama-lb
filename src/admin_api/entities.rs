@@ -66,6 +66,7 @@ impl Shown for Backend {
             engine: self.engine,
             api_key: self.api_key.as_ref().map(Secret::masked),
             health_path: self.health_path.clone(),
+            workflows: self.workflows.clone(),
             origin,
         }
     }

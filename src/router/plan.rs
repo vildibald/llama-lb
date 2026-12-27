@@ -10,7 +10,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
 use crate::{
-    config::{Api, ApiKey, Backend, Config, Modality, Model},
+    config::{Api, ApiKey, Backend, Config, Modality, Model, Purpose},
     error::ApiError,
     live::Snapshot,
 };
@@ -23,13 +23,23 @@ const HOME_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub struct Needs {
     pub input: BTreeSet<Modality>,
     pub output: BTreeSet<Modality>,
-    /// Whether a picture is to be changed. Models that only make videos cannot do that.
+    /// Whether a picture is to be changed.
     pub is_edit: bool,
 }
 
 impl Needs {
     fn met_by(&self, config: &Config, backend: &Backend) -> bool {
-        !(self.is_edit && backend.makes_stills())
+        let is_prepared = if self.is_edit {
+            backend.edits()
+        } else {
+            let made = [
+                (Modality::Image, Purpose::Generations),
+                (Modality::Video, Purpose::Videos),
+            ];
+            made.into_iter()
+                .all(|(kind, p)| !self.output.contains(&kind) || backend.is_prepared_for(p))
+        };
+        is_prepared
             && self.input.is_subset(&config.inputs(backend))
             && self.output.is_subset(&config.outputs(backend))
     }
@@ -109,6 +119,11 @@ impl<'a> Plan<'a> {
         self
     }
 
+    /// Leaves out a backend that cannot do what the request asks for.
+    pub fn leave_out(&mut self, backend: &Backend) {
+        self.incapable.push(backend.id.clone());
+    }
+
     /// Why no backend could ever serve the request, if its tags are the reason.
     pub fn unsupported(&self) -> Option<ApiError> {
         let (config, models) = (self.snapshot.config(), self.models());
@@ -136,9 +151,9 @@ impl<'a> Plan<'a> {
             .output
             .iter()
             .find(|m| !serving.iter().any(|b| config.outputs(b).contains(m)));
-        let only_videos = self.needs.is_edit && serving.iter().all(|b| b.makes_stills());
+        let none_edits = self.needs.is_edit && !serving.iter().any(|b| b.edits());
         let what = match (input, output) {
-            _ if only_videos => "edits pictures".to_owned(),
+            _ if none_edits => "edits pictures".to_owned(),
             (Some(m), _) => format!("accepts {} input", m.as_str()),
             (None, Some(m)) => format!("makes {} output", m.as_str()),
             (None, None) => "handles this combination of content".to_owned(),

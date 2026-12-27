@@ -60,6 +60,7 @@ RUST_TYPES = {
     "Scope": "crate::config::Scope",
     "SettingsUpdate": "crate::db::Patch",
     "UserChange": "crate::admin_api::UserChange",
+    "Workflows": "crate::config::Workflows",
 }
 
 METHODS = ("get", "put", "post", "delete", "patch")

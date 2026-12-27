@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use super::{
+    comfyui::openai as workflows,
     forward::{
         Endpoint, SendError, Target, head, model_named, send_request, shutdown_error, unavailable,
     },
@@ -60,13 +61,17 @@ pub async fn images(
 
 /// What the engines say about a model that makes pictures or videos.
 pub fn capabilities(snapshot: &Snapshot, model: &Model) -> Option<Value> {
-    snapshot
+    let backends: Vec<_> = snapshot
         .backends()
         .filter(|(backend, _)| {
             backend.enabled && backend.model == model.name && backend.serves_media()
         })
-        .find_map(|(backend, pool)| pool.card(&health::card_url(backend)?))
-        .map(|card| card.capabilities.clone())
+        .collect();
+    let card = backends
+        .iter()
+        .find_map(|(backend, pool)| pool.card(&health::card_url(backend)?));
+    card.map(|card| card.capabilities.clone())
+        .or_else(|| workflows::capabilities(backends.into_iter().map(|(backend, _)| backend)))
 }
 
 /// The whole body, up to the configured size.
@@ -335,7 +340,7 @@ pub async fn generate(
         None,
     )
     .requiring(modality::of_media(endpoint, &body));
-    let mut failure = None;
+    let (mut failure, mut refusal) = (None, None);
     while plan.tried.len() < max_attempts {
         let choice = tokio::select! {
             biased;
@@ -347,9 +352,23 @@ pub async fn generate(
         let Some(choice) = choice else {
             break;
         };
+        let mut job = None;
+        if choice.backend.engine == Engine::ComfyUi {
+            match workflows::translate(choice.backend, endpoint, &body) {
+                Ok(translated) => job = Some(translated),
+                Err(error) => {
+                    // Other backends may still take it, now or when they have a free slot.
+                    plan.leave_out(choice.backend);
+                    refusal = Some(error);
+                    continue;
+                }
+            }
+        }
         let target = Target::local(choice.backend, endpoint);
         recording.sent_to(&target.name, target.model, choice.route);
-        let sent = if choice.backend.engine == Engine::Wan2gp {
+        let sent = if let Some(job) = job {
+            Box::pin(workflows::generate(app, choice.backend, endpoint, job)).await?
+        } else if choice.backend.engine == Engine::Wan2gp {
             wan2gp::generate(app, choice.backend, endpoint, &body).await?
         } else if endpoint.api == Api::Images && choice.backend.makes_stills() {
             stills::generate(app, &choice, headers, &body).await?
@@ -382,7 +401,9 @@ pub async fn generate(
     Err(match failure {
         Some(error) => error.for_client(model),
         None if plan.is_only_full() => ApiError::Busy,
-        None => plan.unsupported().unwrap_or_else(|| unavailable(model)),
+        None => refusal
+            .or_else(|| plan.unsupported())
+            .unwrap_or_else(|| unavailable(model)),
     })
 }
 
@@ -437,7 +458,7 @@ async fn list_loras(
         .into_iter()
         .flat_map(|api| router::candidates(&caller.snapshot, &model.name, api, endpoint.kind, &[]));
     for (backend, _) in backends {
-        if backend.engine == Engine::Wan2gp {
+        if matches!(backend.engine, Engine::Wan2gp | Engine::ComfyUi) {
             let message = "the LoRAs of this model cannot be listed";
             result = Err(ApiError::BadRequest(message.to_owned()));
             continue;

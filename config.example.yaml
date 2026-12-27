@@ -82,6 +82,17 @@ backends:
     base_url: http://10.0.0.13:8000
     slots: 4
     engine: radiance
+  # ComfyUI makes images and videos with workflows of yours, when other backends of the model are full.
+  # The workflows are saved with "Export (API)" and have placeholders, see docs/media.md.
+  # - id: comfy-1
+  #   model: wan-video
+  #   base_url: http://10.0.0.23:8188
+  #   engine: comfyui
+  #   slots: 1
+  #   workflows:
+  #     generations: {"3": {"class_type": "KSampler", "inputs": {"seed": "{{seed}}", …}}, …}
+  #     edits: {…}
+  #     videos: {…}
   # WanGP makes images and videos, see docs/wan2gp.md. It needs a plugin:
   # copy integrations/wan2gp/ into WanGP's plugins/ as wan2gp-llama-lb, set LLAMA_LB_WAN2GP_HOST=0.0.0.0
   # and LLAMA_LB_WAN2GP_KEY, then enable it in WanGP and restart. Plain HTTP: trusted networks only.

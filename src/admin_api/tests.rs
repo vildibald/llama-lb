@@ -132,6 +132,30 @@ async fn backend_tags_are_shown_with_their_defaults_and_can_be_set() {
 }
 
 #[tokio::test]
+async fn workflows_of_a_comfyui_server_can_be_changed() {
+    let admin = Admin::start().await;
+    let node = |text: &str| json!({"6": {"class_type": "X", "inputs": {"text": text}}});
+    let workflows = json!({"generations": node("{{prompt}}"), "videos": node("{{fps=8}}")});
+    let patch = json!({"engine": "comfyui", "workflows": workflows});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["workflows"], workflows);
+    assert_eq!(backend["api"], json!(["images", "videos"]));
+    assert_eq!(backend["output"], json!(["image", "video"]));
+    for wrong in [json!({"other": {}}), json!({"edits": node("{{prompt}}")})] {
+        let patch = json!({"workflows": wrong});
+        assert_eq!(admin.patch("/backends/a1", patch).await, 422, "{wrong}");
+    }
+    let patch = json!({"workflows": {}});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(
+        (&backend["workflows"], &backend["api"]),
+        (&json!({}), &json!([]))
+    );
+}
+
+#[tokio::test]
 async fn tags_of_a_model_are_the_defaults_of_its_backends() {
     let admin = Admin::start().await;
     let own = json!({"input": ["text"]});

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt};
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
@@ -18,11 +19,15 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    KEY, TestServer,
+    KEY, Mock, PICTURE, TestServer,
     e2e::{SIZE, check_picture, difference, gradient, json, logged, print_log, ready, step},
     eventually,
 };
-use crate::{auth::api_key, config::Engine, health};
+use crate::{
+    auth::api_key,
+    config::{Api, Engine, Workflows},
+    health,
+};
 
 const IMAGE: &str = "llama-lb-e2e-comfyui";
 const PORT: u16 = 8188;
@@ -354,6 +359,262 @@ async fn stops_prompts(server: &TestServer, last: &mut Option<i64>) {
     }
 }
 
+const GENERATIONS: &str = "/v1/images/generations";
+const VIDEOS: &str = "/v1/videos";
+/// The frames of a video.
+const FRAMES: u32 = 5;
+
+/// The same model for clients of `OpenAI`'s API: a picture from a text or another picture, and a
+/// video whose frames are pictures that have nothing to do with each other.
+fn workflows() -> Workflows {
+    let mut pictures = workflow(0, 1);
+    let sampler = &mut pictures["3"]["inputs"];
+    sampler["seed"] = json!("{{seed}}");
+    sampler["steps"] = json!("{{num_inference_steps=1}}");
+    pictures["4"]["inputs"]["ckpt_name"] = json!("{{model}}");
+    pictures["6"]["inputs"]["text"] = json!("a photo of {{prompt}}");
+    let latent = &mut pictures["5"]["inputs"];
+    latent["width"] = json!("{{width=512}}");
+    latent["height"] = json!("{{height=512}}");
+    latent["batch_size"] = json!("{{n}}");
+
+    let mut edits = pictures.clone();
+    edits["1"] = json!({"class_type": "LoadImage", "inputs": {"image": "{{image}}"}});
+    edits["5"] = json!({"class_type": "VAEEncode", "inputs": {
+        "pixels": ["1", 0], "vae": ["4", 2],
+    }});
+    edits["3"]["inputs"]["denoise"] = json!("{{strength=0.25}}");
+
+    let mut videos = pictures.clone();
+    videos["5"]["inputs"]["batch_size"] = json!("{{frames=2}}");
+    videos["9"] = json!({"class_type": "SaveVideo", "inputs": {
+        "video": ["10", 0], "filename_prefix": "x", "format": "mp4", "codec": "h264",
+    }});
+    videos["10"] = json!({"class_type": "CreateVideo", "inputs": {
+        "images": ["8", 0], "fps": "{{fps=8}}",
+    }});
+    let [generations, edits, videos] =
+        [pictures, edits, videos].map(|workflow| workflow.as_object().cloned());
+    Workflows {
+        generations,
+        edits,
+        videos,
+    }
+}
+
+/// llama-lb with an engine that knows `OpenAI`'s API, if it is given, and `ComfyUI` as a1 and a2.
+async fn translating(url: &str, native: Option<String>, model: &str) -> TestServer {
+    TestServer::start(|c| {
+        c.backends.truncate(2);
+        for backend in &mut c.backends {
+            backend.api = vec![Api::Images];
+            backend.slots = 1;
+            backend.api_key = None;
+        }
+        let comfyui = &mut c.backends[1];
+        url.clone_into(&mut comfyui.base_url);
+        comfyui.engine = Engine::ComfyUi;
+        comfyui.upstream_model = Some(model.into());
+        comfyui.workflows = workflows();
+        match native {
+            Some(url) => c.backends[0].base_url = url,
+            None => c.backends[0].enabled = false,
+        }
+    })
+    .await
+}
+
+fn request(seed: u32) -> Value {
+    json!({
+        "model": "model-a", "prompt": "a lighthouse at sunset", "seed": seed,
+        "size": format!("{SIZE}x{SIZE}"),
+    })
+}
+
+fn decode(answer: &Value) -> Vec<Vec<u8>> {
+    let pictures = answer["data"].as_array().unwrap().iter();
+    pictures
+        .map(|picture| {
+            let picture = STANDARD.decode(picture["b64_json"].as_str().unwrap());
+            let picture = picture.unwrap();
+            check_picture(&picture);
+            picture
+        })
+        .collect()
+}
+
+async fn describes_the_workflows(server: &TestServer) {
+    let models = json(server.get("/v1/models").await, 200).await;
+    let mut models = models["data"].as_array().unwrap().iter();
+    let model = models.find(|model| model["id"] == "model-a").unwrap();
+    assert_eq!(model["output_modalities"], json!(["image", "video"]));
+    for ability in ["image_generation", "image_edit", "video_generation"] {
+        assert_eq!(model["capabilities"][ability], true, "{model}");
+    }
+}
+
+async fn makes_pictures(server: &TestServer, last: &mut Option<i64>) {
+    let mut body = request(100);
+    body["n"] = json!(2);
+    let both = decode(&json(server.post(GENERATIONS, &body).await, 200).await);
+    assert_eq!(both.len(), 2);
+    let log = logged(server, last).await;
+    assert_eq!((log.status, log.client_api.as_str()), (200, "images"));
+    assert_eq!(server.in_flight(), 0);
+
+    // ComfyUI answers this from its cache, with the same picture.
+    let again = decode(&json(server.post(GENERATIONS, &body).await, 200).await);
+    logged(server, last).await;
+    assert!(difference(&both[0], &again[0]) < 1.0);
+
+    body["seed"] = json!(101);
+    body["output_format"] = json!("jpeg");
+    let other = decode(&json(server.post(GENERATIONS, &body).await, 200).await);
+    logged(server, last).await;
+    assert!(other[0].starts_with(&[0xff, 0xd8]));
+    assert!(difference(&both[0], &other[0]) > 5.0);
+}
+
+/// With a low strength, the result has to look like the picture.
+async fn edits_a_picture(server: &TestServer, last: &mut Option<i64>) {
+    let mut form = Form::new().part(
+        "image",
+        Part::bytes(gradient(SIZE)).file_name("../start.png"),
+    );
+    for (name, value) in [
+        ("model", "model-a"),
+        ("prompt", "a lighthouse at sunset"),
+        ("seed", "110"),
+        ("num_inference_steps", "4"),
+    ] {
+        form = form.text(name, value);
+    }
+    let request = server.http.post(server.url("/v1/images/edits"));
+    let answer = request.bearer_auth(KEY).multipart(form).send().await;
+    let edited = decode(&json(answer.unwrap(), 200).await);
+    logged(server, last).await;
+    let mut body = self::request(110);
+    body["num_inference_steps"] = json!(4);
+    let without = decode(&json(server.post(GENERATIONS, &body).await, 200).await);
+    logged(server, last).await;
+    let [with, without] = [&edited[0], &without[0]].map(|p| difference(&gradient(SIZE), p));
+    println!("difference: {with:.1}, without the picture {without:.1}");
+    assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
+}
+
+/// Starts a video, and returns its path.
+async fn video(server: &TestServer, seed: u32, steps: u32) -> String {
+    let mut body = request(seed);
+    body["num_inference_steps"] = json!(steps);
+    body["seconds"] = json!(f64::from(FRAMES - 1) / 8.0);
+    let answer = json(server.post(VIDEOS, &body).await, 200).await;
+    format!("{VIDEOS}/{}", answer["id"].as_str().unwrap())
+}
+
+async fn wait(server: &TestServer, path: &str, status: &str) {
+    let begin = Instant::now();
+    loop {
+        let video = json(server.get(path).await, 200).await;
+        if video["status"] == status {
+            return;
+        }
+        assert_ne!(video["status"], "failed", "{video}");
+        assert!(begin.elapsed() < PATIENCE, "{video}");
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn delete(server: &TestServer, path: &str) {
+    let request = server.http.delete(server.url(path)).bearer_auth(KEY);
+    assert_eq!(request.send().await.unwrap().status(), 200);
+    assert_eq!(server.get(path).await.status(), 404);
+}
+
+async fn makes_a_video(server: &TestServer, last: &mut Option<i64>) {
+    let path = video(server, 120, 1).await;
+    wait(server, &path, "completed").await;
+    let log = logged(server, last).await;
+    assert_eq!((log.status, log.client_api.as_str()), (200, "videos"));
+    let videos = json(server.get(VIDEOS).await, 200).await;
+    assert!(path.ends_with(videos["data"][0]["id"].as_str().unwrap()));
+    let content = server.get(&format!("{path}/content")).await;
+    assert_eq!(content.headers()["content-type"], "video/mp4");
+    let content = content.bytes().await.unwrap();
+    assert_eq!(&content[4..8], b"ftyp");
+    let frames = crate::proxy::frames(&content, 100).unwrap();
+    assert_eq!(frames.len(), FRAMES as usize);
+    let thumbnail = format!("{path}/content?variant=thumbnail");
+    check_picture(&server.get(&thumbnail).await.bytes().await.unwrap());
+    delete(server, &path).await;
+}
+
+/// `ComfyUI` has to be ready for the next request, instead of finishing the long ones.
+async fn stops_what_nobody_wants(server: &TestServer, last: &mut Option<i64>) {
+    let path = video(server, 130, 10_000).await;
+    wait(server, &path, "in_progress").await;
+    delete(server, &path).await;
+    assert_eq!(logged(server, last).await.status, CANCELLED);
+
+    let mut body = request(131);
+    body["num_inference_steps"] = json!(10_000);
+    let left = timeout(Duration::from_secs(3), server.post(GENERATIONS, &body)).await;
+    assert!(left.is_err());
+    assert_eq!(logged(server, last).await.status, CANCELLED);
+    json(server.post(GENERATIONS, &request(132)).await, 200).await;
+    logged(server, last).await;
+}
+
+/// Prompts for these requests belong to nobody who uses `ComfyUI`'s API, whatever the key.
+async fn hides_the_prompts(server: &TestServer) {
+    let path = video(server, 140, 10_000).await;
+    wait(server, &path, "in_progress").await;
+    assert_eq!(prompts(server, KEY).await, (vec![], vec![]));
+    assert_eq!(read(server, KEY, "/history").await, json!({}));
+    delete(server, &path).await;
+    eventually(|| server.in_flight() == 0).await;
+}
+
+async fn refuses_what_does_not_fit(server: &TestServer, url: &str) {
+    let mut body = request(150);
+    body["quality"] = json!("high");
+    let answer = json(server.post(GENERATIONS, &body).await, 400).await;
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("quality"), "{message}");
+
+    // Only ComfyUI knows its models.
+    let server = translating(url, None, "missing.safetensors").await;
+    for path in [GENERATIONS, VIDEOS] {
+        let answer = json(server.post(path, &request(151)).await, 400).await;
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains("ckpt_name"), "{message}");
+    }
+    eventually(|| server.in_flight() == 0).await;
+}
+
+/// The other engine is only a mock, but the one that stands in is real.
+async fn stands_in_for_a_full_engine(url: &str) {
+    let native = Mock::start().await;
+    let server = translating(url, Some(native.url()), MODEL).await;
+    let (path, body) = (GENERATIONS, request(160));
+    let answer = server.post(path, &body).await;
+    assert_eq!(answer.headers()["x-llama-lb-target"], "a1");
+    assert_eq!(
+        json(answer, 200).await["data"][0]["b64_json"],
+        json!(PICTURE)
+    );
+    native.hold(true);
+    let first = server.post(path, &body);
+    let second = async {
+        eventually(|| server.in_flight() == 1).await;
+        let answer = server.post(path, &body).await;
+        assert_eq!(answer.headers()["x-llama-lb-target"], "a2");
+        decode(&json(answer, 200).await);
+        native.hold(false);
+    };
+    let (first, ()) = tokio::join!(first, second);
+    assert_eq!(first.headers()["x-llama-lb-target"], "a1");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker and gigabytes for a model: make test-e2e-comfyui"]
 async fn comfyui_e2e() {
@@ -371,6 +632,23 @@ async fn comfyui_e2e() {
     );
     step!("errors", passes_on_errors(&server, &mut last));
     step!("stopped prompts", stops_prompts(&server, &mut last));
-    // The last one, because it does not read all of its log entries.
+    // The last one with this server, because it does not read all of its log entries.
     step!("two API keys", separates_keys(&server, &mut last));
+
+    let server = translating(&url, None, MODEL).await;
+    let mut last = None;
+    step!(
+        "the workflows are described",
+        describes_the_workflows(&server)
+    );
+    step!("OpenAI: pictures", makes_pictures(&server, &mut last));
+    step!("OpenAI: an edit", edits_a_picture(&server, &mut last));
+    step!("OpenAI: a video", makes_a_video(&server, &mut last));
+    step!(
+        "OpenAI: stopped requests",
+        stops_what_nobody_wants(&server, &mut last)
+    );
+    step!("OpenAI: hidden prompts", hides_the_prompts(&server));
+    step!("OpenAI: refusals", refuses_what_does_not_fit(&server, &url));
+    step!("OpenAI: a full engine", stands_in_for_a_full_engine(&url));
 }

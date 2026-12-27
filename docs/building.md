@@ -76,9 +76,9 @@ Each image takes about 0.5 GB of disk space, and no model is downloaded. After t
 
 ### ComfyUI
 
-`make test-e2e-comfyui` tests [sharing a ComfyUI server](media.md#comfyui-servers) with the real ComfyUI and Stable Diffusion 1.5: workflows with and without a picture to start from, the events of the WebSocket, errors, stopping prompts, and that two API keys cannot see or stop each other's prompts. The pictures only have to be pictures, because more steps would take too long.
+`make test-e2e-comfyui` tests [sharing a ComfyUI server](media.md#comfyui-servers) with the real ComfyUI and Stable Diffusion 1.5: workflows with and without a picture to start from, the events of the WebSocket, errors, stopping prompts, and that two API keys cannot see or stop each other's prompts. It also tests [OpenAI requests](media.md#openai-requests-on-comfyui): pictures, an edit, a video, refusals, stopping, and standing in for a full engine, which is a mock. The pictures only have to be pictures, because more steps would take too long.
 
-The first run downloads about 3.5 GB, and the image takes about 9 GB of disk space. After that, it takes about a minute on a laptop with 8 cores, and up to 5 GB of memory.
+The first run downloads about 3.5 GB, and the image takes about 9 GB of disk space. After that, it takes about two minutes on a laptop with 8 cores, and up to 5 GB of memory.
 
 - ComfyUI and the model are pinned in `e2e/comfyui/Dockerfile`. The packages ComfyUI needs are only pinned as far as it does so itself.
 - The model is in the image `llama-lb-e2e-comfyui`. `docker rmi llama-lb-e2e-comfyui` and `docker builder prune` delete it.

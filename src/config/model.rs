@@ -8,6 +8,7 @@ use std::{
 
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::Secret;
 use crate::db::{Role, UserRow};
@@ -335,8 +336,62 @@ pub struct Backend {
     pub health_path: String,
     #[serde(default)]
     pub engine: Engine,
+    /// What a `ComfyUI` server executes for requests in the format of `OpenAI`.
+    #[serde(default)]
+    pub workflows: Workflows,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// Workflows in the API format of `ComfyUI`, with placeholders for the fields of requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workflows {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generations: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub videos: Option<Map<String, Value>>,
+}
+
+/// What a workflow is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Generations,
+    Edits,
+    Videos,
+}
+
+impl Purpose {
+    pub const ALL: [Self; 3] = [Self::Generations, Self::Edits, Self::Videos];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Generations => "generations",
+            Self::Edits => "edits",
+            Self::Videos => "videos",
+        }
+    }
+}
+
+impl Workflows {
+    pub const fn get(&self, purpose: Purpose) -> Option<&Map<String, Value>> {
+        match purpose {
+            Purpose::Generations => self.generations.as_ref(),
+            Purpose::Edits => self.edits.as_ref(),
+            Purpose::Videos => self.videos.as_ref(),
+        }
+    }
+
+    /// The formats of requests that the workflows are for.
+    fn formats(&self) -> impl Iterator<Item = Api> + use<> {
+        let images = self.generations.is_some() || self.edits.is_some();
+        let videos = self.videos.is_some();
+        [(images, Api::Images), (videos, Api::Videos)]
+            .into_iter()
+            .filter_map(|(is_there, api)| is_there.then_some(api))
+    }
 }
 
 /// A kind of content that goes into or comes out of a model.
@@ -400,9 +455,10 @@ impl Backend {
     pub fn serves(&self, api: Api) -> bool {
         if api == Api::ComfyUi {
             self.engine.has_comfyui_api()
+        } else if self.engine == Engine::ComfyUi {
+            self.workflows.formats().any(|format| format == api)
         } else {
-            self.engine != Engine::ComfyUi
-                && (self.api.contains(&api) || (api == Api::Images && self.makes_stills()))
+            self.api.contains(&api) || (api == Api::Images && self.makes_stills())
         }
     }
 
@@ -413,11 +469,26 @@ impl Backend {
             && !self.api.contains(&Api::Images)
     }
 
-    /// The formats of [`Self::api`] that count. A `ComfyUI` server has none.
+    /// Whether the backend changes given pictures. Models that only make videos cannot do that.
+    pub fn edits(&self) -> bool {
+        self.serves(Api::Images) && !self.makes_stills() && self.is_prepared_for(Purpose::Edits)
+    }
+
+    /// Whether a `ComfyUI` server has the workflow. Other engines need none.
+    pub const fn is_prepared_for(&self, purpose: Purpose) -> bool {
+        !matches!(self.engine, Engine::ComfyUi) || self.workflows.get(purpose).is_some()
+    }
+
+    /// The formats of [`Self::api`] that count. Those of a `ComfyUI` server come from its workflows.
     pub fn formats(&self) -> impl Iterator<Item = Api> {
+        let (set, of_workflows) = if self.engine == Engine::ComfyUi {
+            (&[][..], Some(self.workflows.formats()))
+        } else {
+            (&self.api[..], None)
+        };
         // Older configurations name `comfyui` there.
-        let set = self.api.iter().copied();
-        set.filter(|api| *api != Api::ComfyUi && self.serves(*api))
+        let set = set.iter().copied().filter(|api| *api != Api::ComfyUi);
+        set.chain(of_workflows.into_iter().flatten())
     }
 
     pub fn serves_media(&self) -> bool {

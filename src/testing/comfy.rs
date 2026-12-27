@@ -32,6 +32,14 @@ struct Shared {
     seen: Mutex<Vec<Request>>,
     /// Oldest first.
     prompts: Mutex<Vec<Prompt>>,
+    /// What every completed prompt has saved.
+    outputs: Mutex<Value>,
+    /// The content of all files. Without one, `/view` answers like any other path.
+    file: Mutex<Option<Vec<u8>>>,
+    /// Whether prompts are completed at once.
+    is_automatic: Mutex<bool>,
+    /// The answer to every prompt, instead of queueing it.
+    refusal: Mutex<Option<Value>>,
 }
 
 impl Shared {
@@ -106,6 +114,29 @@ impl ComfyMock {
     pub fn change(&self, id: &str, to: &'static str) {
         self.shared.change(id, to);
     }
+
+    /// From now on, prompts save files of this content.
+    pub fn makes(&self, outputs: Value, file: &[u8]) {
+        *self.shared.outputs.lock().unwrap() = outputs;
+        *self.shared.file.lock().unwrap() = Some(file.to_vec());
+    }
+
+    pub fn automatic(&self, is_automatic: bool) {
+        *self.shared.is_automatic.lock().unwrap() = is_automatic;
+    }
+
+    pub fn refuse(&self, answer: Value) {
+        *self.shared.refusal.lock().unwrap() = Some(answer);
+    }
+
+    /// The bodies of the prompts it was sent.
+    pub fn bodies(&self) -> Vec<Value> {
+        let requests = self.requests().into_iter();
+        requests
+            .filter(|request| request.line == "POST /prompt")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
+    }
 }
 
 impl Drop for ComfyMock {
@@ -144,12 +175,17 @@ async fn prompt(
         let error = json!({"error": {"type": "no_prompt"}, "node_errors": {}});
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     }
+    let refusal = shared.refusal.lock().unwrap().clone();
+    if let Some(refusal) = refusal {
+        return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
+    }
+    let is_automatic = *shared.is_automatic.lock().unwrap();
     let id = body["prompt_id"]
         .as_str()
         .map_or_else(|| format!("{:032x}", rand::random::<u128>()), str::to_owned);
     shared.prompts.lock().unwrap().push(Prompt {
         id: id.clone(),
-        status: "pending",
+        status: if is_automatic { "completed" } else { "pending" },
     });
     Json(json!({"prompt_id": id, "number": 1, "node_errors": {}})).into_response()
 }
@@ -207,7 +243,15 @@ async fn job(State(shared): Mock, Path(id): Path<String>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let error = (prompt.status == "failed").then(|| json!({"exception_message": "out of memory"}));
-    Json(json!({"id": id, "status": prompt.status, "execution_error": error})).into_response()
+    let outputs = if prompt.status == "completed" {
+        shared.outputs.lock().unwrap().clone()
+    } else {
+        json!({})
+    };
+    Json(json!({
+        "id": id, "status": prompt.status, "execution_error": error, "outputs": outputs,
+    }))
+    .into_response()
 }
 
 async fn cancel(State(shared): Mock, Path(id): Path<String>) -> Json<Value> {
@@ -220,7 +264,7 @@ async fn cancel(State(shared): Mock, Path(id): Path<String>) -> Json<Value> {
     Json(json!({"cancelled": is_active}))
 }
 
-/// Answers with the body it got.
+/// Answers with the body it got, unless it is asked for a file or gets one in a form.
 async fn other(
     State(shared): Mock,
     method: Method,
@@ -228,7 +272,19 @@ async fn other(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    note(&shared, &method, &uri, headers, body.clone());
+    note(&shared, &method, &uri, headers.clone(), body.clone());
+    let file = shared.file.lock().unwrap().clone();
+    if uri.path().ends_with("/view")
+        && let Some(file) = file
+    {
+        return ([(header::CONTENT_TYPE, "video/mp4")], file).into_response();
+    }
+    let is_form = headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"multipart/"));
+    if is_form {
+        return Json(json!({"name": "a.png", "subfolder": "", "type": "input"})).into_response();
+    }
     ([(header::CONTENT_TYPE, "image/png")], Body::from(body)).into_response()
 }
 

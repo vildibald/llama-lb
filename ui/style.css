@@ -203,6 +203,9 @@ tfoot th, tfoot td { border-bottom: 0; font-weight: 600; }
 
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 24px; padding-top: 4px; }
 .fields > .buttons, .fields > div:not(.field) { grid-column: 1 / -1; }
+.fields > .field:has(> .objects) { grid-column: 1 / -1; }
+.objects { display: grid; gap: 8px; }
+.objects textarea { display: block; font-family: monospace; resize: vertical; }
 .field .label { color: var(--ink-2); font-size: 13px; }
 .field .row { min-height: 22px; margin-top: 12px; }
 .field .row label { margin: 0; }

@@ -212,7 +212,7 @@ pub async fn resume(app: &Arc<App>) -> Result<()> {
 async fn follow(app: &App, job: &MediaJob) -> Value {
     let path = if is_wan2gp(job) {
         format!("/jobs/{}", job.id)
-    } else if job.kind == COMFYUI {
+    } else if job.kind == COMFYUI || is_comfyui(job) {
         format!("/api/jobs/{}", job.id)
     } else {
         format!("/v1/videos/{}", job.id)
@@ -256,6 +256,11 @@ pub fn is_wan2gp(job: &MediaJob) -> bool {
     job.engine == Engine::Wan2gp.as_str()
 }
 
+/// Whether a `ComfyUI` server makes a video for a client of another API.
+pub fn is_comfyui(job: &MediaJob) -> bool {
+    job.kind != COMFYUI && job.engine == Engine::ComfyUi.as_str()
+}
+
 /// Shows a job under the name of the model the client asked for.
 fn for_client(state: &mut Value, job: &MediaJob) {
     if is_wan2gp(job) {
@@ -271,6 +276,23 @@ fn for_client(state: &mut Value, job: &MediaJob) {
         }
         if let Some(message) = news["error"]["message"].as_str() {
             state["error"] = json!({"code": "generation_failed", "message": message});
+        }
+        return;
+    }
+    if is_comfyui(job) {
+        let news = std::mem::replace(state, job.job.0.clone());
+        state["status"] = match news["status"].as_str() {
+            Some("pending") => "queued".into(),
+            _ => news["status"].clone(),
+        };
+        if has_ended(state) {
+            state["completed_at"] = (now_ms() / 1000).into();
+        }
+        if state["status"] == "completed" {
+            state["progress"] = 100.into();
+        }
+        if let Some(message) = news["execution_error"]["exception_message"].as_str() {
+            state["error"] = json!({"code": "generation_failed", "message": message.trim()});
         }
         return;
     }

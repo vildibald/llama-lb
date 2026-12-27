@@ -5,6 +5,8 @@
 
 mod emulated;
 mod nodes;
+pub(super) mod openai;
+pub mod template;
 mod workflow;
 
 use std::{collections::HashSet, sync::Arc};

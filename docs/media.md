@@ -1,6 +1,6 @@
 # Images and videos
 
-llama-lb passes image and video requests to backends that make them, mainly [Radiance](https://codeberg.org/StillDeadcode/radiance). Any engine with OpenAI's image or video endpoints works. For WanGP, which has none, llama-lb translates the requests, see [wan2gp.md](wan2gp.md).
+llama-lb passes image and video requests to backends that make them, mainly [Radiance](https://codeberg.org/StillDeadcode/radiance). Any engine with OpenAI's image or video endpoints works. For WanGP, which has none, llama-lb translates the requests, see [wan2gp.md](wan2gp.md). ComfyUI executes [workflows of yours](#openai-requests-on-comfyui) for them.
 
 ```yaml
 models:
@@ -119,6 +119,57 @@ Clients use `http://llama-lb.example:8080/comfyui/comfy` as the address of the s
 For clients of ComfyUI, llama-lb can also pass the work to [WanGP](wan2gp.md#comfyui).
 
 The browser interface of ComfyUI is not available through llama-lb.
+
+### OpenAI requests on ComfyUI
+
+With `workflows`, a ComfyUI server also answers `POST /v1/images/generations`, `POST /v1/images/edits` and `POST /v1/videos`. Give it the same `model` as other backends, and it stands in for them: a request goes to ComfyUI only when none of the others has a free slot or can be reached. Without other backends, it gets all requests.
+
+```yaml
+backends:
+  - id: comfy-1
+    model: qwen-image
+    base_url: http://10.0.0.23:8188
+    engine: comfyui
+    slots: 1
+    upstream_model: sd15.safetensors
+    workflows:                     # generations, edits and videos, each optional
+      generations: {
+        "3": {"class_type": "KSampler", "inputs": {
+          "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0],
+          "seed": "{{seed}}", "steps": "{{num_inference_steps=20}}", "cfg": "{{guidance_scale=7}}",
+          "sampler_name": "euler", "scheduler": "normal", "denoise": 1}},
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "{{model}}"}},
+        "5": {"class_type": "EmptyLatentImage", "inputs": {
+          "width": "{{width=512}}", "height": "{{height=512}}", "batch_size": "{{n}}"}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}", "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{negative_prompt}}", "clip": ["4", 1]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "llama-lb"}}
+      }
+```
+
+Make the workflow in ComfyUI, save it with **Export (API)**, and replace the values that requests may set with placeholders in quotes: `"{{name}}"`, or `"{{name=20}}"` with a default. They also work inside of a longer text. The admin UI has a field for each workflow. `api` is not needed: the workflows say what the server can do.
+
+| Placeholder | Value |
+|---|---|
+| `prompt` | required, unless it has a default |
+| `negative_prompt`, `seed`, `n` | without a value: empty, random, and 1 |
+| `width`, `height` | from `size` |
+| `model` | `upstream_model`, or else the name of the model |
+| `image`, `image_2`, `image_3`, …, `mask` | the files of an edit; `image` is required there |
+| `first_frame`, `last_frame` | the files of a video; `input_reference` is another name of the first |
+| `seconds` | the length of a video |
+| `frames` | `seconds` × `fps` + 1; needs a placeholder `{{fps=16}}`, usually in the node that creates the video |
+| any other | the field of the same name, such as `num_inference_steps`, `guidance_scale` or `strength` |
+
+- All but the first three rows and `model` need a default, except for files. A file without a default is required. The default of a file is a name in ComfyUI's `input` folder.
+- A field without a placeholder is refused with 400, if no other backend can take the request. While another one is only full, the client gets 429 as usual.
+- The answer has the pictures of all nodes that save some, or else those of the preview nodes. A video is the first video file.
+- `output_format` can be `png` (default), `jpeg` or `webp`. `response_format: url` and `/v1/images/mask` are not possible.
+- The thumbnail of a video needs MP4 with H.264. ComfyUI reports no progress of videos.
+- Clients of ComfyUI's API do not see these prompts in queue and history, but they wait for each other.
+- **Files stay on the server.** ComfyUI cannot delete uploads and results over its API, so empty its `input` and `output` folders from time to time. After a restart of ComfyUI, older videos cannot be downloaded any more.
+- **Videos contain the workflow** with the prompt, unless ComfyUI runs with `--disable-metadata`. llama-lb removes it from pictures.
 
 `make test-e2e-comfyui` tests most of this with a real ComfyUI: [what it covers](building.md#comfyui).
 
