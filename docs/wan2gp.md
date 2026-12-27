@@ -2,7 +2,7 @@
 
 [WanGP](https://github.com/deepbeepmeep/Wan2GP) makes images and videos, but has no HTTP API that another machine could use. A [plugin](../integrations/wan2gp/README.md) adds one. llama-lb translates OpenAI's image and video endpoints, its [MCP tools](mcp.md) and workflows of ComfyUI for it.
 
-**Tested with the real WanGP, but not on a GPU.** `make test-e2e` runs it on a CPU, with small models: [what it covers](building.md#wangp). Speed, memory and the larger models on a GPU are not tested, so go through the [first test](#first-test) before you rely on it.
+**Tested with the real WanGP, but not on a GPU.** `make test-e2e-wan2gp` runs it on a CPU, with small models: [what it covers](building.md#wangp). Speed, memory and the larger models on a GPU are not tested, so go through the [first test](#first-test) before you rely on it.
 
 ## Setup
 

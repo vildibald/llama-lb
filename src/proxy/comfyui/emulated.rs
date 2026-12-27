@@ -618,7 +618,7 @@ async fn view(
         tracing::warn!("WanGP: {}", error.without_url());
         unreachable()
     })?;
-    Ok(passed_on(answer, &job.backend_id))
+    passed_on(answer, &job.backend_id)
 }
 
 /// Tells a client how its prompts are doing, in the messages of `ComfyUI`.

@@ -1,4 +1,4 @@
-//! An end-to-end test with the real `WanGP`, started by `make test-e2e`. `e2e/wan2gp` has its image.
+//! An end-to-end test with the real `WanGP`, started by `make test-e2e-wan2gp`. `e2e/wan2gp` has its image.
 
 use std::{
     io::Cursor,
@@ -11,11 +11,14 @@ use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{IntoContainerPort, Mount, logs::LogFrame},
+    core::{IntoContainerPort, Mount},
     runners::AsyncRunner,
 };
 
-use super::{KEY, TestServer};
+use super::{
+    KEY, TestServer,
+    e2e::{json, print_log, ready, step},
+};
 use crate::{
     auth::api_key,
     config::{Api, Engine, Secret},
@@ -49,10 +52,8 @@ async fn start(key: &str) -> ContainerAsync<GenericImage> {
                 .with_access_mode(testcontainers::core::AccessMode::ReadOnly),
         )
         .with_mount(Mount::volume_mount(VOLUME, "/wangp/ckpts"))
-        .with_log_consumer(|frame: &LogFrame| {
-            print!("  | {}", String::from_utf8_lossy(frame.bytes()));
-        });
-    container.start().await.expect("run `make test-e2e`")
+        .with_log_consumer(print_log);
+    container.start().await.expect("run `make test-e2e-wan2gp`")
 }
 
 /// llama-lb in front of `WanGP`: model-a makes pictures, model-b videos from pictures, model-c videos
@@ -87,13 +88,6 @@ async fn server(url: &str, key: &str) -> TestServer {
         }
     })
     .await
-}
-
-async fn json(response: reqwest::Response, status: u16) -> Value {
-    let got = response.status();
-    let text = response.text().await.unwrap();
-    assert_eq!(got, status, "{text}");
-    serde_json::from_str(&text).unwrap()
 }
 
 /// Broken arithmetic gives a picture of one colour, so there have to be several.
@@ -349,38 +343,15 @@ async fn refuses_what_it_cannot_do(server: &TestServer, url: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Docker, gigabytes of models and a lot of time: make test-e2e"]
+#[ignore = "needs Docker, gigabytes of models and a lot of time: make test-e2e-wan2gp"]
 async fn wan2gp_e2e() {
     let key = api_key::generate();
     let container = start(&key).await;
-    let port = container.get_host_port_ipv4(PORT).await.unwrap();
-    let url = format!("http://127.0.0.1:{port}");
-    let http = reqwest::Client::new();
-    let health = format!("{url}/health");
-    let begin = Instant::now();
-    while !http
-        .get(&health)
-        .bearer_auth(&key)
-        .send()
-        .await
-        .is_ok_and(|answer| answer.status() == 200)
-    {
-        assert!(container.is_running().await.unwrap(), "WanGP has ended");
-        assert!(begin.elapsed() < Duration::from_mins(5), "no answer");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    assert_eq!(http.get(&health).send().await.unwrap().status(), 401);
-    println!("ok: WanGP starts with the plugin ({:.0?})", begin.elapsed());
+    let url = ready(&container, PORT, &key).await;
+    let health = reqwest::get(format!("{url}/health")).await.unwrap();
+    assert_eq!(health.status(), 401);
 
     let server = server(&url, &key).await;
-    macro_rules! step {
-        ($name:literal, $step:expr) => {
-            let begin = Instant::now();
-            println!("{}...", $name);
-            $step.await;
-            println!("ok: {} ({:.0?})", $name, begin.elapsed());
-        };
-    }
     step!("the models are described", describes_its_models(&server));
     step!(
         "requests are refused",

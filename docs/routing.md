@@ -52,7 +52,7 @@ Sessions are kept in memory, and forgotten after a restart or 24 hours without a
 
 ## Retries
 
-When a backend cannot be reached, loses the connection, or answers 502 or 503, the next one is tried, up to `routing.max_attempts`. There is no retry after a timeout, or once a part of the answer has been sent. Other errors of a backend are passed to the client.
+When a backend cannot be reached, loses the connection, or answers 401, 502 or 503, the next one is tried, up to `routing.max_attempts`. If none is left, the client gets 502. With 401, a backend or OpenRouter refuses the `api_key` in the config, so check it when the log says `answered 401`; a client only gets 401 when its own key is wrong. There is no retry after a timeout, or once a part of the answer has been sent. Other errors of a backend are passed to the client.
 
 ## Reasoning effort
 

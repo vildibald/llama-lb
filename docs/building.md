@@ -9,7 +9,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 | `make test` | Rust and Python tests |
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
-| `make test-e2e` | test with the real WanGP, see [below](#wangp) |
+| `make test-e2e` | tests with real engines, see [below](#tests-with-real-engines) |
 | `make coverage` | test coverage, needs `cargo-llvm-cov` |
 | `make build`, `make release` | debug and release binary |
 | `make run`, `make run-release` | build and start the server with `config.yaml` |
@@ -41,9 +41,23 @@ Answers of the client API are not typed, because most come from a backend. Bodie
 
 Outside of the document are the pages of the web UI, `/docs` without the slash and the files of Swagger UI, which are not an API; methods other than GET and POST for custom nodes of ComfyUI, which depend on the node; and the copies of all routes below `server.public_base_path`. `info.description` in the document tells its readers so. Add every other route that is left out there, with the reason.
 
-## WanGP
+## Tests with real engines
 
-`make test-e2e` starts the real [WanGP](wan2gp.md) with the plugin in a container, and sends it requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU: `e2e/wan2gp/cpu_device.py` redirects what WanGP does on a GPU to the CPU, so the kernels for GPUs and the offloading from them are not tested. The pictures only have to be pictures, because more steps would take too long.
+`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp` and `make test-e2e-wan2gp` run only one of the tests.
+
+### llama.cpp
+
+`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. The model may word its answers differently after an update, so the test only looks for single words in them.
+
+The first run downloads about 3 GB. After that, it takes about half a minute on a laptop with 8 cores, and up to 4 GB of memory.
+
+- llama.cpp and the model are pinned in `e2e/llamacpp/Dockerfile`.
+- The model is in the image `llama-lb-e2e-llamacpp`. `docker rmi llama-lb-e2e-llamacpp` and `docker builder prune` delete it; the latter also deletes the build cache of other images.
+- llama.cpp has no `/v1/responses/compact`, so that is not tested. Pictures and audio are not tested either.
+
+### WanGP
+
+`make test-e2e-wan2gp` starts the real [WanGP](wan2gp.md) with the plugin. `e2e/wan2gp/cpu_device.py` redirects what WanGP does on a GPU to the CPU, so the kernels for GPUs and the offloading from them are not tested. The pictures only have to be pictures, because more steps would take too long.
 
 The first run builds an image of about 5 GB and downloads about 18 GB of models. After that, it takes about 10 minutes on a laptop with 8 cores, and up to 10 GB of memory.
 

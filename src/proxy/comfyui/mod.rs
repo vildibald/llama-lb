@@ -393,7 +393,7 @@ async fn pass(
             }
         })
         .await?;
-    Ok(passed_on(upstream, &visit.home.id))
+    passed_on(upstream, &visit.home.id)
 }
 
 fn pairs(query: Option<&str>) -> Vec<(String, String)> {
@@ -402,10 +402,15 @@ fn pairs(query: Option<&str>) -> Vec<(String, String)> {
         .collect()
 }
 
-fn passed_on(upstream: reqwest::Response, backend_id: &str) -> Response {
+fn passed_on(upstream: reqwest::Response, backend_id: &str) -> Result<Response, ApiError> {
+    if upstream.status() == StatusCode::UNAUTHORIZED {
+        // The key in the config is wrong, not that of the client.
+        tracing::warn!(to = backend_id, "the key was refused");
+        return Err(unreachable());
+    }
     let mut response = head(&upstream, backend_id, RouteKind::Primary);
     *response.body_mut() = Body::from_stream(upstream.bytes_stream());
-    response
+    Ok(response)
 }
 
 /// Sends a request about a prompt to the server that has it.
@@ -424,7 +429,7 @@ async fn ask(
         tracing::warn!("ComfyUI: {}", error.without_url());
         unreachable()
     })?;
-    Ok(passed_on(upstream, &job.backend_id))
+    passed_on(upstream, &job.backend_id)
 }
 
 /// Queues a prompt. It holds a slot until it was executed.
@@ -817,7 +822,7 @@ mod tests {
     use crate::{
         auth::api_key,
         config::{Config, Engine},
-        testing::{ComfyMock, KEY, TestServer, eventually},
+        testing::{ComfyMock, KEY, Mock, TestServer, eventually},
     };
 
     const OTHER: &str = "other";
@@ -1133,11 +1138,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_name_is_not_listed_as_a_model() {
-        let (_mock, server) = shared(|_| {}).await;
+        let cloud = Mock::start().await;
+        let url = cloud.url();
+        let (_mock, server) = shared(|c| c.openrouter.base_url = format!("{url}/v1")).await;
         let models: Value = server.get("/v1/models").await.json().await.unwrap();
         assert!(!models.to_string().contains("model-a"), "{models}");
         let body = json!({"model": "default", "messages": []});
         let chat = server.post("/v1/chat/completions", &body).await;
-        assert_ne!(chat.headers().get("x-llama-lb-target").unwrap(), "a1");
+        assert_eq!(chat.headers()["x-llama-lb-target"], "openrouter:personal");
     }
 }

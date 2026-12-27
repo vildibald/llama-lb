@@ -1,4 +1,4 @@
-# The real WanGP on a CPU, for `make test-e2e`. See docs/building.md.
+# The real WanGP on a CPU, for `make test-e2e-wan2gp`. See docs/building.md.
 #
 # Only for local tests: read WanGP's licence before you publish an image with it.
 FROM python:3.11-slim-bookworm

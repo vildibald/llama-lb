@@ -435,7 +435,7 @@ impl ProgressUpstream {
                 async move {
                     requests.lock().unwrap().push(body);
                     let chunks = vec![
-                        "data: {\"choices\":[{\"delta\":{\"content\":null}}],\"prompt_progress\":{\"total\":1234,\"cache\":0,\"processed\":10,\"time_ms\":1}}\n\n"
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}],\"prompt_progress\":{\"total\":1234,\"cache\":0,\"processed\":10,\"time_ms\":1}}\n\n"
                             .to_owned(),
                         "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
                             .to_owned(),
@@ -5186,6 +5186,48 @@ async fn gives_up_after_max_attempts() {
         "{text}"
     );
     assert_eq!(server.in_flight(), 0);
+}
+
+/// Clients would take the 401 of a backend for a problem with their own key.
+#[tokio::test]
+async fn a_refused_backend_key_is_no_401_for_the_client() {
+    let (wrong, right) = (Mock::start().await, Mock::start().await);
+    wrong.status(401);
+    let urls = [wrong.url(), right.url()];
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        for (backend, url) in c.backends.iter_mut().zip(urls) {
+            backend.base_url = url;
+            backend.api.push(Api::Responses);
+        }
+        c.backends[2].enabled = false;
+    })
+    .await;
+    let requests = [
+        ("/v1/chat/completions", chat("model-a", false)),
+        ("/v1/chat/completions", chat("model-a", true)),
+        ("/v1/messages", chat("model-a", false)),
+        ("/v1/responses", response_request("model-a", false)),
+    ];
+    // The next backend has the right key.
+    for (path, body) in &requests {
+        let response = server.post(path, body).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-llama-lb-target"], "a2", "{path}");
+    }
+    right.status(401);
+    for (path, body) in &requests {
+        let response = server.post(path, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{path}");
+        let text = response.text().await.unwrap();
+        assert!(!text.contains("mock error"), "{text}");
+    }
+
+    let server = only_openrouter(&wrong, |_| {}).await;
+    let body = chat("model-a", false);
+    let response = server.post("/v1/chat/completions", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]
