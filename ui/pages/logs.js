@@ -3,7 +3,7 @@ import { duration, h, message, NONE, number, speed, status, time } from "../dom.
 import { select } from "../filters.js";
 
 const ROUTES = [["primary", "Requested model"], ["model_fallback", "Another model"], ["openrouter", "OpenRouter"]];
-const STATUSES = [["ok", "Successful"], ["error", "All errors"], ["429", "429, all busy"], ["499", "499, client left"], ["502", "502"], ["503", "503"], ["504", "504"]];
+const STATUSES = [["ok", "Successful"], ["error", "All errors"], ["429", "429, all busy"], ["499", "499, client left or cancelled"], ["502", "502"], ["503", "503"], ["504", "504"]];
 const COLUMNS = ["Time", "API key", "Model", "Target", "Route", "Status", "Prompt", "Generated", "First token", "Prefill", "Generation", "Duration"];
 const FIRST_NUMBER = 6;
 

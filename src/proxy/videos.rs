@@ -488,7 +488,9 @@ mod tests {
         assert_eq!(delete(&server, &video["id"], KEY).await, 200);
         assert_eq!(mock.video_ids().len(), 0);
         eventually(|| server.in_flight() == 0).await;
-        assert_eq!(record(&server).await.status, 499);
+        let record = record(&server).await;
+        assert_eq!(record.status, 499);
+        assert_eq!(record.error.as_deref(), Some("cancelled by the client"));
         assert_eq!(delete(&server, &video["id"], KEY).await, 404);
 
         // The backend has already forgotten this one.
