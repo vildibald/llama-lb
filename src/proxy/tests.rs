@@ -121,6 +121,7 @@ const SCOPED: &[(&str, &str, &[Scope])] = &[
     ("DELETE", "/v1/responses/x", &[Scope::Responses]),
     ("GET", "/v1/responses/x/input_items", &[Scope::Responses]),
     ("POST", "/v1/responses/x/cancel", &[Scope::Responses]),
+    ("GET", "/v1/conversations", &[Scope::Responses]),
     ("POST", "/v1/conversations", &[Scope::Responses]),
     ("GET", "/v1/conversations/x", &[Scope::Responses]),
     ("POST", "/v1/conversations/x", &[Scope::Responses]),
@@ -3414,6 +3415,105 @@ async fn conversation_item_pages_follow_cursors_in_both_orders() {
     .await;
     assert_eq!(values(&page), [0]);
     assert_eq!(page["has_more"], false);
+}
+
+#[tokio::test]
+async fn conversation_list_pages_through_the_conversations_of_the_calling_key() {
+    let server = TestServer::start(|config| {
+        let mut other = config.api_keys[0].clone();
+        other.id = "phone".into();
+        other.key_sha256 = crate::auth::api_key::hash("other");
+        config.api_keys.push(other);
+    })
+    .await;
+    let empty = json!({
+        "object": "list", "data": [], "first_id": null, "last_id": null, "has_more": false,
+    });
+    assert_eq!(management_json(&server, "/v1/conversations").await, empty);
+
+    for n in 0..5 {
+        let body = json!({"metadata": {"title": format!("chat {n}")}});
+        let response = server.post("/v1/conversations", &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let foreign = NewConversation::new("phone", "conv_foreign");
+    server.app.db.insert_conversation(&foreign).await.unwrap();
+
+    let ids = |page: &Value| -> Vec<String> {
+        let data = page["data"].as_array().unwrap().iter();
+        data.map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = management_json(&server, "/v1/conversations?order=asc").await;
+    let mut expected = ids(&all);
+    assert_eq!(expected.len(), 5);
+    for row in all["data"].as_array().unwrap() {
+        assert_eq!(row["object"], "conversation");
+        assert!(row["metadata"]["title"].is_string());
+        assert!(row["created_at"].is_i64());
+        assert!(row["updated_at"].as_i64() >= row["created_at"].as_i64());
+        assert_eq!(row["model"], Value::Null);
+    }
+
+    for order in ["asc", "desc"] {
+        let mut seen = Vec::new();
+        let mut cursor = String::new();
+        for size in [2, 2, 1] {
+            let path = format!("/v1/conversations?order={order}&limit=2{cursor}");
+            let page = management_json(&server, &path).await;
+            let part = ids(&page);
+            assert_eq!(part.len(), size, "{path}");
+            assert_eq!(page["first_id"], part[0]);
+            assert_eq!(page["last_id"], part[size - 1]);
+            assert_eq!(page["has_more"], size == 2, "{path}");
+            cursor = format!("&after={}", part[size - 1]);
+            seen.extend(part);
+        }
+        assert_eq!(seen, expected, "{order}");
+        expected.reverse();
+    }
+
+    let response = server
+        .http
+        .get(server.url("/v1/conversations"))
+        .bearer_auth("other")
+        .send()
+        .await
+        .unwrap();
+    let page: Value = response.json().await.unwrap();
+    assert_eq!(ids(&page), ["conv_foreign"]);
+
+    let deleted = expected.remove(0);
+    let response = server
+        .http
+        .delete(server.url(&format!("/v1/conversations/{deleted}")))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = management_json(&server, "/v1/conversations?order=asc").await;
+    assert_eq!(ids(&page), expected);
+
+    for query in [
+        "limit=0",
+        "limit=101",
+        "limit=nope",
+        "order=sideways",
+        "after=",
+        "after=missing",
+        "after=conv_foreign",
+        &format!("after={deleted}"),
+        "before=x",
+        "item_type=message",
+    ] {
+        let response = server.get(&format!("/v1/conversations?{query}")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{query}");
+    }
+    let response = server.get("/v1/conversations?unknown=1").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

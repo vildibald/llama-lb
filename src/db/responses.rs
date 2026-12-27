@@ -306,6 +306,19 @@ pub struct ConversationState {
     pub generation: String,
 }
 
+/// A conversation as shown in the list of an API key's conversations.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct ConversationSummary {
+    pub id: String,
+    #[sqlx(json)]
+    pub metadata: Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub expires_at: Option<i64>,
+    /// The model requested by the newest response of the conversation.
+    pub model: Option<String>,
+}
+
 /// A conversation to insert. Creation and update times are assigned by the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewConversation {
@@ -2038,6 +2051,50 @@ impl Db {
         load_conversation_with(&self.pool, api_key_id, id, now_ms()).await
     }
 
+    /// The unexpired conversations of an API key in creation order. `after` is the
+    /// creation time and ID of the conversation that the page follows.
+    pub async fn list_conversations(
+        &self,
+        api_key_id: &str,
+        after: Option<(i64, &str)>,
+        oldest_first: bool,
+        limit: u32,
+    ) -> Result<Vec<ConversationSummary>> {
+        macro_rules! page_query {
+            ($comparison:literal, $order:literal) => {
+                concat!(
+                    "SELECT id, metadata_json AS metadata, created_at, updated_at, expires_at,
+                            (SELECT requested_model FROM response_state AS response
+                             WHERE response.api_key_id = conversation.api_key_id
+                               AND response.conversation_id = conversation.id
+                             ORDER BY response.sequence DESC LIMIT 1) AS model
+                     FROM conversation_state AS conversation
+                     WHERE api_key_id = ?1 AND (created_at, id) ",
+                    $comparison,
+                    " (?2, ?3) AND (expires_at IS NULL OR expires_at > ?4) ORDER BY ",
+                    $order,
+                    " LIMIT ?5"
+                )
+            };
+        }
+        // The first page starts beyond every creation time.
+        let (query, start) = if oldest_first {
+            (page_query!(">", "created_at, id"), i64::MIN)
+        } else {
+            (page_query!("<", "created_at DESC, id DESC"), i64::MAX)
+        };
+        let (created_at, id) = after.unwrap_or((start, ""));
+        sqlx::query_as(query)
+            .bind(api_key_id)
+            .bind(created_at)
+            .bind(id)
+            .bind(now_ms())
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .context("listing conversations")
+    }
+
     /// Replaces conversation metadata and refreshes its update time.
     /// This unconditional form is for maintenance and tests; management updates
     /// use [`Db::update_conversation_for`] with a captured revision.
@@ -2752,6 +2809,75 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pages_through_the_conversations_of_one_key() {
+        let (db, _dir) = temp_db().await;
+        // b and c were created at the same moment.
+        for (key, id, created_at) in [
+            ("k", "a", 1),
+            ("k", "b", 2),
+            ("k", "c", 2),
+            ("k", "expired", 3),
+            ("other", "a", 4),
+        ] {
+            db.insert_conversation(&NewConversation::new(key, id))
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE conversation_state SET created_at = ?3 WHERE api_key_id = ?1 AND id = ?2",
+            )
+            .bind(key)
+            .bind(id)
+            .bind(created_at)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        set_conversation_expires_at(&db, "k", "expired", 1).await;
+
+        let ids = async |after, oldest_first, limit| {
+            let page = db
+                .list_conversations("k", after, oldest_first, limit)
+                .await
+                .unwrap();
+            page.into_iter().map(|row| row.id).collect::<String>()
+        };
+        assert_eq!(ids(None, false, 9).await, "cba");
+        assert_eq!(ids(None, false, 2).await, "cb");
+        assert_eq!(ids(Some((2, "c")), false, 9).await, "ba");
+        assert_eq!(ids(Some((2, "b")), false, 9).await, "a");
+        assert_eq!(ids(None, true, 9).await, "abc");
+        assert_eq!(ids(Some((2, "b")), true, 9).await, "c");
+        assert_eq!(ids(Some((2, "c")), true, 9).await, "");
+    }
+
+    #[tokio::test]
+    async fn listed_conversations_name_the_model_of_their_newest_response() {
+        let (db, _dir) = temp_db().await;
+        for (key, id) in [("k", "chat"), ("k", "empty"), ("other", "chat")] {
+            db.insert_conversation(&NewConversation::new(key, id))
+                .await
+                .unwrap();
+        }
+        // The IDs sort against the order of insertion.
+        for (key, id, model) in [
+            ("k", "z", "first"),
+            ("k", "a", "second"),
+            ("other", "b", "foreign"),
+        ] {
+            let mut row = response(key, id);
+            row.requested_model = model.into();
+            row.conversation_id = Some("chat".into());
+            row.status = "completed".into();
+            db.insert_response(&row).await.unwrap();
+        }
+        let rows = db.list_conversations("k", None, true, 9).await.unwrap();
+        let model = |id: &str| rows.iter().find(|row| row.id == id).unwrap().model.clone();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(model("chat").as_deref(), Some("second"));
+        assert_eq!(model("empty"), None);
     }
 
     async fn count_rows(db: &Db, table: &str, key: &str, id: &str) -> i64 {

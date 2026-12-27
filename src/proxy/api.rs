@@ -282,6 +282,13 @@ impl Responses for Server {
 impl Conversations for Server {
     type Context = Parts;
 
+    async fn list_conversations(app: State<Arc<App>>, mut parts: Parts) -> Response {
+        match extract::<Query<ListItemsQuery>>(&app, &mut parts).await {
+            Ok(query) => super::list_conversations(app, parts.headers, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
     async fn create_conversation(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
         super::create_conversation(app, parts.headers, body).await
     }

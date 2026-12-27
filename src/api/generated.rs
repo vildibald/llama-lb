@@ -815,6 +815,14 @@ pub trait Conversations: Send + Sync + 'static {
     /// What the operations need to know of a request besides its parameters.
     type Context: FromRequestParts<Arc<App>> + Send + 'static;
 
+    /// List conversations
+    ///
+    /// `GET /v1/conversations`
+    fn list_conversations(
+        app: State<Arc<App>>,
+        context: Self::Context,
+    ) -> impl Future<Output = Response> + Send;
+
     /// Create a conversation
     ///
     /// `POST /v1/conversations`
@@ -893,7 +901,10 @@ pub trait Conversations: Send + Sync + 'static {
 /// The routes of [`Conversations`].
 pub fn conversations_routes<T: Conversations>() -> Router<Arc<App>> {
     Router::new()
-        .route("/v1/conversations", routing::post(T::create_conversation))
+        .route(
+            "/v1/conversations",
+            routing::get(T::list_conversations).post(T::create_conversation),
+        )
         .route(
             "/v1/conversations/{id}",
             routing::get(T::get_conversation)
