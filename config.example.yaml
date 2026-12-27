@@ -26,6 +26,7 @@ security:
 #   name: Single sign-on             # text of the button
 #   admin_role: "llama-lb:admin"
 #   standard_role: "llama-lb:standard"
+#   token_clients: [llama-chat]      # clients that may log their users in here
 #   rauthy_api_key: ${RAUTHY_API_KEY}   # only while users move to Rauthy
 
 health:

@@ -156,6 +156,10 @@ pub struct Oidc {
     pub admin_role: String,
     #[serde(default = "default_standard_role")]
     pub standard_role: String,
+    /// Other clients of the provider, like llama-chat, whose ID tokens are accepted in exchange for
+    /// a session. They can act for every user who logs in to them.
+    #[serde(default)]
+    pub token_clients: Vec<String>,
     /// `name$secret`. Lets users with a password move to Rauthy.
     #[serde(default)]
     pub rauthy_api_key: Option<Secret>,

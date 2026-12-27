@@ -160,7 +160,13 @@ impl Provider {
             "the answer is from another issuer"
         );
         let token = self.redeem(&metadata, &code, &pending.verifier).await?;
-        self.verify(&token, &pending.nonce).await
+        let clients = std::slice::from_ref(&self.config.client_id);
+        self.verify(&token, clients, Some(&pending.nonce)).await
+    }
+
+    /// Checks an ID token that another client got from the provider, for a login which it began.
+    pub async fn accept(&self, token: &str) -> Result<Identity> {
+        self.verify(token, &self.config.token_clients, None).await
     }
 
     /// Changes the code into an ID token.
@@ -186,7 +192,13 @@ impl Provider {
         Ok(tokens.id_token)
     }
 
-    async fn verify(&self, token: &str, nonce: &str) -> Result<Identity> {
+    /// `clients` are those that the token may be for. Without a `nonce`, any is right.
+    async fn verify(
+        &self,
+        token: &str,
+        clients: &[String],
+        nonce: Option<&str>,
+    ) -> Result<Identity> {
         let header = decode_header(token).context("reading the ID token")?;
         // The key of a symmetric signature would be the client secret or, worse, a public key.
         ensure!(
@@ -199,15 +211,21 @@ impl Provider {
         let (metadata, key) = self.key(header.kid.as_deref()).await?;
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&metadata.issuer]);
-        validation.set_audience(&[&self.config.client_id]);
+        validation.set_audience(clients);
         validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
         validation.validate_nbf = true;
         let claims = decode::<IdClaims>(token, &DecodingKey::from_jwk(&key)?, &validation)
             .context("checking the ID token")?
             .claims;
-        ensure!(claims.nonce.as_deref() == Some(nonce), "the nonce differs");
+        // Only the client that began a login knows its nonce. But there must be one, because it
+        // tells ID tokens from access tokens, which clients pass on to other servers.
+        let known = claims.nonce.as_deref().context("the nonce is missing")?;
         ensure!(
-            claims.azp.is_none_or(|azp| azp == self.config.client_id),
+            nonce.is_none_or(|expected| known == expected),
+            "the nonce differs"
+        );
+        ensure!(
+            claims.azp.is_none_or(|azp| clients.contains(&azp)),
             "the ID token is for another client"
         );
         ensure!(!claims.sub.is_empty(), "the ID token names nobody");

@@ -14,6 +14,8 @@ pub struct AdminError {
     pub message: String,
     /// For an invalid config: each problem on its own, starting with the field.
     pub problems: Vec<String>,
+    /// The reason in a form for programs, where they need to tell one from another.
+    pub code: Option<&'static str>,
 }
 
 impl AdminError {
@@ -22,6 +24,7 @@ impl AdminError {
             status,
             message: message.into(),
             problems: Vec::new(),
+            code: None,
         }
     }
 
@@ -51,6 +54,7 @@ impl From<ChangeError> for AdminError {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 message: "the configuration would be invalid".to_owned(),
                 problems,
+                code: None,
             },
             ChangeError::BadRequest(_) => Self::bad_request(error.to_string()),
             ChangeError::NotFound(_) => Self::new(StatusCode::NOT_FOUND, error.to_string()),
@@ -65,6 +69,9 @@ impl IntoResponse for AdminError {
         let mut body = json!({"error": self.message});
         if !self.problems.is_empty() {
             body["problems"] = json!(self.problems);
+        }
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
         }
         (self.status, Json(body)).into_response()
     }

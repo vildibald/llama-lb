@@ -1708,6 +1708,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "code": {
+            "type": "string",
+            "description": "The reason in a form for programs. Only where the operation says so."
           }
         }
       },
@@ -5955,6 +5959,73 @@
           },
           "404": {
             "description": "Single sign-on is not set up."
+          }
+        },
+        "security": []
+      }
+    },
+    "/admin/api/oidc-token": {
+      "post": {
+        "tags": [
+          "Account"
+        ],
+        "operationId": "exchangeOidcToken",
+        "summary": "Log in with an ID token",
+        "description": "For servers like llama-chat that log their users in at the same OpenID Connect provider. Accepts ID tokens issued to one of the clients in `oidc.token_clients`, see docs/oidc.md. Sets no cookie. Refusals have a `code`: `failed`, `no-role`, `name-taken`, `bad-name`, `disabled` or `unavailable`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id_token"
+                ],
+                "properties": {
+                  "id_token": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logged in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user may not log in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client is allowed to do this."
+          },
+          "502": {
+            "description": "The provider cannot be reached."
           }
         },
         "security": []

@@ -291,6 +291,13 @@ impl Oidc {
         if self.admin_role == self.standard_role {
             out.push("oidc.standard_role: must differ from admin_role".to_owned());
         }
+        if self.token_clients.iter().any(String::is_empty) {
+            out.push("oidc.token_clients: empty id".to_owned());
+        }
+        // Its tokens belong to the login here, which also checks the nonce.
+        if self.token_clients.contains(&self.client_id) {
+            out.push("oidc.token_clients: must not contain client_id".to_owned());
+        }
         if let Some(key) = self.rauthy_api_key()
             && !key.expose().contains('$')
         {
@@ -373,6 +380,7 @@ mod tests {
                 name: "SSO".into(),
                 admin_role: "llama-lb:admin".into(),
                 standard_role: "llama-lb:standard".into(),
+                token_clients: vec!["llama-chat".into()],
                 rauthy_api_key: Some(Secret::new("")),
             };
             edit(&mut oidc);
@@ -427,6 +435,10 @@ mod tests {
             => "oidc.client_secret: must not be empty";
         oidc_with_equal_roles: oidc(|o| o.standard_role = o.admin_role.clone())
             => "oidc.standard_role: must differ from admin_role";
+        oidc_with_an_empty_token_client: oidc(|o| o.token_clients.push(String::new()))
+            => "oidc.token_clients: empty id";
+        oidc_with_itself_as_token_client: oidc(|o| o.token_clients.push("llama-lb".into()))
+            => "oidc.token_clients: must not contain client_id";
         oidc_with_half_an_api_key: oidc(|o| o.rauthy_api_key = Some(Secret::new("secret")))
             => "oidc.rauthy_api_key: must look like name$secret";
         relative_base_path: |c| c.server.public_base_path = "llm".into()

@@ -231,6 +231,7 @@ mod tests {
             "/admin/api/login-options",
             "/admin/api/oidc-login",
             "/admin/api/oidc-callback",
+            "/admin/api/oidc-token",
             "/openapi.json",
             "/docs/",
         ];

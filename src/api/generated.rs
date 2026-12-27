@@ -71,6 +71,11 @@ pub struct OidcLoginQuery {
     pub connect: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ExchangeOidcTokenBody {
+    pub id_token: String,
+}
+
 /// The query of [`AccountPublic::oidc_callback`].
 #[derive(Deserialize)]
 pub struct OidcCallbackQuery {
@@ -956,6 +961,15 @@ pub trait AccountPublic: Send + Sync + 'static {
         query: Query<OidcLoginQuery>,
     ) -> impl Future<Output = Response> + Send;
 
+    /// Log in with an ID token
+    ///
+    /// `POST /admin/api/oidc-token`
+    fn exchange_oidc_token(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Json<ExchangeOidcTokenBody>,
+    ) -> impl Future<Output = Result<Json<SignedIn>, Self::Error>> + Send;
+
     /// End of a login with single sign-on
     ///
     /// `GET /admin/api/oidc-callback`
@@ -972,6 +986,10 @@ pub fn account_public_routes<T: AccountPublic>() -> Router<Arc<App>> {
         .route("/admin/api/login", routing::post(T::login))
         .route("/admin/api/login-options", routing::get(T::login_options))
         .route("/admin/api/oidc-login", routing::get(T::oidc_login))
+        .route(
+            "/admin/api/oidc-token",
+            routing::post(T::exchange_oidc_token),
+        )
         .route("/admin/api/oidc-callback", routing::get(T::oidc_callback))
 }
 
