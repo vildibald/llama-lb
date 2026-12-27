@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use url::{Host, Url};
 
-use super::{Api, Config, Engine, Oidc, OpenRouter};
+use super::{Api, Backend, Config, Engine, Oidc, OpenRouter, Purpose, Workflows};
+use crate::proxy::comfyui::template;
 
 const MIN_SECRET_BYTES: usize = 32;
 
@@ -179,6 +180,7 @@ impl Config {
             if !backend.health_path.starts_with('/') {
                 out.push(format!("{at}.health_path: must start with /"));
             }
+            check_workflows(&at, backend, out);
             if backend.engine == Engine::Wan2gp {
                 for api in backend.formats().filter(|api| !api.is_media()) {
                     out.push(format!("{at}.api: WanGP has no {}", api.as_str()));
@@ -293,6 +295,24 @@ impl Oidc {
             && !key.expose().contains('$')
         {
             out.push("oidc.rauthy_api_key: must look like name$secret".to_owned());
+        }
+    }
+}
+
+fn check_workflows(at: &str, backend: &Backend, out: &mut Vec<String>) {
+    if backend.engine != Engine::ComfyUi {
+        if backend.workflows != Workflows::default() {
+            out.push(format!("{at}.workflows: only for engine: comfyui"));
+        }
+        return;
+    }
+    for purpose in Purpose::ALL {
+        let Some(workflow) = backend.workflows.get(purpose) else {
+            continue;
+        };
+        for problem in template::problems(purpose, workflow) {
+            let purpose = purpose.as_str();
+            out.push(format!("{at}.workflows: {purpose}: {problem}"));
         }
     }
 }
@@ -466,6 +486,19 @@ mod tests {
             => "backends.a1.model: needs another model than that of ComfyUI servers";
         comfyui_as_format: |c| c.backends[0].api = vec![crate::config::Api::ComfyUi]
             => "backends.a1.api: comfyui is not a format, set engine: comfyui";
+        workflows_of_another_engine: |c| {
+            c.backends[0].workflows.videos = Some(serde_json::Map::new());
+        }
+            => "backends.a1.workflows: only for engine: comfyui";
+        wrong_workflows: |c| {
+            c.backends[0].engine = crate::config::Engine::ComfyUi;
+            let node = serde_json::json!({"class_type": "KSampler", "inputs": {"steps": "{{steps}}"}});
+            let workflows = &mut c.backends[0].workflows;
+            workflows.generations = Some(std::iter::once(("3".to_owned(), node)).collect());
+            workflows.videos = Some(serde_json::Map::new());
+        }
+            => "backends.a1.workflows: generations: {{steps}} needs a default, such as {{steps=1}}",
+               "backends.a1.workflows: videos: not in the API format, use \"Export (API)\" in ComfyUI";
         relative_health_path: |c| c.backends[0].health_path = "health".into()
             => "backends.a1.health_path: must start with /";
         account_without_key: |c| c.openrouter.accounts[0].api_key = None

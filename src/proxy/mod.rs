@@ -20,6 +20,8 @@ mod videos;
 mod wan2gp;
 
 pub use mcp::Pictures;
+#[cfg(test)]
+pub use stills::frames;
 
 use std::{future::Future, sync::Arc};
 

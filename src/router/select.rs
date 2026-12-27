@@ -46,7 +46,7 @@ pub fn usable<'a>(
     })
 }
 
-/// The [`usable`] backends, least loaded first.
+/// The [`usable`] backends, least loaded first. For all formats but its own, `ComfyUI` comes last.
 ///
 /// Load is relative to the backend's size, so that requests spread over the machines instead of
 /// filling one first.
@@ -76,6 +76,10 @@ fn sorted<'a>(
         candidates.sort_by_cached_key(|(_, pool)| {
             Load::of(pool, sessions.get(&pool.id).copied().unwrap_or_default())
         });
+        // Workflows are a stand-in for engines that know the format themselves.
+        if api != Api::ComfyUi {
+            candidates.sort_by_key(|(backend, _)| backend.engine == Engine::ComfyUi);
+        }
     }
     candidates
 }

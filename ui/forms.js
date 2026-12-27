@@ -80,6 +80,32 @@ const CONTROLS = {
       isGroup: true,
     };
   },
+  /** Several JSON objects in one value, by name. An empty text leaves its name out. */
+  objects(value, { options, placeholder }, id) {
+    const parse = (input) => {
+      if (!input.value.trim()) return undefined;
+      const parsed = JSON.parse(input.value);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new SyntaxError("not a JSON object");
+      return parsed;
+    };
+    const check = ({ target }) => {
+      try {
+        parse(target);
+        target.setCustomValidity("");
+      } catch (error) {
+        target.setCustomValidity(error.message);
+      }
+    };
+    const texts = options.map(([option, label]) => {
+      const start = value?.[option];
+      return [option, label, h("textarea", { rows: 4, spellcheck: "false", placeholder, value: start ? JSON.stringify(start, null, 2) : "", oninput: check })];
+    });
+    return {
+      element: h("div", { id, role: "group", class: "objects" }, texts.map(([, label, input]) => h("label", {}, label, input))),
+      get: () => Object.fromEntries(texts.map(([option, , input]) => [option, parse(input)]).filter(([, object]) => object !== undefined)),
+      isGroup: true,
+    };
+  },
   order,
 };
 

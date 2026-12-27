@@ -182,6 +182,7 @@ pub struct Backend {
     /// Masked: at most the last four characters.
     pub api_key: Option<String>,
     pub health_path: String,
+    pub workflows: crate::config::Workflows,
     pub origin: crate::config::Origin,
 }
 

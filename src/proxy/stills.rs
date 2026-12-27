@@ -233,7 +233,7 @@ fn format_of(name: &str) -> ImageFormat {
     }
 }
 
-fn encode(picture: &DynamicImage, format: &str) -> anyhow::Result<Vec<u8>> {
+pub fn encode(picture: &DynamicImage, format: &str) -> anyhow::Result<Vec<u8>> {
     let picture = picture.to_rgb8();
     let mut data = Vec::new();
     match format_of(format) {
@@ -247,7 +247,7 @@ fn encode(picture: &DynamicImage, format: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Pictures spread evenly over an H.264 video, with the first and the last one. A shorter video
 /// gives all it has.
-fn frames(file: &[u8], count: usize) -> anyhow::Result<Vec<RgbImage>> {
+pub fn frames(file: &[u8], count: usize) -> anyhow::Result<Vec<RgbImage>> {
     let mp4 = Mp4::read_bytes(file)?;
     let mut tracks = mp4.tracks().values();
     let track = tracks

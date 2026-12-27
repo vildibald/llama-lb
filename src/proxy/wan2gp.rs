@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// Fields that ask for nothing, or for something that has no effect on the result.
-const IGNORED: [&str; 3] = ["model", "user", "partial_images"];
+pub const IGNORED: [&str; 3] = ["model", "user", "partial_images"];
 /// The same fields in both.
 const SETTINGS: [&str; 5] = [
     "prompt",
@@ -113,7 +113,7 @@ impl Output {
 }
 
 /// A number, which forms have as text.
-fn number(value: &Value) -> Option<f64> {
+pub fn number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
@@ -358,7 +358,16 @@ async fn run(
     if task.kind == Kind::Video {
         // From here on, the caller follows it.
         cancel.disarm();
-        return Ok(answer(StatusCode::OK, &video(&id, task)));
+        let setting = |name: &str| task.settings.get(name);
+        let seconds = setting("video_length").and_then(Value::as_str);
+        let seconds = seconds.map(|seconds| seconds.trim_end_matches('s').into());
+        let video = video(
+            &id,
+            setting("prompt"),
+            setting("resolution"),
+            seconds.as_ref(),
+        );
+        return Ok(answer(StatusCode::OK, &video));
     }
     let plugin = Plugin::new(app, backend, endpoint);
     let path = format!("/jobs/{id}");
@@ -445,17 +454,21 @@ pub fn show(pictures: Vec<String>, output: &Output) -> Response {
 }
 
 /// The description of a new video.
-fn video(id: &str, task: &Task) -> Value {
-    let seconds = task.settings.get("video_length").and_then(Value::as_str);
+pub fn video(
+    id: &str,
+    prompt: Option<&Value>,
+    size: Option<&Value>,
+    seconds: Option<&Value>,
+) -> Value {
     json!({
         "id": id,
         "object": "video",
         "created_at": now_ms() / 1000,
         "status": "queued",
         "progress": 0,
-        "prompt": task.settings.get("prompt"),
-        "size": task.settings.get("resolution"),
-        "seconds": seconds.map(|seconds| seconds.trim_end_matches('s')),
+        "prompt": prompt,
+        "size": size,
+        "seconds": seconds,
     })
 }
 

@@ -243,7 +243,8 @@ pub async fn queue(
 }
 
 /// A UUID, which clients expect.
-fn new_id() -> String {
+/// An id as `ComfyUI` makes and accepts them.
+pub fn new_id() -> String {
     let id = format!("{:032x}", rand::random::<u128>());
     let parts = [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]];
     parts.join("-")

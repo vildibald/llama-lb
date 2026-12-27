@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{
+    comfyui::openai as workflows,
     forward::{Endpoint, head, shutdown_error},
     list_json,
     media::{self, Client, MediaBody},
@@ -148,10 +149,7 @@ async fn start(
     if let Err(error) = app.db.add_media_job(&job).await {
         tracing::error!("{error:#}");
         // Nobody could ask for it.
-        let path = path_of(&job);
-        let _ = jobs::upstream(&app, &job, Method::DELETE, &path)
-            .send()
-            .await;
+        let _ = discard(&app, &job).await;
         let error = ApiError::Unavailable("the video job could not be saved".into());
         return Err(media::refused(recording, error));
     }
@@ -278,7 +276,7 @@ async fn page(
     Ok(Json(list_json(&data, &ids, has_more)).into_response())
 }
 
-fn unreachable(error: reqwest::Error) -> ApiError {
+pub fn unreachable(error: reqwest::Error) -> ApiError {
     tracing::warn!("video job: {:#}", anyhow::Error::from(error.without_url()));
     ApiError::Unavailable("the backend of this video cannot be reached".to_owned())
 }
@@ -295,12 +293,19 @@ pub async fn delete(
     answer(result.await)
 }
 
+/// Lets the backend stop a job and forget it.
+async fn discard(app: &App, job: &MediaJob) -> reqwest::Result<reqwest::Response> {
+    if jobs::is_comfyui(job) {
+        return workflows::discard(app, job).await;
+    }
+    let request = jobs::upstream(app, job, Method::DELETE, &path_of(job));
+    request.send().await
+}
+
 /// Cancels a running job, or deletes a finished video.
 pub async fn remove(app: &App, job: &MediaJob) -> Result<Response, ApiError> {
     let id = &job.id;
-    let path = path_of(job);
-    let request = jobs::upstream(app, job, Method::DELETE, &path);
-    let upstream = request.send().await.map_err(unreachable)?;
+    let upstream = discard(app, job).await.map_err(unreachable)?;
     // The backend forgets finished videos by itself.
     if !upstream.status().is_success() && upstream.status() != StatusCode::NOT_FOUND {
         return passed_on(upstream, job);
@@ -332,6 +337,9 @@ pub async fn download(
     job: &MediaJob,
     variant: Option<&str>,
 ) -> Result<Response, ApiError> {
+    if jobs::is_comfyui(job) {
+        return workflows::download(app, job, variant).await;
+    }
     let is_wan2gp = jobs::is_wan2gp(job);
     let file = if is_wan2gp { "files/0" } else { "content" };
     let path = format!("{}/{file}", path_of(job));
@@ -345,7 +353,7 @@ pub async fn download(
     passed_on(upstream, job)
 }
 
-fn passed_on(upstream: reqwest::Response, job: &MediaJob) -> Result<Response, ApiError> {
+pub fn passed_on(upstream: reqwest::Response, job: &MediaJob) -> Result<Response, ApiError> {
     if upstream.status() == StatusCode::UNAUTHORIZED {
         // The key in the config is wrong, not that of the client.
         tracing::warn!(to = job.backend_id, "video job: the key was refused");
