@@ -22,7 +22,7 @@ use super::{
     effort::{self, Effort, Step},
     modality,
     relay::{self, Format},
-    responses,
+    responses, tool_names,
 };
 use crate::{
     config::{Api, Backend, Engine, Model, Secret},
@@ -311,6 +311,9 @@ async fn generate(
     let model = routing_model(caller, requested, stateful)?;
     let hide_usage =
         endpoint.api == Api::OpenAi && recording.record.stream && ask_for_usage(&mut body);
+    if endpoint.kind == EndpointKind::ChatCompletions {
+        tool_names::fill_in(&mut body);
+    }
     let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
     let session = session_id(headers, &body);
     let mut plan = Plan::new(

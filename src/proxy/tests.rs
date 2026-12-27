@@ -793,6 +793,39 @@ async fn passes_openai_requests_through() {
 }
 
 #[tokio::test]
+async fn names_the_tool_messages_of_a_long_chat() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let mut body = chat("default", false);
+    let messages = body["messages"].as_array_mut().unwrap();
+    for turn in 0..500 {
+        let id = format!("call_{turn}");
+        messages.push(json!({"role": "assistant", "content": null, "tool_calls": [
+            {"id": id, "type": "function", "function": {
+                "name": format!("tool_{turn}"), "arguments": "{}",
+            }},
+        ]}));
+        messages.push(json!({"role": "tool", "tool_call_id": id, "content": "ok"}));
+    }
+    let mut named = body["messages"].clone();
+    for (turn, pair) in named.as_array_mut().unwrap()[1..].chunks_mut(2).enumerate() {
+        pair[1]["name"] = format!("tool_{turn}").into();
+    }
+
+    // Other formats have no such messages, so theirs are not read.
+    for (path, expected) in [
+        ("/v1/chat/completions", &named),
+        ("/v1/messages", &body["messages"]),
+    ] {
+        let response = server.post(path, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = mock.requests().pop().unwrap();
+        assert_eq!(seen.path, path);
+        assert_eq!(&seen.body["messages"], expected);
+    }
+}
+
+#[tokio::test]
 async fn passes_responses_requests_through() {
     let mock = Mock::start().await;
     let server = with_responses_backends([&mock; 3]).await;
