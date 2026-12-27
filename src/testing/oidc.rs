@@ -107,8 +107,14 @@ impl OidcMock {
             name: "Log in with Rauthy".into(),
             admin_role: "llama-lb:admin".into(),
             standard_role: "llama-lb:standard".into(),
+            token_clients: vec!["llama-chat".into()],
             rauthy_api_key: Some(Secret::new(API_KEY)),
         });
+    }
+
+    /// The ID token of a login that another client began.
+    pub fn id_token(&self, client: &str) -> String {
+        sign(&mut self.lock(), client, "a nonce of the client")
     }
 
     /// What the login page of the provider does: the parameters of the callback.
@@ -180,9 +186,16 @@ async fn token(State(inner): State<Shared>, Form(form): Form<HashMap<String, Str
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let token = sign(&mut inner, "llama-lb", &nonce);
+    drop(inner);
+    Json(json!({"id_token": token, "access_token": "a", "token_type": "Bearer"})).into_response()
+}
+
+/// An ID token about the user who logs in.
+fn sign(inner: &mut Inner, client: &str, nonce: &str) -> String {
     let now = now_ms() / 1000;
     let mut claims = json!({
-        "iss": inner.base, "aud": "llama-lb", "azp": "llama-lb", "nonce": nonce,
+        "iss": inner.base, "aud": client, "azp": client, "nonce": nonce,
         "iat": now, "nbf": now, "exp": now + 300,
     });
     for part in [inner.user.clone(), inner.claims.take()] {
@@ -205,9 +218,7 @@ async fn token(State(inner): State<Shared>, Form(form): Form<HashMap<String, Str
     };
     let mut header = Header::new(algorithm);
     header.kid = Some(format!("key-{}", inner.signing_key));
-    drop(inner);
-    let token = encode(&header, &claims, &key).unwrap();
-    Json(json!({"id_token": token, "access_token": "a", "token_type": "Bearer"})).into_response()
+    encode(&header, &claims, &key).unwrap()
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

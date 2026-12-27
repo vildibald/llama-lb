@@ -17,12 +17,12 @@ use super::{
 use crate::{
     api::{
         Account, AccountPublic, Admin, BackendEventsQuery, ChangePasswordBody, CreateUserResponse,
-        Created, ImportUserBody, ImportUserResponse, ListBackendsResponse, ListKeysResponse,
-        ListModelEntriesResponse, ListOpenrouterAccountsResponse, ListOwnKeysResponse,
-        ListUsersResponse, LogStreamQuery, LoginBody, LoginOptionsResponse, LoginResponse,
-        LogsQuery, LogsResponse, MeResponse, Monitoring, MoveToSsoBody, NewEntry, NewKey,
-        OidcCallbackQuery, OidcLoginQuery, OwnPerformanceQuery, ResetBackendQuery, ResetKeyQuery,
-        ResetModelQuery, ResetOpenrouterAccountQuery, ResetSettingsQuery, Server,
+        Created, ExchangeOidcTokenBody, ImportUserBody, ImportUserResponse, ListBackendsResponse,
+        ListKeysResponse, ListModelEntriesResponse, ListOpenrouterAccountsResponse,
+        ListOwnKeysResponse, ListUsersResponse, LogStreamQuery, LoginBody, LoginOptionsResponse,
+        LoginResponse, LogsQuery, LogsResponse, MeResponse, Monitoring, MoveToSsoBody, NewEntry,
+        NewKey, OidcCallbackQuery, OidcLoginQuery, OwnPerformanceQuery, ResetBackendQuery,
+        ResetKeyQuery, ResetModelQuery, ResetOpenrouterAccountQuery, ResetSettingsQuery, Server,
         SetUserPasswordBody, SignedIn, SlotUsageQuery, StatsQuery, SyncUsersResponse,
         ThroughputQuery,
     },
@@ -58,6 +58,14 @@ impl AccountPublic for Server {
         query: Query<OidcLoginQuery>,
     ) -> Response {
         sso::login(app, query, headers).await.into_response()
+    }
+
+    async fn exchange_oidc_token(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        body: Json<ExchangeOidcTokenBody>,
+    ) -> Result<Json<SignedIn>, AdminError> {
+        sso::exchange(app, body).await
     }
 
     async fn oidc_callback(

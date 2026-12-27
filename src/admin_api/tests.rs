@@ -1133,6 +1133,7 @@ async fn a_standard_user_reaches_nothing_but_their_own() {
             "/login-options",
             "/oidc-login",
             "/oidc-callback",
+            "/oidc-token",
             "/me",
             "/password",
             "/move",

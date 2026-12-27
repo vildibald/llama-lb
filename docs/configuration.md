@@ -49,6 +49,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `oidc.client_id`, `oidc.client_secret` | required | of the client at the provider |
 | `oidc.name` | `Single sign-on` | text of the button on the login page |
 | `oidc.admin_role`, `oidc.standard_role` | `llama-lb:admin`, `llama-lb:standard` | the roles at the provider that make a user an admin or a standard user |
+| `oidc.token_clients` | none | ids of other clients at the provider, like llama-chat, that [may log their users in here](oidc.md#logging-in-from-llama-chat) |
 | `oidc.rauthy_api_key` | none | `NAME$SECRET` of an API key of Rauthy, to move users there |
 
 **Models** have a `name`, optional `aliases`, an optional `fallback_order`, `input` and `output` as defaults for their backends (see [routing.md](routing.md#input-and-output)), and `enabled` (default `true`). For client setup scripts, see [install-clients.md](install-clients.md), optional are `context_window`, `max_output_tokens`, `reasoning_efforts` and `default_reasoning_effort` (which must be one of the efforts). A disabled model is not listed, cannot be requested and is no fallback. Names must all be different; names and aliases must be different among the enabled models. So a disabled model can wait with the names of an enabled one: disable the one, then enable the other.

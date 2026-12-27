@@ -63,6 +63,22 @@ Who has an account in Rauthy already, like its first admin, uses "Connect it" in
 
 `llama-lb admin list` shows who still logs in with a password. When everyone has moved and you do not manage accounts from llama-lb, delete the API key `llama-lb` in Rauthy and remove `rauthy_api_key`.
 
+## Logging in from llama-chat
+
+llama-chat logs its users in at the same provider, and then needs a session here to give each of them an API key. For this:
+
+1. In the Rauthy admin UI, add a confidential client `llama-chat` with the redirect URI `https://chat.example.com/auth/callback`, the flow `authorization_code`, the challenge `S256`, the scopes `openid`, `profile` and `email`, and `EdDSA` for the ID token.
+2. Add it here, and restart llama-lb:
+
+   ```yaml
+   oidc:
+     token_clients: [llama-chat]
+   ```
+
+`POST /admin/api/oidc-token` with `{"id_token": …}` then returns a token like `POST /admin/api/login` does. The roles and the other rules are the same as for a login in the web UI, and a new user is added in the same way. Only ID tokens with a `nonce` that were issued to a listed client are accepted, until they expire.
+
+**A listed client can act for every user who logs in to it, admins included.** List only servers that you trust, and only clients with a secret.
+
 ## Good to know
 
 - **The API key for Rauthy is powerful.** It can set any password and any role there, also for the admins of Rauthy. This is why it should go if you do not need it.

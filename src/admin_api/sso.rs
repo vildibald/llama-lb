@@ -16,8 +16,9 @@ use super::{
 };
 use crate::{
     api::{
-        Created, ImportUserBody, ImportUserResponse, LoginOptionsResponse, MoveToSsoBody,
-        OidcCallbackQuery, OidcLoginQuery, RauthyAccount, SignedIn, SyncUsersResponse,
+        Created, ExchangeOidcTokenBody, ImportUserBody, ImportUserResponse, LoginOptionsResponse,
+        MoveToSsoBody, OidcCallbackQuery, OidcLoginQuery, RauthyAccount, SignedIn,
+        SyncUsersResponse,
     },
     auth::{
         oidc::{Identity, LOGIN_SECS, Pending, Provider},
@@ -62,6 +63,39 @@ impl Failure {
             Self::Disabled => "disabled",
             Self::AccountTaken => "account-taken",
             Self::NotLoggedIn => "not-logged-in",
+        }
+    }
+
+    /// For programs, which cannot be sent to the page of the login.
+    fn refusal(self) -> AdminError {
+        let (status, message) = match self {
+            Self::Unavailable => (
+                StatusCode::BAD_GATEWAY,
+                "the single sign-on provider does not work right now, try again later",
+            ),
+            Self::Failed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal error, see the server log",
+            ),
+            Self::Expired | Self::NotLoggedIn => (StatusCode::UNAUTHORIZED, "not logged in"),
+            Self::NoRole => (
+                StatusCode::FORBIDDEN,
+                "the account has no role for llama-lb",
+            ),
+            Self::NameTaken => (
+                StatusCode::FORBIDDEN,
+                "a user with a password has this name already; they can connect the account in llama-lb",
+            ),
+            Self::BadName => (
+                StatusCode::FORBIDDEN,
+                "the name of the account cannot be a username",
+            ),
+            Self::Disabled => (StatusCode::FORBIDDEN, "the user is disabled"),
+            Self::AccountTaken => (StatusCode::FORBIDDEN, "the account belongs to another user"),
+        };
+        AdminError {
+            code: Some(self.code()),
+            ..AdminError::new(status, message)
         }
     }
 }
@@ -150,17 +184,59 @@ async fn finish(
         .and_then(|sealed| Pending::open(sealed, &app.live.keys))
         .ok_or(Failure::Expired)?;
     let identity = provider.finish(&pending, query).await?;
+    let user = user_of(app, provider, identity, pending.connect).await?;
+    let (_, cookie) = session::issue(app, &user)?;
+    Ok(cookie)
+}
+
+/// Changes an ID token of another client, like llama-chat, into a session. That client has checked
+/// that the token belongs to a login which it began.
+pub async fn exchange(
+    State(app): State<Arc<App>>,
+    Json(request): Json<ExchangeOidcTokenBody>,
+) -> Result<Json<SignedIn>, AdminError> {
+    let provider = app.oidc.as_ref();
+    let provider = provider
+        .filter(|provider| !provider.config.token_clients.is_empty())
+        .ok_or_else(|| AdminError::not_found("the exchange of tokens"))?;
+    // First, so that a provider that is down does not look like a wrong token.
+    provider.issuer().await.map_err(|error| {
+        tracing::error!("the single sign-on provider is not available: {error:#}");
+        Failure::Unavailable.refusal()
+    })?;
+    let identity = provider.accept(&request.id_token).await.map_err(|error| {
+        tracing::warn!("refused an ID token: {error:#}");
+        AdminError {
+            code: Some(Failure::Failed.code()),
+            ..AdminError::new(StatusCode::UNAUTHORIZED, "the ID token is not valid")
+        }
+    })?;
+    let user = user_of(&app, provider, identity, None).await;
+    let user = user.map_err(Failure::refusal)?;
+    let (token, _) = session::issue(&app, &user)?;
+    Ok(Json(SignedIn {
+        username: user.username,
+        role: user.role,
+        token,
+    }))
+}
+
+/// The user of an account, with the role from the provider. A new account gets a new user, unless
+/// the user `connect` takes it.
+async fn user_of(
+    app: &App,
+    provider: &Provider,
+    identity: Identity,
+    connect: Option<i64>,
+) -> Result<User, Failure> {
     let Some(role) = provider.config.role(&identity.roles) else {
         tracing::warn!(sub = identity.account.sub, "login without a role");
         return Err(Failure::NoRole);
     };
-    let user = match (
-        app.db.user_by_account(&identity.account).await?,
-        pending.connect,
-    ) {
+    let user = match (app.db.user_by_account(&identity.account).await?, connect) {
         (Some(user), connect) if connect.is_none_or(|id| id == user.id) => user,
         (Some(_), _) => return Err(Failure::AccountTaken),
-        (None, Some(id)) => connect(app, id, &identity.account).await?,
+        (None, Some(id)) => connect_account(app, id, &identity.account).await?,
         (None, None) => create(app, identity, role).await?,
     };
     if user.disabled {
@@ -175,12 +251,11 @@ async fn finish(
     // Again, because a move and another role both end the sessions so far.
     let user = app.db.user_by_id(user.id).await?.ok_or(Failure::Failed)?;
     tracing::info!(username = user.username, "login with single sign-on");
-    let (_, cookie) = session::issue(app, &user)?;
-    Ok(cookie)
+    Ok(user)
 }
 
 /// Gives a user who still has a password the account they have just logged in to.
-async fn connect(app: &App, id: i64, account: &Account) -> Result<User, Failure> {
+async fn connect_account(app: &App, id: i64, account: &Account) -> Result<User, Failure> {
     let user = app.db.user_by_id(id).await?.ok_or(Failure::NotLoggedIn)?;
     if user.is_sso() {
         return Err(Failure::AccountTaken);

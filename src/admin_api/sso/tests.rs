@@ -157,6 +157,14 @@ impl Setup {
         self.end(&pending, &parameters).await
     }
 
+    /// Gives the ID token of a login at another client, and returns the answer.
+    async fn exchange(&self, token: &str) -> (u16, Value) {
+        let request = self.post("oidc-token", &json!({"id_token": token}));
+        let response = request.send().await.unwrap();
+        assert_eq!(cookie(&response, "llb_session"), None);
+        (response.status().as_u16(), response.json().await.unwrap())
+    }
+
     fn log_in_as(&self, sub: &str, name: &str, roles: &[&str]) {
         self.provider.lock().user = json!({"sub": sub, "preferred_username": name, "roles": roles});
     }
@@ -298,6 +306,115 @@ async fn refuses_answers_that_do_not_belong_to_the_login() {
         error("failed"),
         "a code works once"
     );
+}
+
+#[tokio::test]
+async fn another_client_exchanges_its_token_for_a_session() {
+    let setup = Setup::new().await;
+    setup.log_in_as("sub-1", "viliam", &[STANDARD]);
+    let (status, body) = setup.exchange(&setup.provider.id_token("llama-chat")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        (&body["username"], &body["role"]),
+        (&json!("viliam"), &json!("standard"))
+    );
+    let token = body["token"].as_str().unwrap();
+    let me = setup.me(token).await;
+    assert_eq!(me["sso"], true);
+    let request = setup.post("my/keys", &json!({"name": "llama-chat"}));
+    let response = request.bearer_auth(token).send().await.unwrap();
+    assert_eq!(response.status(), 201);
+
+    // It is the same user as in the web UI, and the role is taken over here too.
+    assert_eq!(
+        setup.me(&setup.sso(None).await.token()).await["id"],
+        me["id"]
+    );
+    setup.log_in_as("sub-1", "viliam", &[ADMIN]);
+    let (_, body) = setup.exchange(&setup.provider.id_token("llama-chat")).await;
+    assert_eq!(body["role"], "admin");
+}
+
+#[tokio::test]
+async fn exchanges_only_valid_tokens_of_the_listed_clients() {
+    let setup = Setup::new().await;
+    let refused = |answer: (u16, Value), what: &str| {
+        let (status, body) = answer;
+        assert_eq!((status, &body["code"]), (401, &json!("failed")), "{what}");
+    };
+    // Its own tokens belong to its own login, which checks the nonce.
+    for client in ["llama-lb", "another"] {
+        let token = setup.provider.id_token(client);
+        refused(setup.exchange(&token).await, client);
+    }
+    let now = now_ms() / 1000;
+    for claims in [
+        json!({"iss": "https://evil.example/"}),
+        json!({"aud": ["llama-chat", "another"], "azp": "another"}),
+        json!({"exp": now - 120}),
+        json!({"nbf": now + 600}),
+        // Like an access token.
+        json!({"nonce": null}),
+        json!({"sub": ""}),
+    ] {
+        setup.provider.lock().claims = claims.clone();
+        let token = setup.provider.id_token("llama-chat");
+        refused(setup.exchange(&token).await, &claims.to_string());
+    }
+    setup.provider.lock().symmetric = true;
+    let token = setup.provider.id_token("llama-chat");
+    refused(setup.exchange(&token).await, "symmetric");
+    let good = setup.provider.id_token("llama-chat");
+    let (content, _) = good.rsplit_once('.').unwrap();
+    let (_, signature) = setup
+        .provider
+        .id_token("another")
+        .rsplit_once('.')
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .unwrap();
+    refused(
+        setup.exchange(&format!("{content}.{signature}")).await,
+        "signature",
+    );
+    refused(setup.exchange("junk").await, "junk");
+    assert!(setup.server.app.db.users().await.unwrap().is_empty());
+    assert_eq!(setup.exchange(&good).await.0, 200);
+}
+
+#[tokio::test]
+async fn an_exchange_says_why_a_user_may_not_log_in() {
+    let setup = Setup::new().await;
+    let code = async || {
+        let answer = setup.exchange(&setup.provider.id_token("llama-chat")).await;
+        assert_eq!(answer.0, 403, "{}", answer.1);
+        answer.1["code"].as_str().unwrap().to_owned()
+    };
+    setup.log_in_as("sub-1", "viliam", &["other"]);
+    assert_eq!(code().await, "no-role");
+    setup.log_in_as("sub-1", "two words", &[ADMIN]);
+    assert_eq!(code().await, "bad-name");
+    setup.add_user("viliam", Role::Admin).await;
+    setup.log_in_as("sub-1", "viliam", &[ADMIN]);
+    assert_eq!(code().await, "name-taken");
+    assert_eq!(setup.user("viliam").await.oidc_sub, None);
+
+    let db = &setup.server.app.db;
+    db.remove_user("viliam").await.unwrap();
+    setup.sso(None).await.token();
+    db.set_user_disabled("viliam", true).await.unwrap();
+    assert_eq!(code().await, "disabled");
+}
+
+#[tokio::test]
+async fn tokens_are_exchanged_only_when_that_is_set_up() {
+    let setup = Setup::with(|c| c.oidc.as_mut().unwrap().token_clients.clear()).await;
+    let token = setup.provider.id_token("llama-chat");
+    assert_eq!(setup.exchange(&token).await.0, 404);
+
+    let dead = crate::testing::dead_url().await;
+    let setup = Setup::with(|c| c.oidc.as_mut().unwrap().issuer = dead).await;
+    let (status, body) = setup.exchange(&token).await;
+    assert_eq!((status, &body["code"]), (502, &json!("unavailable")));
 }
 
 #[tokio::test]
