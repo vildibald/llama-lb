@@ -299,7 +299,7 @@
         }
       },
       "ClientBadGateway": {
-        "description": "No backend could be reached, no backend is available, or the backend did not answer in time. The stored state may also be temporarily unavailable.",
+        "description": "No backend could be reached, no backend is available, all refused the API key that llama-lb has for them, or the backend did not answer in time. The stored state may also be temporarily unavailable.",
         "content": {
           "application/json": {
             "schema": {
@@ -309,7 +309,7 @@
         }
       },
       "ClientBadGatewayAnthropic": {
-        "description": "No backend could be reached, no backend is available, or the backend did not answer in time.",
+        "description": "No backend could be reached, no backend is available, all refused the API key that llama-lb has for them, or the backend did not answer in time.",
         "content": {
           "application/json": {
             "schema": {

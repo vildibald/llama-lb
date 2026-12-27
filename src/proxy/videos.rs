@@ -303,7 +303,7 @@ pub async fn remove(app: &App, job: &MediaJob) -> Result<Response, ApiError> {
     let upstream = request.send().await.map_err(unreachable)?;
     // The backend forgets finished videos by itself.
     if !upstream.status().is_success() && upstream.status() != StatusCode::NOT_FOUND {
-        return Ok(passed_on(upstream, job));
+        return passed_on(upstream, job);
     }
     app.db
         .delete_media_job(id)
@@ -342,13 +342,19 @@ pub async fn download(
         request = request.query(&[("variant", variant)]);
     }
     let upstream = request.send().await.map_err(unreachable)?;
-    Ok(passed_on(upstream, job))
+    passed_on(upstream, job)
 }
 
-fn passed_on(upstream: reqwest::Response, job: &MediaJob) -> Response {
+fn passed_on(upstream: reqwest::Response, job: &MediaJob) -> Result<Response, ApiError> {
+    if upstream.status() == StatusCode::UNAUTHORIZED {
+        // The key in the config is wrong, not that of the client.
+        tracing::warn!(to = job.backend_id, "video job: the key was refused");
+        let message = "the backend of this video cannot be reached";
+        return Err(ApiError::Unavailable(message.to_owned()));
+    }
     let mut response = head(&upstream, &job.backend_id, RouteKind::Primary);
     *response.body_mut() = Body::from_stream(upstream.bytes_stream());
-    response
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -609,6 +615,21 @@ mod tests {
             server.app.db.unfinished_media_jobs().await.unwrap().len(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_backend_key_is_no_401_for_the_client() {
+        let mock = Mock::start().await;
+        let server = server(mock.url()).await;
+        let id = create(&server).await["id"].as_str().unwrap().to_owned();
+        let job = server.app.db.own_media_jobs("laptop", VIDEO, &[id]).await;
+        let job = job.unwrap().remove(0);
+        let answer = |status: u16| {
+            let answer = axum::http::Response::builder().status(status);
+            passed_on(answer.body("").unwrap().into(), &job)
+        };
+        assert_eq!(answer(401).unwrap_err().status(), 502);
+        assert_eq!(answer(403).unwrap().status(), 403);
     }
 
     #[tokio::test]

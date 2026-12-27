@@ -243,12 +243,7 @@ impl<'a> Plugin<'a> {
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, SendError> {
-        let response = send_request(request, &self.target, &HeaderMap::new()).await?;
-        // The client can do nothing about a wrong key in the config.
-        if response.status() == StatusCode::UNAUTHORIZED {
-            return Err(SendError::Status(response.status()));
-        }
-        Ok(response)
+        send_request(request, &self.target, &HeaderMap::new()).await
     }
 }
 

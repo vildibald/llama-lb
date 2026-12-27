@@ -329,6 +329,22 @@ async fn stops_when_the_client_leaves(
     assert_eq!(logged(server, last).await.status, CLIENT_CLOSED);
 }
 
+async fn hides_a_wrong_key(url: &str) {
+    let wrong = "a-wrong-key-0123456789";
+    let server = server(url, wrong).await;
+    let count = json!({"model": "model-a", "messages": question(false)["messages"]});
+    for (path, body) in [
+        ("/v1/chat/completions", question(false)),
+        ("/v1/chat/completions", question(true)),
+        ("/v1/messages", question(false)),
+        ("/v1/messages/count_tokens", count),
+        ("/v1/responses", json!({"model": "model-a", "input": "hi"})),
+    ] {
+        let answer = json(server.post(path, &body).await, 502).await;
+        assert!(!answer.to_string().contains("API"), "{answer}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker and gigabytes for a model: make test-e2e-llamacpp"]
 async fn llamacpp_e2e() {
@@ -351,4 +367,5 @@ async fn llamacpp_e2e() {
     step!("a tool call", calls_a_tool(&server));
     step!("prompt progress", reports_progress_if_asked(&server));
     step!("waiting for a slot", queues_for_a_slot(&server));
+    step!("a wrong key", hides_a_wrong_key(&url));
 }

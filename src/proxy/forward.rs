@@ -3057,7 +3057,8 @@ pub(super) async fn send_request(
     }
     let response = request.send().await.map_err(send_error)?;
     // The answers of an engine that is starting or stopping, and of a proxy in front of a dead one.
-    if matches!(response.status().as_u16(), 502 | 503) {
+    // With 401, it refuses the key in the config. A client would take that for its own key.
+    if matches!(response.status().as_u16(), 401 | 502 | 503) {
         return Err(SendError::Status(response.status()));
     }
     Ok(response)
