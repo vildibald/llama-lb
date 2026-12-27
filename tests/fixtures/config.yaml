@@ -10,6 +10,8 @@ backends:
   - {id: a2, model: model-a, base_url: "http://10.0.0.12:8000", slots: 2}
   - {id: b1, model: model-b, base_url: "http://10.0.0.13:8000", slots: 4}
 openrouter:
+  # Nothing listens there. Without it, tests that forget their mock would reach the real one.
+  base_url: http://127.0.0.1:9/v1
   accounts:
     - {id: personal, api_key: sk-or-v1-0123456789abcdef, default_model: some/model}
   default_account: personal

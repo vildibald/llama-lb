@@ -461,11 +461,17 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::Config;
     use crate::testing::{KEY, Mock, PICTURE, TestServer, chat, dead_url, eventually};
 
     /// a1 and a2 make pictures for model-a, b1 answers chats for model-b. Fallback is open to all.
     async fn server(urls: [String; 3]) -> TestServer {
+        server_with(urls, |_| {}).await
+    }
+
+    async fn server_with(urls: [String; 3], edit: impl FnOnce(&mut Config)) -> TestServer {
         TestServer::start(|c| {
+            edit(c);
             for (backend, url) in c.backends.iter_mut().zip(urls) {
                 backend.base_url = url;
             }
@@ -531,7 +537,12 @@ mod tests {
     #[tokio::test]
     async fn pictures_and_text_never_mix() {
         let (pictures, chats) = (Mock::start().await, Mock::start().await);
-        let server = server([pictures.url(), pictures.url(), chats.url()]).await;
+        let cloud = Mock::start().await;
+        let urls = [pictures.url(), pictures.url(), chats.url()];
+        let server = server_with(urls, |c| {
+            c.openrouter.base_url = format!("{}/v1", cloud.url());
+        });
+        let server = server.await;
         // All image slots are taken, and only a text model and OpenRouter are left.
         pictures.hold(true);
         let http = &server;
@@ -547,6 +558,7 @@ mod tests {
         assert_eq!((first.as_u16(), second.as_u16()), (200, 200));
         assert_eq!(third.as_u16(), 429);
         assert_eq!(chats.requests().len(), 0);
+        assert_eq!(cloud.requests().len(), 0);
 
         // The text model makes no pictures.
         let mut body = prompt();
@@ -555,10 +567,11 @@ mod tests {
         // And chats for it do not end up at an image model.
         drop(chats);
         let before = pictures.requests().len();
-        server
-            .post("/v1/chat/completions", &chat("model-b", false))
-            .await;
+        let body = chat("model-b", false);
+        let answer = server.post("/v1/chat/completions", &body).await;
+        assert_eq!(answer.headers()["x-llama-lb-target"], "openrouter:personal");
         assert_eq!(pictures.requests().len(), before);
+        assert_eq!(cloud.requests().len(), 1);
     }
 
     #[tokio::test]
