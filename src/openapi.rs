@@ -304,6 +304,7 @@ mod tests {
             ],
         ),
         ("post", "/v1/responses/{id}/cancel", &[("id", "path", true)]),
+        ("get", "/v1/conversations", PAGINATION_PARAMS),
         ("get", "/v1/conversations/{id}", &[("id", "path", true)]),
         ("post", "/v1/conversations/{id}", &[("id", "path", true)]),
         ("delete", "/v1/conversations/{id}", &[("id", "path", true)]),
@@ -398,10 +399,11 @@ mod tests {
     }
 
     fn check_pagination_bounds(spec: &Value, paths: &serde_json::Map<String, Value>) {
-        // The three paginated lists share the same bounds, not just names.
+        // The paginated lists share the same bounds, not just names.
         for (method, path) in [
             ("get", "/v1/videos"),
             ("get", "/v1/responses/{id}/input_items"),
+            ("get", "/v1/conversations"),
             ("get", "/v1/conversations/{id}/items"),
         ] {
             let parameters = paths[path][method]["parameters"].as_array().unwrap();
@@ -427,6 +429,11 @@ mod tests {
                 "{path} 400 must document both the plain-text extractor and JSON error bodies"
             );
         }
+        assert_eq!(
+            paths["/v1/conversations"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+                ["$ref"],
+            "#/components/schemas/ConversationPage"
+        );
         // The documented variants are video and thumbnail; the handler forwards any value upstream.
         let parameters = paths["/v1/videos/{id}/content"]["get"]["parameters"]
             .as_array()
@@ -922,6 +929,7 @@ mod tests {
             ("/v1/responses/{id}", "delete"),
             ("/v1/responses/{id}/cancel", "post"),
             ("/v1/conversations", "post"),
+            ("/v1/conversations", "get"),
             ("/v1/conversations/{id}", "get"),
             ("/v1/conversations/{id}", "post"),
             ("/v1/conversations/{id}", "delete"),

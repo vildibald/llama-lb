@@ -37,8 +37,8 @@ use crate::{
     api::{Server, client_public_routes, client_routes, conversations_routes, responses_routes},
     config::{Api, Scope},
     db::{
-        ConversationState, Db, NewConversation, NewConversationItem, ResponseState,
-        is_constraint_error,
+        ConversationState, ConversationSummary, Db, NewConversation, NewConversationItem,
+        ResponseState, is_constraint_error,
     },
     error::ApiError,
     state::{App, Caller},
@@ -363,6 +363,18 @@ fn conversation_json(state: &ConversationState) -> Value {
     })
 }
 
+fn conversation_summary_json(row: &ConversationSummary) -> Value {
+    json!({
+        "id": row.id,
+        "object": "conversation",
+        "created_at": row.created_at / 1000,
+        "updated_at": row.updated_at / 1000,
+        "metadata": row.metadata,
+        "model": row.model,
+        "expires_at": row.expires_at.map(|timestamp| timestamp / 1000),
+    })
+}
+
 fn same_conversation_instance(current: &ConversationState, expected: &ConversationState) -> bool {
     current.generation.as_str() == expected.generation.as_str()
 }
@@ -398,7 +410,7 @@ impl ListItemsQuery {
         let after = match self.after {
             Some(after) if after.is_empty() => {
                 return Err(ApiError::BadRequest(
-                    "\"after\" must be a non-empty item ID".to_owned(),
+                    "\"after\" must be a non-empty ID".to_owned(),
                 ));
             }
             after => after,
@@ -1107,6 +1119,45 @@ async fn create_conversation(
             .map_err(|error| internal(&error))?
             .ok_or(ApiError::ResponseNotFound)?;
         Ok(conversation_json(&state))
+    })
+    .await
+}
+
+async fn list_conversations(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(query): Query<ListItemsQuery>,
+) -> Response {
+    let db = app.db.clone();
+    manage(&app, &headers, move |caller| async move {
+        let page = query.page()?;
+        let cursor = match page.after.as_deref() {
+            Some(after) => Some(
+                db.load_conversation(&caller.key.id, after)
+                    .await
+                    .map_err(|error| internal(&error))?
+                    .ok_or_else(|| {
+                        ApiError::BadRequest("the pagination cursor was not found".to_owned())
+                    })?,
+            ),
+            None => None,
+        };
+        // One more than asked for tells whether there are more.
+        let mut rows = db
+            .list_conversations(
+                &caller.key.id,
+                cursor.as_ref().map(|row| (row.created_at, row.id.as_str())),
+                !page.descending,
+                page.limit + 1,
+            )
+            .await
+            .map_err(|error| internal(&error))?;
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let data: Vec<Value> = rows.iter().map(conversation_summary_json).collect();
+        Ok(list_json(&data, &ids, has_more))
     })
     .await
 }

@@ -25,7 +25,7 @@ OUTPUT = ROOT / "src" / "api" / "generated.rs"
 RAW_BODY_TAGS = {"Client", "Responses", "Conversations"}
 
 # Operations that read the query themselves, because their errors are more specific than axum's.
-RAW_QUERY = {"listInputItems", "listConversationItems", "listLoras"}
+RAW_QUERY = {"listInputItems", "listConversations", "listConversationItems", "listLoras"}
 
 # Path parameters that also match slashes.
 WILDCARDS = {("/comfyui/{model}/{path}", "path")}
