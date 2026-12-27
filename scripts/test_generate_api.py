@@ -80,9 +80,9 @@ class GenerateTest(unittest.TestCase):
         self.assertNotIn("CreateABody", code)
 
     def test_mapped_schemas_use_the_type_written_by_hand(self):
-        schema = {"$ref": "#/components/schemas/Patch"}
+        schema = {"$ref": "#/components/schemas/BackendCreate"}
         body = {"requestBody": {"content": {JSON: {"schema": schema}}}}
-        code = generate({"/a": {"post": operation("createA", **body)}}, {"Patch": {"type": "object"}})
+        code = generate({"/a": {"post": operation("createA", **body)}}, {"BackendCreate": {"type": "object"}})
         self.assertIn("body: Json<crate::db::Patch>", code)
 
     def test_answers_are_typed(self):
