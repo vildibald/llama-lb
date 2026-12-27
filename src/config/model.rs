@@ -431,7 +431,8 @@ impl Backend {
 
     /// The output tags of the engine. Engines that serve several kinds of models go by the formats.
     fn preset_outputs(&self) -> BTreeSet<Modality> {
-        if self.engine.has_comfyui_api() {
+        // Without formats, a workflow may make either.
+        if self.engine.has_comfyui_api() && self.formats().next().is_none() {
             return BTreeSet::from([Modality::Image, Modality::Video]);
         }
         let stills = self.makes_stills().then_some(Modality::Image);
@@ -760,6 +761,7 @@ mod tests {
             (Engine::Radiance, Api::Videos, false, vec![Image, Video]),
             (Engine::Generic, Api::Videos, false, vec![Video]),
             (Engine::ComfyUi, Api::OpenAi, true, vec![Image, Video]),
+            (Engine::Wan2gp, Api::Images, true, vec![Image]),
             (Engine::Wan2gp, Api::Videos, true, vec![Image, Video]),
         ] {
             backend.engine = engine;

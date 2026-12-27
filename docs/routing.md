@@ -27,8 +27,8 @@ Every backend is tagged with what requests to it may contain (`input`) and what 
 | `engine` | `input` | `output` |
 |---|---|---|
 | `strata`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
-| `radiance` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
-| `comfyui`, `wan2gp` | text, image | image, video |
+| `radiance`, `wan2gp` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
+| `comfyui` | text, image | image, video |
 
 The tags of a backend replace those of its model. So with `input: [text, image]` on the model and `input: [text]` on the one backend that runs without the vision part, pictures go to the others.
 

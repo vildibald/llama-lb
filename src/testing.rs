@@ -5,6 +5,7 @@ mod load;
 mod mock;
 mod oidc;
 mod wan2gp;
+mod wan2gp_e2e;
 
 use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
 

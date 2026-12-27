@@ -957,6 +957,18 @@ mod tests {
         assert_eq!(response.status(), 400);
         let answer: Value = response.json().await.unwrap();
         assert_eq!(answer["error"]["message"], "too large");
+        let logged = || {
+            server
+                .app
+                .metrics
+                .recent(&server.app.live.snapshot().config().backends[0].id)
+        };
+        eventually(|| {
+            logged()
+                .iter()
+                .any(|r| r.error.as_deref() == Some("too large"))
+        })
+        .await;
         assert_eq!(mock.jobs().len(), 0);
         assert_eq!(server.in_flight(), 0);
     }

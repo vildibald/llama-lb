@@ -50,20 +50,30 @@ def _values(choices):
     return values + [str(value or "") for value in choices.get("selection") or []]
 
 
-def _guide_flags(definition, metadata):
-    """The flags with which a model starts from a picture instead of noise, if it can."""
-    if not metadata["media_inputs"]["image"].get("control"):
+def _guide_flags(definition):
+    """The flags with which a model starts from a picture instead of noise, if it can: "V" is the
+    picture, "G" that it is only partly replaced, and "U" that it is taken as it is."""
+    # Where another strength has the same name, a higher one keeps more of the picture, not less.
+    if "denoising_strength" in definition or definition.get("one_image_ref_needed"):
         return None
-    declared = metadata.get("setting_values", {}).get("video_prompt_type", {})
-    for choices in (
-        definition.get("guide_custom_choices_image"),
-        declared.get("guide_custom_choices"),
-        declared.get("guide_preprocessing"),
-    ):
+    # Such a model takes a video instead, also to make a picture.
+    if definition.get("image_outputs") and definition.get("reference_video_enabled"):
+        return None
+    custom = definition.get("guide_custom_choices_image") or definition.get("guide_custom_choices")
+    for choices in (custom, definition.get("guide_preprocessing")):
         for flags in _values(choices):
-            if set(flags) == {"V", "G"}:
+            # WanGP drops the letters that are not in the filter.
+            allowed = choices.get("letters_filter") or flags
+            if set(flags) - {"U"} == {"V", "G"} and set(flags) <= set(allowed):
                 return flags
     return None
+
+
+def _needs_start(definition):
+    """Whether a video model only works with a picture to start from. Its metadata calls it a text to
+    video model all the same, because it takes a prompt too."""
+    allowed = str(definition.get("image_prompt_types_allowed") or "")
+    return "S" in allowed and "T" not in allowed and not definition.get("black_frame")
 
 
 class Engine:
@@ -111,7 +121,9 @@ class Engine:
         if image.get("reference"):
             references = 1 if image.get("single_reference") else MAX_REFERENCES
         can = metadata.get("capabilities", {})
-        flags = _guide_flags(definition, metadata) if "image" in makes else None
+        flags = _guide_flags(definition) if "image" in makes else None
+        needs_start = "video" in makes and _needs_start(definition)
+        from_text = bool(can.get("text_to_video")) and not needs_start
         capabilities = {
             "image_generation": "image" in makes and bool(can.get("text_to_image")),
             "image_edit": "image" in makes and references > 0,
@@ -126,13 +138,13 @@ class Engine:
             capabilities["image_to_image"] = flags is not None
         # Without pictures of its own, a model can still make a short video, whose frames are pictures.
         shortest = 0
-        if makes == ["video"] and can.get("text_to_video"):
+        if makes == ["video"] and from_text:
             shortest = max(1, int(definition.get("frames_minimum") or 5))
             capabilities["max_images"] = min(STILLS, shortest)
             capabilities["max_reference_images"] = 0
         capabilities["image_from_video"] = shortest > 0
         if "video" in makes:
-            capabilities["text_to_video"] = bool(can.get("text_to_video"))
+            capabilities["text_to_video"] = from_text
             capabilities["first_frame"] = bool(image.get("start"))
             capabilities["last_frame"] = bool(image.get("end"))
             capabilities["fps"] = definition.get("fps", 16)
@@ -140,7 +152,13 @@ class Engine:
         for name in ("max_width", "max_height", "resolution_budget", "allowed_resolutions"):
             if metadata.get(name):
                 capabilities[name] = metadata[name]
-        return {"capabilities": capabilities, "makes": makes, "guide_flags": flags, "shortest": shortest}
+        return {
+            "capabilities": capabilities,
+            "makes": makes,
+            "guide_flags": flags,
+            "shortest": shortest,
+            "needs_start": needs_start,
+        }
 
     def prepare(self, model_type, kind, settings, files):
         """Checks a request, and returns the settings for WanGP, and how many pictures to take out of the
@@ -186,7 +204,10 @@ class Engine:
             merged = self.session().merge_settings_with_defaults(task)
         except ValueError as error:
             raise Invalid(str(error)) from error
-        if "image_refs" not in task:
+        if "image_refs" in task:
+            # The default of some models, which would edit only what is in front.
+            merged["remove_background_images_ref"] = 0
+        else:
             # Some models expect reference pictures by default, and fail without any.
             flags = str(merged.get("video_prompt_type") or "")
             merged["video_prompt_type"] = "".join(flag for flag in flags if flag not in "IKF")
@@ -243,6 +264,8 @@ class Engine:
             if kind != wanted:
                 raise Invalid(f'"{name}" is not for a {kind}')
             task[name] = list(paths) if FILES[name] else paths[0]
+        if kind == "video" and model["needs_start"] and "image_start" not in files:
+            raise Invalid("this model needs a picture to start with")
         if "image_start" in files and not can["first_frame"]:
             raise Invalid("this model cannot start with a picture")
         if "image_end" in files and not can["last_frame"]:

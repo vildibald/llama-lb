@@ -510,6 +510,7 @@ async fn the_overview_shows_slots_health_and_recent_speeds() {
     let server = TestServer::start(|c| {
         c.backends[0].base_url = url;
         c.backends[1].enabled = false;
+        c.backends[1].api = vec![crate::config::Api::Videos];
     })
     .await;
     let admin = Admin::on(server).await;
@@ -540,6 +541,8 @@ async fn the_overview_shows_slots_health_and_recent_speeds() {
     assert_eq!(overview["aggregate"]["requests"], 1);
     assert!(overview["slot_prompts"].is_array());
     assert_eq!(overview["slot_prompts"][0]["backend_id"], "a1");
+    assert_eq!(backend["text"], true);
+    assert_eq!(overview["backends"][1]["text"], false);
     assert_eq!(overview["backends"][1]["enabled"], false);
     assert_eq!(overview["openrouter"][0]["target"], "openrouter:personal");
     drop(running);

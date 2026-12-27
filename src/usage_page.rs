@@ -354,8 +354,9 @@ mod tests {
             "\"b1\"",
             "personal",
             "127.0.0.1",
-            "777",
-            "888",
+            // Not only the digits, which the time can have too.
+            "777.0",
+            "888.0",
             "backend",
             "health",
         ] {

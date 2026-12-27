@@ -90,7 +90,7 @@ class PluginTest(unittest.TestCase):
 
     def test_models_are_described(self):
         image = self.ask("GET", "/models/qwen_image")[1]["capabilities"]
-        self.assertTrue(image["image_generation"] and image["image_edit"] and image["image_to_image"])
+        self.assertTrue(image["image_generation"] and image["image_edit"])
         self.assertEqual((image["video_generation"], image["max_images"]), (False, 4))
         video = self.ask("GET", "/models/ltx2")[1]["capabilities"]
         self.assertTrue(video["video_generation"] and video["first_frame"] and video["last_frame"])
@@ -98,6 +98,22 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/models/nope")[0], 404)
         self.assertIn("style.safetensors", self.ask("GET", "/models/ltx2")[1]["loras"])
         self.assertEqual(self.ask("GET", "/models/wan_t2v")[1]["loras"], [])
+
+    def test_only_some_guides_start_from_a_picture(self):
+        for model, can in (
+            ("wan_pictures", True),
+            ("minimax", True),
+            ("qwen_image", False),
+            # A higher strength keeps more of the picture.
+            ("ltx2_pictures", False),
+            # WanGP drops the "G".
+            ("krea2", False),
+        ):
+            capabilities = self.ask("GET", f"/models/{model}")[1]["capabilities"]
+            self.assertEqual(capabilities["image_to_image"], can, model)
+        self.upload("a")
+        files = {"image_guide": ["a"]}
+        self.refused(self.submit("x", model="ltx2_pictures", kind="image", files=files), "start from a picture")
 
     def test_a_video_from_a_picture(self):
         self.upload("in1")
@@ -210,6 +226,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.ask("PUT", "/jobs/x", b"{")[0], 400)
         self.assertEqual(self.ask("PUT", "/jobs/x", b"[]")[0], 400)
 
+    def test_a_model_can_need_a_picture_to_start_with(self):
+        can = self.ask("GET", "/models/from_picture")[1]["capabilities"]
+        self.assertEqual((can["text_to_video"], can["first_frame"], can["image_from_video"]), (False, True, False))
+        self.refused(self.submit("x", model="from_picture"), "start")
+        self.upload("a")
+        self.assertEqual(self.submit("x", model="from_picture", files={"image_start": ["a"]})[0], 202)
+
     def test_inputs_must_fit_the_model(self):
         for id in ("a", "b"):
             self.upload(id)
@@ -223,6 +246,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.submit("x", model="qwen_image", kind="image", files=two)[0], 202)
         settings = self.running(1).settings
         self.assertEqual((len(settings["image_refs"]), settings["video_prompt_type"]), (2, "KI"))
+        self.assertEqual(settings["remove_background_images_ref"], 0)
 
     def test_pictures_with_and_without_a_start(self):
         self.submit("plain", model="qwen_image", kind="image", batch_size=3)
@@ -231,9 +255,9 @@ class PluginTest(unittest.TestCase):
         task.end(self.wangp.save("p", 3))
         self.upload("a")
         files = {"image_guide": ["a"]}
-        self.submit("guided", model="qwen_image", kind="image", files=files, denoising_strength=0.6)
+        self.submit("guided", model="wan_pictures", kind="image", files=files, denoising_strength=0.6)
         settings = self.running(2).settings
-        self.assertEqual((settings["video_prompt_type"], settings["denoising_strength"]), ("VG", 0.6))
+        self.assertEqual((settings["video_prompt_type"], settings["denoising_strength"]), ("GUV", 0.6))
         self.assertEqual(len(self.state("plain")["files"]), 3)
 
     def test_a_video_model_makes_pictures(self):

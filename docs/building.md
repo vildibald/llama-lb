@@ -9,6 +9,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 | `make test` | Rust and Python tests |
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
+| `make test-e2e` | test with the real WanGP, see [below](#wangp) |
 | `make coverage` | test coverage, needs `cargo-llvm-cov` |
 | `make build`, `make release` | debug and release binary |
 | `make run`, `make run-release` | build and start the server with `config.yaml` |
@@ -39,6 +40,17 @@ Answers of the admin API are typed, with the status and, if documented, headers.
 Answers of the client API are not typed, because most come from a backend. Bodies of the client API are passed on unread, because backends get them unchanged. The lists at the top of `scripts/generate_api.py` name these exceptions, and schemas that map to a type written by hand.
 
 Outside of the document are the pages of the web UI, `/docs` without the slash and the files of Swagger UI, which are not an API; methods other than GET and POST for custom nodes of ComfyUI, which depend on the node; and the copies of all routes below `server.public_base_path`. `info.description` in the document tells its readers so. Add every other route that is left out there, with the reason.
+
+## WanGP
+
+`make test-e2e` starts the real [WanGP](wan2gp.md) with the plugin in a container, and sends it requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU: `e2e/wan2gp/cpu_device.py` redirects what WanGP does on a GPU to the CPU, so the kernels for GPUs and the offloading from them are not tested. The pictures only have to be pictures, because more steps would take too long.
+
+The first run builds an image of about 5 GB and downloads about 18 GB of models. After that, it takes about 10 minutes on a laptop with 8 cores, and up to 10 GB of memory.
+
+- WanGP, its plugin with Stable Diffusion 1.4 and two LoRAs are pinned in `e2e/wan2gp/Dockerfile`. Update the commit there and in the [README of the plugin](../integrations/wan2gp/README.md) together.
+- None of WanGP's small models can start from a picture. `e2e/wan2gp/finetunes` lets Wan 2.1 1.3B do it, in the way WanGP itself does for Wan 2.1 14B.
+- The models stay in the Docker volume `llama-lb-e2e-wan2gp`. `docker volume rm llama-lb-e2e-wan2gp` deletes them.
+- Do not publish the image: WanGP has a licence of its own.
 
 ## Web UI
 

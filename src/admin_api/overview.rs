@@ -39,6 +39,8 @@ fn overview(app: &App) -> Value {
                 "model": backend.model,
                 "enabled": backend.enabled,
                 "model_enabled": snapshot.model_named(&backend.model).is_some(),
+                // Without it, there is nothing to count in tokens.
+                "text": backend.formats().any(|api| !api.is_media()),
                 "slots": pool.capacity(),
                 "in_flight": pool.in_flight(),
                 "health": pool.health.get(),

@@ -36,4 +36,4 @@ Settings that name files or addresses are refused, and LoRAs must already be ins
 
 ## Compatibility
 
-Written for WanGP at commit `394a418b73de3cd7f096e2d01089e07f608e74b3` (2026-12-25), from its source code. It needs `WAN2GPPlugin.deepy.web_session()`, which older versions do not have.
+Written for WanGP at commit `394a418b73de3cd7f096e2d01089e07f608e74b3` (2026-12-25), and [tested](../../docs/building.md#wangp) with it on a CPU. It needs `WAN2GPPlugin.deepy.web_session()`, which older versions do not have.

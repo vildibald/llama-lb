@@ -137,7 +137,7 @@ export function slotUsage(main, { params, signal, remember }) {
           && (!filters.model || p.model === filters.model));
         return [h("div", {}, backend.id), h("div", { role: "img", "aria-label": text }, bar),
           h("div", { class: "number" }, `${inUse} / ${backend.slots}`,
-            context.length > 0 && h("div", { class: "muted" },
+            backend.text && context.length > 0 && h("div", { class: "muted" },
               `context ${context.map((p) => p.prompt_tokens ?? NONE).join(", ")}`))];
       })));
   }

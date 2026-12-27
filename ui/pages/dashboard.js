@@ -79,13 +79,13 @@ function cards({ backends, ts, slot_prompts: prompts = [] }, open, toggle) {
       h("div", { class: "row" }, h("h2", {}, backend.id), state(backend, ts)),
       h("p", { class: "muted" }, backend.model),
       slotMeter(backend.in_flight, backend.slots),
-      slots.length > 0 && h("p", { class: "muted" },
+      backend.text && slots.length > 0 && h("p", { class: "muted" },
         `Context: ${slots.map((p) => p.prompt_tokens ?? NONE).join(", ")}`),
-      speeds(backend.speeds),
+      speeds(backend.speeds, backend.text),
       backend.health.last_error && h("p", { class: "problem" }, backend.health.last_error),
       h("button", { type: "button", class: "link", "data-toggle": backend.id, "aria-expanded": String(isOpen) },
         isOpen ? "Hide active slots" : "Show active slots"),
-      isOpen && slotTable(slots, ts));
+      isOpen && (backend.text ? slotTable(slots, ts) : jobTable(slots, ts)));
   }));
 }
 
@@ -114,15 +114,28 @@ function slotTable(slots, now) {
     h("p", { class: "hint" }, "≈ is estimated by llama-lb. Requests without streaming report their numbers only when they end."));
 }
 
-function speeds({ requests, prefill, tg, ttft_ms, summed }) {
+/** The requests in the slots of a backend for images or videos, which have no tokens. */
+function jobTable(slots, now) {
+  if (!slots.length) return h("p", { class: "muted slot-details" }, "No slot is in use.");
+  return h("div", { class: "slot-details" },
+    h("div", { class: "scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Key"), h("th", { scope: "col", class: "number" }, "Running"))),
+      h("tbody", {}, slots.map((slot) => h("tr", {}, h("th", { scope: "row" }, slot.name),
+        h("td", { class: "number" }, duration(Math.max(0, now - slot.started_at)))))))));
+}
+
+/** Without `text`, there are no tokens to measure. */
+function speeds({ requests, prefill, tg, ttft_ms, summed }, text = true) {
   const row = (label, value) => [h("dt", {}, label), h("dd", {}, value)];
   const pair = (stats, format, unit) => (stats.count ? `${format(stats.avg)}${unit}, median ${format(stats.p50)}` : NONE);
   return h("dl", {},
-    row("Prefill", pair(prefill, speed, " t/s")),
-    row("Generation", pair(tg, speed, " t/s")),
-    row("Prefill, summed", summed.prefill === null ? NONE : `${speed(summed.prefill)} t/s`),
-    row("Generation, summed", summed.tg === null ? NONE : `${speed(summed.tg)} t/s`),
-    row("First token", pair(ttft_ms, duration, "")),
+    text && [
+      row("Prefill", pair(prefill, speed, " t/s")),
+      row("Generation", pair(tg, speed, " t/s")),
+      row("Prefill, summed", summed.prefill === null ? NONE : `${speed(summed.prefill)} t/s`),
+      row("Generation, summed", summed.tg === null ? NONE : `${speed(summed.tg)} t/s`),
+      row("First token", pair(ttft_ms, duration, "")),
+    ],
     row("Requests per minute", number(requests / WINDOW_MINUTES, 1)));
 }
 

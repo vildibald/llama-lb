@@ -8,7 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 MODELS = {
-    "qwen_image": {"main_output": ["image"], "reference": True, "control": True},
+    "qwen_image": {"main_output": ["image"], "reference": True},
+    # With a choice of guides like that of the real models.
+    "wan_pictures": {"main_output": ["image", "video"], "guides": ["", "GUV", "GVA"], "letters": "GUVA"},
+    "minimax": {"main_output": ["image", "video"], "guides": ["", "V-U", "GV"], "letters": "GPDEV+*-U12"},
+    "ltx2_pictures": {"main_output": ["image", "video"], "guides": ["", "DVG", "VG"], "own_strength": True},
+    "krea2": {"main_output": ["image"], "guides": ["", "V", "VG"], "letters": "V"},
     "one_reference": {"main_output": ["image"], "reference": True, "single_reference": True},
     "ltx2": {"main_output": ["video"], "start": True, "end": True},
     "wan_t2v": {"main_output": ["video"]},
@@ -69,17 +74,29 @@ class FakeSession:
 
     def get_model_def(self, model_type):
         model = MODELS.get(model_type)
-        return model and {"fps": 24, "image_batch_size_max": 4, "frames_minimum": model.get("frames", 17)}
+        if model is None:
+            return None
+        letters = ("T" if model.get("text", True) else "") + ("S" if model.get("start") else "")
+        definition = {
+            "fps": 24,
+            "image_batch_size_max": 4,
+            "frames_minimum": model.get("frames", 17),
+            "image_prompt_types_allowed": letters,
+        }
+        if "guides" in model:
+            choices = [(f"Guide {flags}", flags) for flags in model["guides"]]
+            definition["guide_custom_choices"] = {"choices": choices, "letters_filter": model.get("letters")}
+        if model.get("own_strength"):
+            definition["denoising_strength"] = {"label": "Control Video Strength (higher = closer to the Control Video)"}
+        return definition
 
     def get_model_metadata(self, model_type):
         model = MODELS[model_type]
-        flags = ("start", "end", "reference", "single_reference", "control")
-        guides = {"choices": [{"label": "None", "value": ""}, {"label": "Picture", "value": "VG"}]}
+        flags = ("start", "end", "reference", "single_reference")
         return {
             "main_output": model["main_output"],
             "media_inputs": {"image": {flag: model.get(flag, False) for flag in flags}},
-            "capabilities": {"text_to_image": True, "text_to_video": model.get("text", True), "lora": model_type != "wan_t2v"},
-            "setting_values": {"video_prompt_type": {"guide_preprocessing": guides}},
+            "capabilities": {"text_to_image": True, "text_to_video": "video" in model["main_output"], "lora": model_type != "wan_t2v"},
         }
 
     def get_default_settings(self, model_type):
@@ -88,6 +105,7 @@ class FakeSession:
             "resolution": "832x480",
             "num_inference_steps": 8,
             "video_length": 81,
+            "remove_background_images_ref": 1,
             "video_prompt_type": "KI" if MODELS[model_type].get("reference") else "",
         }
 

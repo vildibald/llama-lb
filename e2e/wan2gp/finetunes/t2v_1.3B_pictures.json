@@ -1,0 +1,15 @@
+{
+  "model": {
+    "name": "Wan 2.1 Text2Video 1.3B, for pictures",
+    "architecture": "t2v_1.3B",
+    "description": "WanGP only lets the 14B model start from a picture. This is the same for the small one, for the test.",
+    "URLs": "t2v_1.3B",
+    "v2i_switch_supported": true,
+    "guide_custom_choices": {
+      "choices": [["Use Text Prompt Only", ""], ["Video to Video guided by Text Prompt", "GUV"]],
+      "default": "",
+      "letters_filter": "GUV",
+      "label": "Video to Video"
+    }
+  }
+}

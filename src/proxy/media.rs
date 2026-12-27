@@ -389,6 +389,10 @@ pub async fn generate(
 pub fn respond(upstream: reqwest::Response, slot: SlotGuard, mut recording: Recording) -> Response {
     let record = &mut recording.record;
     record.status = upstream.status().as_u16();
+    record.error = upstream
+        .extensions()
+        .get::<wan2gp::Refusal>()
+        .map(|refusal| refusal.0.clone());
     let mut response = head(
         &upstream,
         record.target.as_deref().unwrap_or_default(),

@@ -329,9 +329,10 @@ impl Recording {
         self.reported_at = None;
     }
 
+    /// Without an `error`, one that is already in the record stays.
     pub fn finish(mut self, error: Option<String>) {
         self.finished = true;
-        self.record.error = error;
+        self.record.error = error.or_else(|| self.record.error.take());
     }
 
     /// Continues the recording of a request that arrived before a restart.

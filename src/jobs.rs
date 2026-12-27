@@ -152,6 +152,7 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
     app.jobs.add(&job.id, running);
     let app = Arc::clone(app);
     tokio::spawn(async move {
+        let mut recording = recording;
         let mut shutdown = app.shutdown.subscribe();
         tokio::select! {
             end = follow(&app, &job) => {
@@ -160,8 +161,9 @@ pub fn track(app: &Arc<App>, job: MediaJob, slot: Option<SlotGuard>, recording: 
             }
             _ = stopped => {
                 drop(slot);
-                // Recorded like a client that did not wait for its answer.
-                drop(recording);
+                // The same as when a client disconnects.
+                recording.record.status = 499;
+                recording.finish(Some("cancelled by the client".to_owned()));
             }
             // The job goes on, and is followed again after the restart.
             () = async { let _ = shutdown.wait_for(|stop| *stop).await; } => recording.discard(),
