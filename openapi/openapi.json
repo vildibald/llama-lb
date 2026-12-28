@@ -383,6 +383,14 @@
                 "owned_by": {
                   "type": "string"
                 },
+                "api": {
+                  "type": "array",
+                  "description": "The formats that the enabled backends of the model take, named as in the config.",
+                  "items": {
+                    "type": "string",
+                    "enum": ["openai", "anthropic", "responses", "images", "videos"]
+                  }
+                },
                 "capabilities": {
                   "type": "object",
                   "description": "What an image or video model can do, as reported by Radiance or WanGP. Absent for text models, and until the engine has reported it."

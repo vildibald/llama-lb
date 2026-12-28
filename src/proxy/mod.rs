@@ -71,12 +71,14 @@ fn models(State(app): State<Arc<App>>, headers: &HeaderMap) -> Response {
         .flat_map(|model| {
             let capabilities = media::capabilities(&caller.snapshot, model);
             let (input, output) = modality::of_model(&caller.snapshot, model);
+            let formats = modality::formats_of_model(&caller.snapshot, model);
             std::iter::once(&model.name)
                 .chain(&model.aliases)
                 .map(move |id| {
                     let mut entry = json!({
                         "id": id, "object": "model", "created": 0, "owned_by": "llama-lb",
                         "input_modalities": input, "output_modalities": output,
+                        "api": formats,
                     });
                     if let Some(capabilities) = &capabilities {
                         entry["capabilities"] = capabilities.clone();

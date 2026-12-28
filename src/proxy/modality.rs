@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::{forward::Endpoint, media::MediaBody};
 use crate::{
-    config::{Modality, Model},
+    config::{Api, Modality, Model},
     live::Snapshot,
     router::{EndpointKind, Needs},
 };
@@ -114,12 +114,29 @@ pub fn of_model(snapshot: &Snapshot, model: &Model) -> (BTreeSet<Modality>, BTre
     (input, output)
 }
 
+/// The formats that the enabled backends of a model take together, always in the same order.
+pub fn formats_of_model(snapshot: &Snapshot, model: &Model) -> Vec<Api> {
+    let backends: Vec<_> = snapshot
+        .backends()
+        .map(|(backend, _)| backend)
+        .filter(|backend| backend.enabled && backend.model == model.name)
+        .collect();
+    let formats = [
+        Api::OpenAi,
+        Api::Anthropic,
+        Api::Responses,
+        Api::Images,
+        Api::Videos,
+    ];
+    let is_taken = |api: &Api| backends.iter().any(|backend| backend.serves(*api));
+    formats.into_iter().filter(is_taken).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::Api;
 
     fn text(body: &Value) -> Needs {
         of_text(body.as_object().unwrap())
