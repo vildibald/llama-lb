@@ -37,6 +37,21 @@ opencode gets `providers.llama-lb` in `~/.config/opencode/opencode.jsonc`, with 
 
 Existing settings are preserved: only the `llama-lb` part is added or replaced, using Python 3 when available (PyYAML for omp). Without it, a fresh configuration is written only when none exists yet; an existing one is left alone and the script asks for Python 3. The first rewrite keeps the old file as `*.bak` (later rewrites leave that first copy untouched), but comments in the file are not kept. Re-running a command updates the tool (`opencode upgrade`, `omp update`) and rewrites the provider.
 
+## Main model
+
+One model can be the main model. The scripts make it the default: `model` in opencode, and the `default` and `smol` roles in omp. Choose it with "Make main" on the Models page or under "Client setup" in the settings, or in the configuration:
+
+```yaml
+clients:
+  main_model: muse-glimmer-1.5-30b
+```
+
+It is the name of a model, not an alias. To delete the main model, choose another one or none first.
+
+Re-running a command replaces a default that starts with `llama-lb/` with the main model, even if the user chose it. In omp, `smol` is replaced with it if it used the same model as the old default. A default of another provider is kept.
+
+Without a main model, or if the key may not use it, it is disabled or it has no chat backend, the scripts choose the first model the key may use, and only if the tool has no default yet.
+
 ## Model metadata
 
 Limits and reasoning efforts come from the model configuration:

@@ -44,6 +44,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `retention.request_log_days` | 14 | also for the list of finished videos |
 | `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
+| `clients.main_model` | none | name of the model that the [client setup scripts](install-clients.md#main-model) make the default; without it, the first model the key may use |
 | `comfyui.allowed_paths` | none | more paths of ComfyUI servers that clients may use, see [media.md](media.md#comfyui-servers); only in the YAML file |
 | `oidc.issuer` | none | address of an OpenID Connect provider for [single sign-on](oidc.md); without `oidc`, users log in with passwords only |
 | `oidc.client_id`, `oidc.client_secret` | required | of the client at the provider |

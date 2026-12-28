@@ -10,8 +10,8 @@ use super::{Setup, shell_quote};
 pub fn script(setup: &Setup) -> String {
     let models = models_yaml(setup);
     let roles = roles_yaml(setup);
-    // The default role is only set when the configuration has none, so the
-    // message must not claim one.
+    // The merge may keep the default role of the configuration, so the message
+    // must not claim one.
     let done = "llama-lb: omp is set up.".to_owned();
     format!(
         r#"#!/bin/sh
@@ -93,7 +93,7 @@ echo {done}
 "#,
         base_url = shell_quote(&setup.base_url),
         roles_arg = shell_quote(&roles),
-        python = python_merge(&models),
+        python = python_merge(&models, setup.replaces_default()),
         models = models,
         config_guard = if roles.is_empty() {
             String::new()
@@ -116,7 +116,7 @@ echo {done}
     )
 }
 
-fn python_merge(models: &str) -> String {
+fn python_merge(models: &str, replace: bool) -> String {
     format!(
         r#"import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
@@ -124,6 +124,10 @@ import base64, os, shutil, yaml
 models_path = os.path.realpath(sys.argv[1])
 config_path = os.path.realpath(sys.argv[2])
 roles_text = sys.argv[3]
+replace = {replace}
+def model_of(role):
+    model, _, effort = str(role).rpartition(":")
+    return model if effort in ("minimal", "low", "medium", "high", "xhigh", "max") else str(role)
 def backup(path):
     if os.path.exists(path + ".bak"):
         return
@@ -177,11 +181,17 @@ if config is not None:
     roles = config.get("modelRoles")
     if not isinstance(roles, dict):
         roles = {{}}
+    # A main model also replaces another model of llama-lb, but never one of another provider.
+    # The smol role goes with it, unless the user chose a model of its own for that.
+    old = model_of(roles.get("default"))
+    if replace and old.startswith("llama-lb/"):
+        roles = {{name: role for name, role in roles.items() if name not in ("default", "smol") or model_of(role) != old}}
     for name, role in yaml.safe_load(roles_text)["modelRoles"].items():
         roles.setdefault(name, role)
     config["modelRoles"] = roles
     save(config_path, config)"#,
         models = base64::engine::general_purpose::STANDARD.encode(models),
+        replace = if replace { "True" } else { "False" },
     )
 }
 
@@ -336,6 +346,7 @@ mod tests {
             base_url: "https://ai.example/v1".into(),
             api_key: "llb_test".into(),
             models: vec![model("model-a")],
+            main_model: None,
         }
     }
 
@@ -450,6 +461,53 @@ mod tests {
         let roles = std::fs::read_to_string(&config).unwrap();
         assert!(roles.contains("theme: dark"), "{roles}");
         assert!(roles.contains("llama-lb/model-a:high"), "{roles}");
+    }
+
+    #[test]
+    fn only_a_main_model_replaces_roles_and_only_those_of_llama_lb() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yml");
+        let new = ("llama-lb/model-a:high", "llama-lb/model-a:minimal");
+        let mut setup = setup();
+        for (main, old, expected) in [
+            (true, ("llama-lb/old:high", "llama-lb/old:low"), new),
+            (true, ("llama-lb/old", "llama-lb/old:minimal"), new),
+            // Other models for background work are the user's choice.
+            (
+                true,
+                ("llama-lb/old:high", "llama-lb/tiny"),
+                (new.0, "llama-lb/tiny"),
+            ),
+            (
+                true,
+                ("other/big", "llama-lb/tiny"),
+                ("other/big", "llama-lb/tiny"),
+            ),
+            (
+                false,
+                ("llama-lb/old:high", "llama-lb/old:low"),
+                ("llama-lb/old:high", "llama-lb/old:low"),
+            ),
+        ] {
+            setup.main_model = main.then(|| "model-a".to_owned());
+            let yaml = |(default, smol): (&str, &str)| {
+                format!("modelRoles:\n  default: {default}\n  smol: {smol}\n  plan: other/plan\n")
+            };
+            std::fs::write(&config, yaml(old)).unwrap();
+            let merge = python_merge(&models_yaml(&setup), setup.replaces_default());
+            let output = std::process::Command::new("python3")
+                .args(["-c", &merge])
+                .arg(dir.path().join("models.yml"))
+                .arg(&config)
+                .arg(roles_yaml(&setup))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let merged = std::fs::read_to_string(&config).unwrap();
+            for line in yaml(expected).lines() {
+                assert!(merged.lines().any(|l| l == line), "{line} not in {merged}");
+            }
+        }
     }
 
     #[test]

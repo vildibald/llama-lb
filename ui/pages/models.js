@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { status } from "../dom.js";
+import { h, status } from "../dom.js";
 import { entries } from "../entries.js";
 import { MODALITIES } from "../forms.js";
 
@@ -13,16 +13,29 @@ export function models(main, context) {
     id: "name",
     noun: "model",
     load: async (signal) => {
-      const [all, backends] = await Promise.all([api("models", { signal }), api("backends", { signal })]);
-      return { names: all.items.map((model) => model.name), backends: backends.items };
+      const [all, backends, settings] = await Promise.all([api("models", { signal }), api("backends", { signal }), api("settings", { signal })]);
+      return { names: all.items.map((model) => model.name), backends: backends.items, main: settings.clients.main_model };
     },
     columns: [
-      { title: "Model", cell: (m) => m.name },
+      { title: "Model", cell: (m, { main }) => (m.name === main
+        ? [m.name, " ", h("span", { class: "badge changed", title: "The default model in new setups of opencode and omp" }, "Main")]
+        : m.name) },
       { title: "Aliases", cell: (m) => m.aliases.join(", ") || "–" },
       { title: "Falls back to", cell: (m) => m.fallback_order.join(" → ") || "any other model" },
       { title: "Backends", cell: (m, { backends }) => backends.filter((b) => b.model === m.name).map((b) => b.id).join(", ") || "none" },
       { title: "State", cell: (m) => (m.enabled ? status("good", "Enabled") : status("neutral", "Disabled")) },
     ],
+    actions: ({ name }, { say, reload }, { main }) => [[name === main ? "Unset main" : "Make main", async () => {
+      try {
+        await api("settings", { method: "PATCH", body: { clients: { main_model: name === main ? null : name } } });
+        await reload();
+        say("info", name === main
+          ? "There is no main model now. Setups of opencode and omp use the first model the key may use."
+          : `${name} is the main model now. Setups of opencode and omp make it the default.`);
+      } catch (error) {
+        say("error", [error.message, ...(error.problems ?? [])].join(" · "));
+      }
+    }]],
     fields: ({ names }, item) => [
       { name: "name", label: "Name", type: "text", required: true, createOnly: true, hint: "What clients ask for. It cannot be changed later." },
       { name: "aliases", label: "Aliases", type: "list", initial: [], placeholder: "default, gpt-4o", hint: "Other names for this model, separated by commas." },

@@ -1141,7 +1141,10 @@ mod tests {
 
         let sections = &schemas["SettingsUpdate"]["properties"];
         let names: Vec<&String> = sections.as_object().unwrap().keys().collect();
-        assert_eq!(names, ["routing", "health", "retention", "openrouter"]);
+        assert_eq!(
+            names,
+            ["routing", "health", "retention", "clients", "openrouter"]
+        );
         check_fields(
             "routing",
             &sections["routing"],
@@ -1154,6 +1157,13 @@ mod tests {
             "retention",
             &sections["retention"],
             &config.retention,
+            &[],
+            |_| true,
+        );
+        check_fields(
+            "clients",
+            &sections["clients"],
+            &config.clients,
             &[],
             |_| true,
         );
