@@ -6442,3 +6442,25 @@ async fn lists_what_the_backends_of_a_model_take_and_make() {
     assert_eq!(data[0]["output_modalities"], json!(["text"]));
     assert_eq!(data[2]["input_modalities"], json!(["text", "image"]));
 }
+
+#[tokio::test]
+async fn lists_the_formats_that_the_enabled_backends_of_a_model_take() {
+    let server = TestServer::start(|c| {
+        c.backends[0].api = vec![Api::Responses, Api::OpenAi];
+        c.backends[1].api = vec![Api::Anthropic];
+        c.backends[2].api = vec![Api::OpenAi];
+        let mut disabled = c.backends[2].clone();
+        disabled.id = "off".into();
+        disabled.api = vec![Api::Responses];
+        disabled.enabled = false;
+        c.backends.push(disabled);
+    })
+    .await;
+    let body: Value = server.get("/v1/models").await.json().await.unwrap();
+    let of = |id: &str| {
+        let models = body["data"].as_array().unwrap();
+        models.iter().find(|m| m["id"] == id).unwrap()["api"].clone()
+    };
+    assert_eq!(of("model-a"), json!(["openai", "anthropic", "responses"]));
+    assert_eq!(of("model-b"), json!(["openai"]));
+}

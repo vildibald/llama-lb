@@ -36,7 +36,7 @@ The tags of a backend replace those of its model. So with `input: [text, image]`
 
 A request only goes to a backend, also of a fallback model, whose tags fit it: pictures, audio and video in messages, tool results and saved history need that input, `modalities` needs that output, and image and video requests need their files as input. So **tag a backend or its model for audio or video to send it any**. Text input is not checked, and neither are token counting and ComfyUI's own API.
 
-When no backend of the model fits, the request goes to OpenRouter if the key may use it, and otherwise gets a 400. `/v1/models` lists `input_modalities` and `output_modalities` of the enabled backends together.
+When no backend of the model fits, the request goes to OpenRouter if the key may use it, and otherwise gets a 400. `/v1/models` lists `input_modalities` and `output_modalities` of the enabled backends together, and in `api` their formats. Before a client uses `/v1/responses`, it should look there for `responses`: without it, the request goes to a fallback model or OpenRouter, or gets a 502 as if the backends were down. If only some backends of a model have a format, requests in it only use those.
 
 ## Sessions
 
