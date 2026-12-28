@@ -1,10 +1,11 @@
 //! An end-to-end test with the real `ComfyUI`, started by `make test-e2e-comfyui`. `e2e/comfyui` has
 //! its image, with a small model.
 
-use std::time::Duration;
+use std::{io::Cursor, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use testcontainers::{
@@ -360,6 +361,9 @@ async fn stops_prompts(server: &TestServer, last: &mut Option<i64>) {
 }
 
 const GENERATIONS: &str = "/v1/images/generations";
+const EDITS: &str = "/v1/images/edits";
+/// The mask of edits without one. It lets everything change.
+const NO_MASK: &str = "everything.png";
 const VIDEOS: &str = "/v1/videos";
 /// The frames of a video.
 const FRAMES: u32 = 5;
@@ -380,8 +384,15 @@ fn workflows() -> Workflows {
 
     let mut edits = pictures.clone();
     edits["1"] = json!({"class_type": "LoadImage", "inputs": {"image": "{{image}}"}});
-    edits["5"] = json!({"class_type": "VAEEncode", "inputs": {
+    let mask = format!("{{{{mask={NO_MASK}}}}}");
+    edits["2"] = json!({"class_type": "LoadImageMask", "inputs": {
+        "image": mask, "channel": "alpha",
+    }});
+    edits["10"] = json!({"class_type": "VAEEncode", "inputs": {
         "pixels": ["1", 0], "vae": ["4", 2],
+    }});
+    edits["5"] = json!({"class_type": "SetLatentNoiseMask", "inputs": {
+        "samples": ["10", 0], "mask": ["2", 0],
     }});
     edits["3"]["inputs"]["denoise"] = json!("{{strength=0.25}}");
 
@@ -448,7 +459,7 @@ async fn describes_the_workflows(server: &TestServer) {
     let mut models = models["data"].as_array().unwrap().iter();
     let model = models.find(|model| model["id"] == "model-a").unwrap();
     assert_eq!(model["output_modalities"], json!(["image", "video"]));
-    for ability in ["image_generation", "image_edit", "video_generation"] {
+    for ability in ["image_generation", "image_edit", "mask", "video_generation"] {
         assert_eq!(model["capabilities"][ability], true, "{model}");
     }
 }
@@ -489,7 +500,7 @@ async fn edits_a_picture(server: &TestServer, last: &mut Option<i64>) {
     ] {
         form = form.text(name, value);
     }
-    let request = server.http.post(server.url("/v1/images/edits"));
+    let request = server.http.post(server.url(EDITS));
     let answer = request.bearer_auth(KEY).multipart(form).send().await;
     let edited = decode(&json(answer.unwrap(), 200).await);
     logged(server, last).await;
@@ -500,6 +511,57 @@ async fn edits_a_picture(server: &TestServer, last: &mut Option<i64>) {
     let [with, without] = [&edited[0], &without[0]].map(|p| difference(&gradient(SIZE), p));
     println!("difference: {with:.1}, without the picture {without:.1}");
     assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
+}
+
+/// A picture whose left half is transparent, or all of it.
+fn mask(all: bool) -> Vec<u8> {
+    let mask = RgbaImage::from_fn(SIZE, SIZE, |x, _| {
+        let alpha = if all || x < SIZE / 2 { 0 } else { 255 };
+        Rgba([0, 0, 0, alpha])
+    });
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::from(mask)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// How much each half differs from the picture that the edit began with.
+fn differences(picture: &[u8]) -> [f64; 2] {
+    let halves = |picture: &[u8]| {
+        let picture = image::load_from_memory(picture).unwrap();
+        [0, SIZE / 2].map(|x| {
+            let mut png = Cursor::new(Vec::new());
+            let half = picture.crop_imm(x, 0, SIZE / 2, SIZE);
+            half.write_to(&mut png, ImageFormat::Png).unwrap();
+            png.into_inner()
+        })
+    };
+    let ([left, right], [new_left, new_right]) = (halves(&gradient(SIZE)), halves(picture));
+    [difference(&left, &new_left), difference(&right, &new_right)]
+}
+
+/// Only the transparent part of the mask may change.
+async fn edits_with_a_mask(server: &TestServer, last: &mut Option<i64>) {
+    let mut form = Form::new()
+        .part("image", Part::bytes(gradient(SIZE)).file_name("start.png"))
+        .part("mask", Part::bytes(mask(false)).file_name("mask.png"));
+    for (name, value) in [
+        ("model", "model-a"),
+        ("prompt", "a lighthouse at sunset"),
+        ("seed", "111"),
+        ("num_inference_steps", "4"),
+        ("strength", "1"),
+    ] {
+        form = form.text(name, value);
+    }
+    let request = server.http.post(server.url(EDITS));
+    let answer = request.bearer_auth(KEY).multipart(form).send().await;
+    let edited = decode(&json(answer.unwrap(), 200).await);
+    logged(server, last).await;
+    let [left, right] = differences(&edited[0]);
+    println!("difference: {left:.1} in the mask, {right:.1} outside");
+    assert!(right < 30.0 && right < left / 2.0, "{left}, {right}");
 }
 
 /// Starts a video, and returns its path.
@@ -642,7 +704,13 @@ async fn comfyui_e2e() {
         describes_the_workflows(&server)
     );
     step!("OpenAI: pictures", makes_pictures(&server, &mut last));
+    // The default of the workflow, which whoever writes it puts into the folder of ComfyUI.
+    let file = Part::bytes(mask(true)).file_name(NO_MASK);
+    let upload = reqwest::Client::new().post(format!("{url}/upload/image"));
+    let answer = upload.multipart(Form::new().part("image", file)).send();
+    assert_eq!(json(answer.await.unwrap(), 200).await["name"], NO_MASK);
     step!("OpenAI: an edit", edits_a_picture(&server, &mut last));
+    step!("OpenAI: a mask", edits_with_a_mask(&server, &mut last));
     step!("OpenAI: a video", makes_a_video(&server, &mut last));
     step!(
         "OpenAI: stopped requests",

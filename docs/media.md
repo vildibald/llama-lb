@@ -37,7 +37,9 @@ Set `api` to `[images]` or `[videos]`, or to both for a model that serves both, 
 
 Bodies are JSON or forms, and only `model` is changed. The other fields are described in OpenAI's documentation and in that of the engine. The Messages API of Anthropic has no image or video output, so Anthropic clients use the same endpoints, with their key as `x-api-key`, or the [MCP server](mcp.md).
 
-With `engine: radiance` or `wan2gp`, `/v1/models` lists the `capabilities` of these models, such as sizes and steps. They are read with the health checks, and are missing while the engine does not know them itself.
+With `engine: radiance` or `wan2gp`, `/v1/models` lists the `capabilities` of these models, such as sizes and steps. They are read with the health checks, and are missing while the engine does not know them itself. For ComfyUI, they follow from the workflows.
+
+A **mask** is a picture of the same size as the one to edit. What is transparent in it may change, and the rest stays, as with OpenAI. `"mask": true` in the `capabilities` says that a model takes one.
 
 ## Videos
 
@@ -168,9 +170,21 @@ Make the workflow in ComfyUI, save it with **Export (API)**, and replace the val
 - `output_format` can be `png` (default), `jpeg` or `webp`. `response_format: url` and `/v1/images/mask` are not possible.
 - The thumbnail of a video needs MP4 with H.264. ComfyUI reports no progress of videos.
 - Clients of ComfyUI's API do not see these prompts in queue and history, but they wait for each other.
+- **Edits with a mask** need a workflow with the placeholder `mask`, see below.
 - **Files stay on the server.** ComfyUI cannot delete uploads and results over its API, so empty its `input` and `output` folders from time to time. After a restart of ComfyUI, older videos cannot be downloaded any more.
 - **Videos contain the workflow** with the prompt, unless ComfyUI runs with `--disable-metadata`. llama-lb removes it from pictures.
 
 `make test-e2e-comfyui` tests most of this with a real ComfyUI: [what it covers](building.md#comfyui).
 
 **API keys that share a server are not fully separated.** ComfyUI has one folder for all files, so a client that guesses a name can read or overwrite the files of others. A workflow can also do whatever the installed nodes allow. Give access only to people you trust with the server, or use a server and a model name for each group, and limit the keys with `models`.
+
+#### Masks
+
+Load the mask with its alpha channel, and put `SetLatentNoiseMask` between `VAEEncode` and the sampler. `/v1/models` then lists `"mask": true` for the model.
+
+```json
+"20": {"class_type": "LoadImageMask", "inputs": {"image": "{{mask=everything.png}}", "channel": "alpha"}},
+"21": {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["10", 0], "mask": ["20", 0]}}
+```
+
+Here, `10` is `VAEEncode`, and `latent_image` of the sampler becomes `["21", 0]`. `everything.png` is for edits without a mask: put a **completely transparent** PNG of any size into the `input` folder of ComfyUI under this name. Without the default, every edit needs a mask. With an opaque picture, such edits change nothing.
