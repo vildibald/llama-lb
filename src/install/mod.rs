@@ -187,6 +187,8 @@ pub struct Setup {
     pub api_key: String,
     /// Enabled models the key may use, in configuration order.
     pub models: Vec<SetupModel>,
+    /// The configured main model, which the key may not be allowed to use.
+    pub main_model: Option<String>,
 }
 
 impl Setup {
@@ -205,12 +207,24 @@ impl Setup {
             base_url: base_url.to_owned(),
             api_key: api_key.to_owned(),
             models,
+            main_model: caller.snapshot.config().clients.main_model.clone(),
         }
     }
 
-    /// The first model, which setup scripts choose by default.
+    /// The model setup scripts choose by default: the main model, or else the first one.
     pub fn default_model(&self) -> Option<&SetupModel> {
-        self.models.first()
+        self.usable_main_model().or_else(|| self.models.first())
+    }
+
+    /// Whether the scripts replace a default that is another model of llama-lb. Only for a main
+    /// model: the first model of the list is no reason to undo what the user chose.
+    pub fn replaces_default(&self) -> bool {
+        self.usable_main_model().is_some()
+    }
+
+    fn usable_main_model(&self) -> Option<&SetupModel> {
+        let name = self.main_model.as_ref()?;
+        self.models.iter().find(|model| model.name == *name)
     }
 }
 
@@ -418,6 +432,7 @@ mod tests {
                 efforts: vec!["none".into(), "low".into(), "xhigh".into()],
                 default_effort: Some("xhigh".into()),
             }],
+            main_model: Some("model-a".into()),
         };
         let dir = tempfile::tempdir().unwrap();
         for (shell, text) in [
@@ -489,6 +504,49 @@ mod tests {
         let opencode = server.get("/install/opencode").await.text().await.unwrap();
         assert!(opencode.contains("\"model-a\""), "{opencode}");
         assert!(!opencode.contains("model-b"), "{opencode}");
+    }
+
+    #[tokio::test]
+    async fn the_main_model_is_the_default_if_the_key_may_use_it() {
+        type Edit = fn(&mut crate::config::Config);
+        let cases: [(Edit, &str); 4] = [
+            (|_| {}, "model-a"),
+            (|c| c.clients.main_model = Some("model-b".into()), "model-b"),
+            (
+                |c| {
+                    c.clients.main_model = Some("model-b".into());
+                    c.models[1].enabled = false;
+                },
+                "model-a",
+            ),
+            (
+                |c| {
+                    c.clients.main_model = Some("model-b".into());
+                    c.api_keys[0].models = vec!["model-a".into()];
+                },
+                "model-a",
+            ),
+        ];
+        for (edit, expected) in cases {
+            let server = crate::testing::TestServer::start(edit).await;
+            let omp = server.get("/install/omp").await.text().await.unwrap();
+            let role = format!("default: \"llama-lb/{expected}\"");
+            assert!(omp.contains(&role), "{omp}");
+            let opencode = server.get("/install/opencode").await.text().await.unwrap();
+            let model = format!("\"model\": \"llama-lb/{expected}\"");
+            assert!(opencode.contains(&model), "{opencode}");
+            let replace = if expected == "model-b" {
+                "True"
+            } else {
+                "False"
+            };
+            for script in [omp, opencode] {
+                assert!(
+                    script.contains(&format!("replace = {replace}\n")),
+                    "{script}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

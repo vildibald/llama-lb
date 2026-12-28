@@ -1423,6 +1423,20 @@
               }
             }
           },
+          "clients": {
+            "type": "object",
+            "description": "What the setup scripts for opencode and omp choose.",
+            "additionalProperties": false,
+            "properties": {
+              "main_model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of the model that the scripts make the default. Null: the first one the key may use."
+              }
+            }
+          },
           "openrouter": {
             "type": "object",
             "description": "OpenRouter as a whole. Its accounts have operations of their own.",
@@ -8148,7 +8162,7 @@
             "name": "section",
             "in": "query",
             "required": true,
-            "description": "`routing`, `health`, `retention` or `openrouter`.",
+            "description": "`routing`, `health`, `retention`, `clients` or `openrouter`.",
             "schema": {
               "type": "string"
             }

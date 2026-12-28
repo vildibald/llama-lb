@@ -370,7 +370,7 @@ pub struct SetUserPasswordBody {
 /// The query of [`Admin::reset_settings`].
 #[derive(Deserialize)]
 pub struct ResetSettingsQuery {
-    /// `routing`, `health`, `retention` or `openrouter`.
+    /// `routing`, `health`, `retention`, `clients` or `openrouter`.
     pub section: String,
     /// Only this field; without it, the whole section.
     pub field: Option<String>,

@@ -428,6 +428,24 @@ async fn settings_are_changed_and_reset_by_field() {
 }
 
 #[tokio::test]
+async fn one_model_can_be_the_main_model() {
+    let admin = Admin::start().await;
+    let main = async || admin.get("/settings").await["clients"]["main_model"].take();
+    assert_eq!(main().await, Value::Null);
+    for name in ["model-a", "model-b"] {
+        let patch = json!({"clients": {"main_model": name}});
+        assert_eq!(admin.patch("/settings", patch).await, 204);
+        assert_eq!(main().await, name);
+    }
+    let unknown = json!({"clients": {"main_model": "nope"}});
+    assert_eq!(admin.patch("/settings", unknown).await, 422);
+    assert_eq!(main().await, "model-b");
+    let none = json!({"clients": {"main_model": null}});
+    assert_eq!(admin.patch("/settings", none).await, 204);
+    assert_eq!(main().await, Value::Null);
+}
+
+#[tokio::test]
 async fn the_diff_lists_what_differs_from_the_yaml_file() {
     let admin = Admin::start().await;
     assert_eq!(admin.get("/config/diff").await["entries"], json!([]));

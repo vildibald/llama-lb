@@ -114,6 +114,7 @@ fn sections(config: &Config) -> Vec<Item> {
         ("routing", object(&config.routing)),
         ("health", object(&config.health)),
         ("retention", object(&config.retention)),
+        ("clients", object(&config.clients)),
         ("openrouter", openrouter),
     ]
     .into_iter()

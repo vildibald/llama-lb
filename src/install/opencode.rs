@@ -22,8 +22,8 @@ pub fn script(setup: &Setup) -> String {
     if default.is_none() {
         fresh = fresh.replace("  \"model\": null,\n", "");
     }
-    // The default model is only set when the configuration has none, so the
-    // message must not claim one.
+    // The merge may keep the default model of the configuration, so the message
+    // must not claim one.
     let done = "llama-lb: opencode is set up.".to_owned();
     format!(
         r#"#!/usr/bin/env bash
@@ -121,14 +121,14 @@ echo {done}
 "#,
         base_url = shell_quote(&setup.base_url),
         default_arg = shell_quote(default.as_deref().unwrap_or("")),
-        python = python_merge(&provider),
+        python = python_merge(&provider, setup.replaces_default()),
         fresh = fresh,
         done = shell_quote(&done),
     )
 }
 
 #[allow(clippy::too_many_lines)]
-fn python_merge(provider: &Value) -> String {
+fn python_merge(provider: &Value, replace: bool) -> String {
     format!(
         r#"import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
@@ -136,6 +136,7 @@ import base64, json, os, shutil
 path = os.path.realpath(sys.argv[1])
 provider = json.loads(base64.b64decode("{provider}").decode())
 default = sys.argv[2] or None
+replace = {replace}
 def backup():
     if os.path.exists(path + ".bak"):
         return
@@ -216,7 +217,8 @@ if not isinstance(data, dict):
     print(f"llama-lb: {{path}} is not a JSON object; kept as {{path}}.bak", file=sys.stderr)
     sys.exit(1)
 data["$schema"] = "https://opencode.ai/config.json"
-if default and "model" not in data:
+# A main model also replaces another model of llama-lb, but never one of another provider.
+if default and ("model" not in data or replace and str(data["model"]).startswith("llama-lb/")):
     data["model"] = default
 providers = data.get("providers")
 if not isinstance(providers, dict):
@@ -233,6 +235,7 @@ os.replace(tmp, path)
 os.chmod(path, 0o600)"#,
         provider = base64::engine::general_purpose::STANDARD
             .encode(serde_json::to_string(provider).unwrap()),
+        replace = if replace { "True" } else { "False" },
     )
 }
 
@@ -318,6 +321,7 @@ mod tests {
             base_url: "https://ai.example/v1".into(),
             api_key: "llb_test".into(),
             models: vec![model("model-a")],
+            main_model: None,
         }
     }
 
@@ -519,6 +523,32 @@ mod tests {
             "{merged}"
         );
         assert!(merged.contains("llb_test"), "{merged}");
+    }
+
+    #[test]
+    fn only_a_main_model_replaces_a_default_and_only_one_of_llama_lb() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("opencode.jsonc");
+        let mut setup = setup();
+        for (main, old, expected) in [
+            (true, "llama-lb/old", "llama-lb/model-a"),
+            (true, "other/model", "other/model"),
+            (false, "llama-lb/old", "llama-lb/old"),
+        ] {
+            setup.main_model = main.then(|| "model-a".to_owned());
+            std::fs::write(&config, json!({ "model": old }).to_string()).unwrap();
+            let merge = python_merge(&provider(&setup), setup.replaces_default());
+            let output = std::process::Command::new("python3")
+                .args(["-c", &merge])
+                .arg(&config)
+                .arg("llama-lb/model-a")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let merged: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            assert_eq!(merged["model"], expected);
+        }
     }
 
     #[test]

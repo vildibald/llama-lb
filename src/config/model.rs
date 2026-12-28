@@ -32,6 +32,8 @@ pub struct Config {
     #[serde(default)]
     pub retention: Retention,
     #[serde(default)]
+    pub clients: Clients,
+    #[serde(default)]
     pub models: Vec<Model>,
     #[serde(default)]
     pub backends: Vec<Backend>,
@@ -280,6 +282,14 @@ impl Default for Retention {
             stats_days: 90,
         }
     }
+}
+
+/// What the client setup scripts choose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clients {
+    /// Name of the model that the scripts make the default. Unset: the first one the key may use.
+    pub main_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

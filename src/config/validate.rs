@@ -14,6 +14,7 @@ impl Config {
         let mut out = Vec::new();
         self.check_globals(&mut out);
         self.check_models(&mut out);
+        self.check_clients(&mut out);
         self.check_backends(&mut out);
         self.check_openrouter(&mut out);
         self.check_api_keys(&mut out);
@@ -120,6 +121,14 @@ impl Config {
                     ));
                 }
             }
+        }
+    }
+
+    fn check_clients(&self, out: &mut Vec<String>) {
+        if let Some(name) = &self.clients.main_model
+            && !self.has_model(name)
+        {
+            out.push(format!("clients.main_model: unknown model {name:?}"));
         }
     }
 
@@ -453,6 +462,10 @@ mod tests {
             => "models: \"model-b\" names more than one enabled model";
         unknown_fallback: |c| c.models[1].fallback_order.push("nope".into())
             => "models.model-b.fallback_order: unknown model \"nope\"";
+        unknown_main_model: |c| c.clients.main_model = Some("nope".into())
+            => "clients.main_model: unknown model \"nope\"";
+        an_alias_as_main_model: |c| c.clients.main_model = Some("default".into())
+            => "clients.main_model: unknown model \"default\"";
         zero_context_window: |c| c.models[0].context_window = Some(0)
             => "models.model-a.context_window: must be at least 1";
         zero_max_output_tokens: |c| c.models[0].max_output_tokens = Some(0)

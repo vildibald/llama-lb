@@ -11,7 +11,7 @@ import { form, source } from "./forms.js";
  * - `load(signal)`: whatever else the page needs, passed to the functions below as `data`
  * - `columns`: `{title, cell(item, data)}`
  * - `fields(data, item)`: for the form; `item` is unset for a new entry
- * - `actions(item, tools)`: more buttons, as `[text, action]`
+ * - `actions(item, tools, data)`: more buttons, as `[text, action]`
  * - `ownOnly`: the entries are never in the YAML file, so leave out everything about it
  * - `removal(name)`: the question before an entry is deleted
  * - `label(item)`: what to call an entry, if not by its id
@@ -112,7 +112,7 @@ export async function entries(main, { signal }, spec) {
         !ownOnly && h("td", {}, source(origin)),
         h("td", { class: "actions" },
           button("Edit", () => edit(id), { "aria-expanded": String(isOpen) }),
-          (spec.actions?.(item, tools) ?? []).map(([text, action]) => button(text, action)),
+          (spec.actions?.(item, tools, data) ?? []).map(([text, action]) => button(text, action)),
           toggle,
           !ownOnly && (!origin?.in_yaml || origin.overridden.length > 0) && button("Diff", () => showDiff({ kind, id })),
           origin?.in_yaml && origin.overridden.length > 0 && button("Reset to YAML", () => reset(id)),

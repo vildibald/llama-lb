@@ -3,7 +3,7 @@ import { showDiff } from "../diff.js";
 import { h, message } from "../dom.js";
 import { form } from "../forms.js";
 
-const sections = (accounts) => [
+const sections = (accounts, models) => [
   {
     id: "routing",
     title: "Routing",
@@ -36,6 +36,13 @@ const sections = (accounts) => [
     ],
   },
   {
+    id: "clients",
+    title: "Client setup",
+    fields: [
+      { name: "main_model", label: "Main model", type: "select", options: [["", "None"], ...models.map(({ name }) => [name, name])], hint: "The default model in setups of opencode and omp. None, or one the API key may not use: the first model it may use." },
+    ],
+  },
+  {
     id: "openrouter",
     title: "OpenRouter",
     fields: [
@@ -63,7 +70,7 @@ export async function settings(main, { signal }) {
   }
 
   async function load() {
-    const [values, accounts] = await Promise.all([api("settings", { signal }), api("openrouter", { signal })]);
+    const [values, accounts, models] = await Promise.all([api("settings", { signal }), api("openrouter", { signal }), api("models", { signal })]);
     const cards = new Map();
     const card = (section) => h("section", { class: "card", "aria-label": section.title }, h("h2", {}, section.title), form({
       fields: section.fields,
@@ -89,7 +96,7 @@ export async function settings(main, { signal }) {
       if (viewer.open) await showConfig();
     }
 
-    for (const section of sections(accounts.items)) cards.set(section.id, card(section));
+    for (const section of sections(accounts.items, models.items)) cards.set(section.id, card(section));
     content.replaceChildren(...cards.values());
   }
 
