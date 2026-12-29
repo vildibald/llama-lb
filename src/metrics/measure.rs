@@ -126,7 +126,7 @@ impl Meter {
             Api::Responses => event["delta"]
                 .as_str()
                 .is_some_and(|delta| !delta.is_empty()),
-            Api::Images | Api::Videos | Api::ComfyUi => false,
+            Api::Embeddings | Api::Images | Api::Videos | Api::ComfyUi => false,
         }
     }
 
@@ -199,7 +199,12 @@ impl Meter {
         let usage = &self.usage;
         let cached = usage.cached.unwrap_or(0);
         let prompt = match self.api {
-            Api::OpenAi | Api::Responses | Api::Images | Api::Videos | Api::ComfyUi => usage.input,
+            Api::OpenAi
+            | Api::Responses
+            | Api::Embeddings
+            | Api::Images
+            | Api::Videos
+            | Api::ComfyUi => usage.input,
             Api::Anthropic => usage
                 .input
                 .map(|n| n + cached + usage.cache_written.unwrap_or(0)),
@@ -247,7 +252,7 @@ impl Usage {
             }
         };
         match api {
-            Api::OpenAi => {
+            Api::OpenAi | Api::Embeddings => {
                 set(&mut self.input, &usage["prompt_tokens"]);
                 set(&mut self.output, &usage["completion_tokens"]);
                 let details = &usage["prompt_tokens_details"];

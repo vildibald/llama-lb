@@ -87,6 +87,7 @@ impl Mock {
         let app = Router::new()
             .route("/v1/chat/completions", post(generate))
             .route("/v1/completions", post(generate))
+            .route("/v1/embeddings", post(generate))
             .route("/v1/responses", post(generate))
             .route("/v1/responses/input_tokens", post(generate))
             .route("/v1/responses/compact", post(generate))
@@ -367,6 +368,11 @@ async fn generate(
             whole_message()
         } else if responses {
             whole_response()
+        } else if path == "/v1/embeddings" {
+            json!({
+                "object": "list", "model": "mock", "usage": {"prompt_tokens": 7, "total_tokens": 7},
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.6, 0.8]}],
+            })
         } else {
             whole_completion()
         })

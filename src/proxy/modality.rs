@@ -46,6 +46,14 @@ pub fn of_text(body: &Map<String, Value>) -> Needs {
     }
 }
 
+/// The needs of a request for vectors, which are no kind of content.
+pub fn of_embeddings(body: &Map<String, Value>) -> Needs {
+    Needs {
+        output: BTreeSet::new(),
+        ..of_text(body)
+    }
+}
+
 /// Collects the media of messages, content parts and tool results. Arguments of tool calls are not
 /// content, so only `content` and `output` are followed.
 fn parts(value: &Value, found: &mut BTreeSet<Modality>) {
@@ -129,6 +137,7 @@ pub fn formats_of_model(snapshot: &Snapshot, model: &Model) -> Vec<Api> {
         Api::OpenAi,
         Api::Anthropic,
         Api::Responses,
+        Api::Embeddings,
         Api::Images,
         Api::Videos,
     ];

@@ -466,6 +466,8 @@ pub enum Api {
     OpenAi,
     Anthropic,
     Responses,
+    /// Vectors of texts: `/v1/embeddings`.
+    Embeddings,
     /// Image generation: `/v1/images/*`.
     Images,
     /// Video generation: `/v1/videos`.
@@ -481,6 +483,7 @@ impl Api {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
             Self::Responses => "responses",
+            Self::Embeddings => "embeddings",
             Self::Images => "images",
             Self::Videos => "videos",
             Self::ComfyUi => "comfyui",
@@ -558,10 +561,14 @@ impl Backend {
         }
         let stills = self.makes_stills().then_some(Modality::Image);
         self.formats()
-            .map(|api| match api {
-                Api::Images => Modality::Image,
-                Api::Videos => Modality::Video,
-                Api::OpenAi | Api::Anthropic | Api::Responses | Api::ComfyUi => Modality::Text,
+            .filter_map(|api| match api {
+                Api::Images => Some(Modality::Image),
+                Api::Videos => Some(Modality::Video),
+                Api::OpenAi | Api::Anthropic | Api::Responses | Api::ComfyUi => {
+                    Some(Modality::Text)
+                }
+                // Vectors are none of them.
+                Api::Embeddings => None,
             })
             .chain(stills)
             .collect()
@@ -705,6 +712,7 @@ pub enum Scope {
     Chat,
     /// Responses and conversations.
     Responses,
+    Embeddings,
     Images,
     Videos,
     ComfyUi,
@@ -718,6 +726,7 @@ impl Scope {
             Self::Any => "*",
             Self::Chat => "chat",
             Self::Responses => "responses",
+            Self::Embeddings => "embeddings",
             Self::Images => "images",
             Self::Videos => "videos",
             Self::ComfyUi => "comfyui",
@@ -948,6 +957,7 @@ mod tests {
             (Engine::QEngine, Api::OpenAi, false, vec![Text]),
             (Engine::Basalt, Api::OpenAi, false, vec![Text]),
             (Engine::LlamaCpp, Api::OpenAi, false, vec![Text]),
+            (Engine::LlamaCpp, Api::Embeddings, false, vec![]),
             (Engine::Vllm, Api::OpenAi, false, vec![Text]),
             (Engine::SgLang, Api::OpenAi, false, vec![Text]),
             (Engine::Radiance, Api::Images, false, vec![Image]),

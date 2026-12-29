@@ -102,6 +102,16 @@ impl Client for Server {
         forward(app, parts, body, endpoint).await
     }
 
+    async fn create_embedding(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
+        let endpoint = endpoint(
+            "/v1/embeddings",
+            Api::Embeddings,
+            true,
+            EndpointKind::Embeddings,
+        );
+        forward(app, parts, body, endpoint).await
+    }
+
     async fn generate_image(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
         media::images(app, "/v1/images/generations", parts.headers, body).await
     }

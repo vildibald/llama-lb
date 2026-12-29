@@ -67,6 +67,20 @@ For Strata, use the canonical Python server and set `base_url` to its root, for 
 
 For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine` to `llamacpp`, `vllm` or `sglang`. Set `slots` to the value of `--parallel` for llama.cpp, and to the number of requests you want at once for vLLM and SGLang. `upstream_model` is the name the server serves the model under. llama-lb asks llama.cpp for the progress of the prompt in OpenAI streams. A model that takes audio or video needs `input`, see [routing.md](routing.md#input-and-output).
 
+<a id="embeddings"></a>**Embeddings** come from a backend with `embeddings` in its `api`, usually an engine of its own with a model for that purpose. `/v1/embeddings` takes a slot and is passed on as it is. A full or broken backend is never replaced by another model or OpenRouter, because vectors of different models cannot be compared; several backends of the same model share the load. For llama.cpp, start `llama-server` with `--embeddings`, and with an `--ubatch-size` as large as the longest text in tokens, because it refuses longer ones:
+
+```yaml
+models:
+  - name: embeddinggemma-300m
+backends:
+  - id: embeddings
+    model: embeddinggemma-300m
+    base_url: http://10.0.0.25:8080
+    engine: llamacpp
+    api: [embeddings]
+    slots: 4                       # the value of --parallel
+```
+
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
 **MCP servers** (`mcp_servers`) have an `id` and a `url`, and optional `api_key`, `allowed_tools`, `timeout_secs` and `enabled`. Models can call their tools, see [mcp-servers.md](mcp-servers.md).
@@ -79,6 +93,7 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 |---|---|
 | `chat` | `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and its `count_tokens` |
 | `responses` | `/v1/responses` and `/v1/conversations`, with everything below them |
+| `embeddings` | `/v1/embeddings` |
 | `images` | `/v1/images/…` and `/v1/loras`; together with `responses` also the [`image_generation` tool](responses.md#image-generation) |
 | `videos` | `/v1/videos…` and `/v1/loras` |
 | `comfyui` | `/comfyui/{model}/…` |

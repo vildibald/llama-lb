@@ -378,7 +378,8 @@ impl<'a> Plan<'a> {
 
     /// The models that may serve the request, best first.
     fn models(&self) -> Vec<(&'a str, RouteKind)> {
-        if self.pinned.is_some() {
+        // Vectors of different models cannot be compared, so nothing stands in for one.
+        if self.pinned.is_some() || self.api == Api::Embeddings {
             return vec![(self.model.name.as_str(), RouteKind::Primary)];
         }
         let config = self.snapshot.config();

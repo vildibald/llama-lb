@@ -17,7 +17,7 @@ export const limitFields = ({ models, accounts, servers }, { who, slots }) => [
 
 /** What a key has in addition to its limits. */
 export const keyFields = [
-  { name: "scopes", label: "Endpoints", type: "several", options: ["chat", "responses", "images", "videos", "comfyui", "mcp"], any: "All endpoints, also new ones", initial: ["*"] },
+  { name: "scopes", label: "Endpoints", type: "several", options: ["chat", "responses", "embeddings", "images", "videos", "comfyui", "mcp"], any: "All endpoints, also new ones", initial: ["*"] },
   { name: "expires_at", label: "Expires", type: "datetime", required: false, hint: "The key stops working at this time. Empty: never." },
 ];
 

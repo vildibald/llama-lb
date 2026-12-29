@@ -75,7 +75,7 @@ backends:
     base_url: http://10.0.0.11:8000
     upstream_model: qwen4-35b      # written into "model" when forwarding; default: the model's name
     api: [openai, anthropic]       # formats the engine accepts; add responses only if it has /v1/responses (else it is emulated),
-                                   # and use [images] or [videos] for such models; comfyui needs none, see docs/media.md and docs/wan2gp.md
+                                   # and use [embeddings], [images] or [videos] for such models; comfyui needs none, see docs/media.md and docs/wan2gp.md
     input: [text, image]           # what requests may contain: text, image, audio, video
     output: [text]                 # what answers may contain; default for both: the model's, or else the engine's preset
     slots: 4

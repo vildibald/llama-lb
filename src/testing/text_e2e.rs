@@ -41,7 +41,7 @@ impl TextEngine<'_> {
         self.server_with(|_| {}).await
     }
 
-    async fn server_with(&self, edit: impl FnOnce(&mut Config)) -> TestServer {
+    pub async fn server_with(&self, edit: impl FnOnce(&mut Config)) -> TestServer {
         TestServer::start(|c| {
             c.routing.model_fallback = false;
             c.routing.openrouter_fallback = false;
