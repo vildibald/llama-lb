@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::{
+    computer::{self, COMPUTER, Screen},
     images::{self, Gallery, IMAGE_GENERATION},
     mcp::{self, History, McpCall},
     tools::{self, Functions, Hosted, Tool, ToolKind},
@@ -65,7 +66,7 @@ pub fn to_chat(request: &Map<String, Value>, hosted: &Hosted) -> Result<Map<Stri
     let functions = tools::functions(request, hosted)?;
     // They can only be run with their servers.
     mcp::approved(request)?;
-    let messages = messages(request, &functions.tools)?;
+    let messages = messages(request, &functions)?;
     chat.insert("messages".to_owned(), messages.into());
     if request.get("stream") == Some(&Value::Bool(true)) {
         let options = json!({"include_usage": true});
@@ -246,12 +247,15 @@ fn mcp_names(choice: &Value, at: &str, functions: &Functions) -> Result<Vec<Valu
     Ok(names)
 }
 
-/// What it takes to tell the model about the tools that run here.
+/// What it takes to tell the model about the tools that engines do not know.
 struct Known<'a> {
     gallery: Gallery<'a>,
     history: History<'a>,
     /// By their name in the chat.
     tools: &'a HashMap<String, Tool>,
+    /// As the model has seen it before the current item.
+    screen: Screen,
+    items: &'a [Value],
 }
 
 /// The parts of one turn of the model, which are several items in Responses.
@@ -275,10 +279,17 @@ impl Turn {
         }
     }
 
-    /// Adds the `i`th item if it comes from a tool that runs here.
+    /// Adds the `i`th item if it comes from a tool that engines do not know.
     fn add_own(&mut self, kind: &str, item: &Value, i: usize, known: &Known<'_>) -> Result<()> {
         let at = format!("input[{i}]");
         match kind {
+            "computer_call" => {
+                let id = text(item, "call_id", &at)?;
+                let mut items = known.items.iter();
+                let has_output = items
+                    .any(|item| item["type"] == "computer_call_output" && item["call_id"] == id);
+                self.add_actions(id, known.screen.arguments(item), has_output);
+            }
             "web_search_call" => self.add_search(item, i),
             "image_generation_call" => self.add_picture(item, i, &known.gallery),
             "mcp_call" if !known.history.is_told(item) => {
@@ -338,6 +349,34 @@ impl Turn {
             .push(json!({"role": "tool", "tool_call_id": id, "content": told}));
     }
 
+    /// Adds actions on the client's computer. The screenshot comes after the last one.
+    fn add_actions(&mut self, id: &str, mut actions: Vec<String>, has_output: bool) {
+        if actions.is_empty() && has_output {
+            actions.push(json!({"action": "screenshot"}).to_string());
+        }
+        let count = actions.len();
+        for (i, arguments) in actions.into_iter().enumerate() {
+            let is_last = i + 1 == count;
+            let id = if is_last {
+                id.to_owned()
+            } else {
+                format!("{id}_{i}")
+            };
+            self.calls.push(json!({
+                "id": id, "type": "function",
+                "function": {"name": COMPUTER, "arguments": arguments},
+            }));
+            let told = match (has_output, is_last) {
+                (true, true) => continue,
+                (true, false) => "Done.",
+                // Some clients only do the first of several.
+                (false, _) => "This was not done.",
+            };
+            self.results
+                .push(json!({"role": "tool", "tool_call_id": id, "content": told}));
+        }
+    }
+
     fn finish(&mut self, messages: &mut Vec<Value>) {
         let turn = std::mem::take(self);
         // Reasoning that led to nothing was cut off.
@@ -366,7 +405,7 @@ fn add_line(text: &mut String, more: &str) {
     text.push_str(more);
 }
 
-fn messages(request: &Map<String, Value>, tools: &HashMap<String, Tool>) -> Result<Vec<Value>> {
+fn messages(request: &Map<String, Value>, functions: &Functions) -> Result<Vec<Value>> {
     // Many templates take one system message only, and only as the first.
     let mut system: Vec<String> = Vec::new();
     match present(request, "instructions") {
@@ -386,10 +425,12 @@ fn messages(request: &Map<String, Value>, tools: &HashMap<String, Tool>) -> Resu
         Some(Value::Array(items)) => items,
         Some(_) => return unsupported("`input` must be a string or an array"),
     };
-    let known = Known {
+    let mut known = Known {
         gallery: Gallery::new(request),
         history: History::new(items)?,
-        tools,
+        tools: &functions.tools,
+        screen: Screen::new(functions.computer),
+        items,
     };
     for (i, item) in items.iter().enumerate() {
         let at = format!("input[{i}]");
@@ -446,16 +487,17 @@ fn messages(request: &Map<String, Value>, tools: &HashMap<String, Tool>) -> Resu
                     "function": {"name": named(item, &at)?, "arguments": arguments},
                 }));
             }
-            "function_call_output" | "custom_tool_call_output" => {
+            "function_call_output" | "custom_tool_call_output" | "computer_call_output" => {
                 turn.finish(&mut messages);
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": text(item, "call_id", &at)?,
-                    "content": content(&item["output"], &format!("{at}.output"))?,
+                    "content": output(item, functions, &at)?,
                 }));
             }
             kind => turn.add_own(kind, item, i, &known)?,
         }
+        known.screen.see(item);
     }
     turn.finish(&mut messages);
     if !system.is_empty() {
@@ -465,6 +507,15 @@ fn messages(request: &Map<String, Value>, tools: &HashMap<String, Tool>) -> Resu
         return unsupported("`input` is missing");
     }
     Ok(messages)
+}
+
+/// The content of a tool message.
+fn output(item: &Value, functions: &Functions, at: &str) -> Result<Value> {
+    if item["type"] == "computer_call_output" {
+        let picture = computer::screenshot(item, functions.computer, at)?;
+        return Ok(json!([part(&picture, &format!("{at}.output"))?]));
+    }
+    content(&item["output"], &format!("{at}.output"))
 }
 
 /// What a search was for. Pages that a provider opened count too.

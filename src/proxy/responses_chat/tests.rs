@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod computer;
 mod mcp;
 
 use super::*;

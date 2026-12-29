@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
-use super::{forward::Endpoint, media::MediaBody};
+use super::{forward::Endpoint, media::MediaBody, responses_chat};
 use crate::{
     config::{Api, Modality, Model},
     live::Snapshot,
@@ -18,6 +18,10 @@ pub fn of_text(body: &Map<String, Value>) -> Needs {
         if let Some(value) = body.get(field) {
             parts(value, &mut input);
         }
+    }
+    if responses_chat::needs_computer(body) {
+        // The first request has no screenshot yet, but the next ones do.
+        input.insert(Modality::Image);
     }
     let mut output: BTreeSet<Modality> = body
         .get("modalities")

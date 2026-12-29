@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     citations::{Source, citations, sources},
+    computer::Screen,
     images::{self, Drawn, Options, Wish},
     mcp::{self, McpCall},
     tools::{self, Functions, Hosted, Tool, ToolKind},
@@ -45,6 +46,8 @@ pub struct Answer {
     sources: Vec<Source>,
     /// How the client has set up the image generation.
     images: Options,
+    /// What the model sees of the client's computer.
+    screen: Screen,
     /// Calls to be run here, with their places in the output.
     pending: Vec<(usize, HostedCall)>,
     /// Where the items of this completion begin.
@@ -261,13 +264,16 @@ impl Answer {
             tools,
             domains,
             images,
+            computer,
             ..
         } = tools.unwrap_or_default();
         let included = set("include").and_then(Value::as_array);
         let lists_sources =
             included.is_some_and(|i| i.iter().any(|i| i == "web_search_call.action.sources"));
         let history = set("input").and_then(Value::as_array);
-        let history = history.into_iter().flatten();
+        let history = history.map_or(&[][..], Vec::as_slice);
+        let has_computer = tools.values().any(|tool| tool.kind == ToolKind::Computer);
+        let seen = if has_computer { history } else { &[] };
         Self {
             response,
             sequence: 0,
@@ -281,8 +287,9 @@ impl Answer {
             tools,
             domains,
             lists_sources,
-            sources: history.flat_map(sources).collect(),
+            sources: history.iter().flat_map(sources).collect(),
             images,
+            screen: Screen::after(seen, computer),
             pending: Vec::new(),
             finish_reason: None,
             usage: Tally::default(),
@@ -411,8 +418,12 @@ impl Answer {
         };
         self.finish_writing(written, &mut events);
         let calls = std::mem::take(&mut self.calls);
+        self.use_computer(&calls, reason.is_none(), &mut events);
         for (i, call) in calls.iter().enumerate() {
             let is_last = i + 1 == calls.len();
+            if self.tool(&call.name).kind == ToolKind::Computer {
+                continue;
+            }
             if call.index.is_none() {
                 self.ask_for_approval(call, reason.is_none(), &mut events);
                 continue;
@@ -445,7 +456,26 @@ impl Answer {
             ToolKind::WebSearch => Some(HostedCall::Search(tools::query(&call.arguments))),
             ToolKind::Image => Some(HostedCall::Image(Wish::read(&call.arguments))),
             ToolKind::Mcp { .. } => Some(HostedCall::Mcp(call.for_server(tool))),
-            ToolKind::Function | ToolKind::Custom => None,
+            ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
+        }
+    }
+
+    /// Adds what the client is to do on its computer. Nothing of a turn that was cut off is done.
+    fn use_computer(&mut self, calls: &[Call], is_whole: bool, events: &mut Vec<Value>) {
+        let calls = calls
+            .iter()
+            .filter(|call| self.tool(&call.name).kind == ToolKind::Computer);
+        let id = |call: &Call| call.id.clone().unwrap_or_else(|| new_id("call_"));
+        let calls: Vec<_> = calls
+            .map(|call| (id(call), call.arguments.as_str()))
+            .collect();
+        let items = match calls.first() {
+            Some((id, _)) if !is_whole => vec![self.screen.cut_off(id)],
+            _ => self.screen.items(&calls),
+        };
+        for item in items {
+            let index = self.add_item(&item, events);
+            self.finish_item(index, &item, events);
         }
     }
 
@@ -514,7 +544,9 @@ impl Answer {
         let is_for_client = round.any(|item| {
             matches!(
                 item["type"].as_str(),
-                Some("function_call" | "custom_tool_call" | "mcp_approval_request")
+                Some(
+                    "function_call" | "custom_tool_call" | "computer_call" | "mcp_approval_request"
+                )
             )
         });
         if is_for_client || is_last {
@@ -842,12 +874,14 @@ impl Answer {
         let name = call.name.clone();
         let tool = self.tool(&name);
         let call = &mut self.calls[place];
-        if tool.kind
-            == (ToolKind::Mcp {
-                needs_approval: true,
-            })
-        {
-            // Its item has no state, so it is announced when it is complete.
+        if matches!(
+            tool.kind,
+            ToolKind::Computer
+                | ToolKind::Mcp {
+                    needs_approval: true,
+                }
+        ) {
+            // These items are announced when they are complete.
             return;
         }
         let index = if let Some(index) = call.index {
@@ -858,7 +892,10 @@ impl Answer {
             delta.clone_from(&call.arguments);
             let id = |prefix| new_id(prefix).into();
             let item = match tool.kind {
-                ToolKind::Function => call.item(&id("fc_"), "in_progress", &tool, ""),
+                // The last one has no item yet.
+                ToolKind::Function | ToolKind::Computer => {
+                    call.item(&id("fc_"), "in_progress", &tool, "")
+                }
                 ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
                 ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
                 ToolKind::Image => images::started(&id("ig_")),
@@ -876,7 +913,7 @@ impl Answer {
                 ToolKind::WebSearch => Some("web_search_call.in_progress"),
                 ToolKind::Image => Some("image_generation_call.in_progress"),
                 ToolKind::Mcp { .. } => Some("mcp_call.in_progress"),
-                ToolKind::Function | ToolKind::Custom => None,
+                ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
             };
             events.extend(started.map(|state| self.hosted_event(state, index)));
             index
