@@ -16,7 +16,8 @@ use super::{
     text_e2e::{
         TextEngine, answers_messages, answers_responses, chats, check_numbers, completes_texts,
         counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined, question,
-        queues_for_a_slot, reports_progress_if_asked, stops_when_the_client_leaves,
+        queues_for_a_slot, reports_progress_if_asked, searches_the_web,
+        stops_when_the_client_leaves,
     },
 };
 use crate::{
@@ -141,6 +142,7 @@ async fn radiance_e2e() {
         stops_when_the_client_leaves(&server, &mut last, async || running(&engine).await)
     );
     // From here on, the steps do not look at the log.
+    step!("a web search", searches_the_web(&engine, false));
     step!("tokens of a response", counts_tokens_of_responses(&server));
     step!("prompt progress", reports_progress_if_asked(&server));
     step!("waiting for a slot", queues_for_a_slot(&server, SLOTS));

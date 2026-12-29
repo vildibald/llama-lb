@@ -9,6 +9,7 @@ export const limitFields = ({ models, accounts }, { who, slots }) => [
   { name: "max_slots", label: "Maximum slots", type: "number", min: 1, required: false, hint: `${slots} Empty: no limit.` },
   { name: "allow_model_fallback", label: "Model fallback", type: "check", text: "Another local model may answer when the requested one is busy", initial: true },
   { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
+  { name: "web_search", label: "Web search", type: "check", text: "The web_search tool of Responses may send queries to outside search engines" },
   { name: "openrouter_account", label: "OpenRouter account", type: "select", options: [["", "The default account"], ...accounts.map((id) => [id, id])], hint: who },
   { name: "openrouter_model", label: "OpenRouter model", type: "text", placeholder: "The default model of the account" },
 ];

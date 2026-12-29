@@ -10,6 +10,7 @@ mod mock;
 mod oidc;
 mod qengine_e2e;
 mod radiance_e2e;
+mod searxng;
 mod strata_e2e;
 mod text_e2e;
 mod wan2gp;
@@ -33,6 +34,7 @@ use crate::{
 pub use comfy::ComfyMock;
 pub use mock::{Mock, PICTURE};
 pub use oidc::OidcMock;
+pub use searxng::{SearXng, Searcher};
 pub use wan2gp::Wan2gpMock;
 
 /// The API key of the test config.

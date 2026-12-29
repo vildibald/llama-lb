@@ -15,7 +15,7 @@ use super::{
     e2e::{json, print_log, ready, step},
     text_e2e::{
         TextEngine, answers_messages, answers_responses, chats, hides_a_wrong_key, is_healthy,
-        is_up, question, queues_for_a_slot, reports_progress_if_asked,
+        is_up, question, queues_for_a_slot, reports_progress_if_asked, searches_the_web,
         stops_when_the_client_leaves,
     },
 };
@@ -99,6 +99,7 @@ async fn strata_e2e() {
         stops_when_the_client_leaves(&server, &mut last, async || running(&engine).await)
     );
     // From here on, the steps do not look at the log.
+    step!("a web search", searches_the_web(&engine, false));
     step!("prompt progress", reports_progress_if_asked(&server));
     step!("waiting for a slot", queues_for_a_slot(&server, SLOTS));
     step!("an unloaded model", loads_its_model_again(&engine, &server));

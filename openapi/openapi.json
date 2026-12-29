@@ -667,6 +667,7 @@
           "openrouter_account",
           "openrouter_model",
           "openrouter_fallback",
+          "web_search",
           "allow_model_fallback",
           "max_slots",
           "scopes",
@@ -712,6 +713,11 @@
           "openrouter_fallback": {
             "type": "boolean",
             "default": true
+          },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
           "allow_model_fallback": {
             "type": "boolean",
@@ -1232,6 +1238,11 @@
             "type": "boolean",
             "default": true
           },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
           "allow_model_fallback": {
             "type": "boolean",
             "default": true
@@ -1305,6 +1316,10 @@
           },
           "openrouter_fallback": {
             "type": "boolean"
+          },
+          "web_search": {
+            "type": "boolean",
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
           "allow_model_fallback": {
             "type": "boolean"
@@ -1434,6 +1449,35 @@
                   "null"
                 ],
                 "description": "Name of the model that the scripts make the default. Null: the first one the key may use."
+              }
+            }
+          },
+          "web_search": {
+            "type": "object",
+            "description": "The `web_search` tool of Responses, for backends that do not have it.",
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Address of a SearXNG instance with the JSON format turned on. Null: no searches."
+              },
+              "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Results of one search that the model gets."
+              },
+              "timeout_secs": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How long a search may take."
+              },
+              "max_searches": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Searches for one response."
               }
             }
           },
@@ -1820,6 +1864,7 @@
           "openrouter_account",
           "openrouter_model",
           "openrouter_fallback",
+          "web_search",
           "allow_model_fallback",
           "max_slots",
           "sso"
@@ -1877,6 +1922,11 @@
             "type": "boolean",
             "default": true
           },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
           "allow_model_fallback": {
             "type": "boolean",
             "default": true
@@ -1926,6 +1976,11 @@
           "openrouter_fallback": {
             "type": "boolean",
             "default": true
+          },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
           "scopes": {
             "type": "array",
@@ -3115,6 +3170,11 @@
             "type": "boolean",
             "default": true
           },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
           "allow_model_fallback": {
             "type": "boolean",
             "default": true
@@ -3169,6 +3229,11 @@
           "openrouter_fallback": {
             "type": "boolean",
             "default": true
+          },
+          "web_search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
           "allow_model_fallback": {
             "type": "boolean",
@@ -3366,6 +3431,7 @@
               "max_slots",
               "allow_model_fallback",
               "openrouter_fallback",
+              "web_search",
               "scopes",
               "expires_at",
               "enabled",
@@ -7808,7 +7874,8 @@
                     "models",
                     "max_slots",
                     "allow_model_fallback",
-                    "openrouter_fallback"
+                    "openrouter_fallback",
+                    "web_search"
                   ],
                   "properties": {
                     "items": {
@@ -7834,6 +7901,10 @@
                     },
                     "openrouter_fallback": {
                       "type": "boolean"
+                    },
+                    "web_search": {
+                      "type": "boolean",
+                      "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
                     }
                   }
                 }

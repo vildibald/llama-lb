@@ -34,6 +34,8 @@ pub struct Config {
     #[serde(default)]
     pub clients: Clients,
     #[serde(default)]
+    pub web_search: WebSearch,
+    #[serde(default)]
     pub models: Vec<Model>,
     #[serde(default)]
     pub backends: Vec<Backend>,
@@ -280,6 +282,30 @@ impl Default for Retention {
             request_log_days: 14,
             responses: 30,
             stats_days: 90,
+        }
+    }
+}
+
+/// The `web_search` tool of Responses, for backends that do not have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSearch {
+    /// Address of a `SearXNG` instance; unset means no searches.
+    pub url: Option<String>,
+    /// How many results of a search the model gets.
+    pub max_results: u32,
+    pub timeout_secs: u64,
+    /// How many searches one response may take.
+    pub max_searches: u32,
+}
+
+impl Default for WebSearch {
+    fn default() -> Self {
+        Self {
+            url: None,
+            max_results: 5,
+            timeout_secs: 10,
+            max_searches: 10,
         }
     }
 }
@@ -669,6 +695,8 @@ impl Scope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+// Every one is a switch of its own in the config.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ApiKey {
     pub id: String,
     #[serde(default)]
@@ -685,6 +713,9 @@ pub struct ApiKey {
     pub openrouter_model: Option<String>,
     #[serde(default = "yes")]
     pub openrouter_fallback: bool,
+    /// Whether the key's queries may go to a search engine.
+    #[serde(default)]
+    pub web_search: bool,
     /// Whether another local model may serve the key's requests.
     #[serde(default = "yes")]
     pub allow_model_fallback: bool,
@@ -740,6 +771,10 @@ impl ApiKey {
             && self
                 .limits()
                 .is_none_or(|limits| limits.openrouter_fallback)
+    }
+
+    pub fn may_search_web(&self) -> bool {
+        self.web_search && self.limits().is_none_or(|limits| limits.web_search)
     }
 
     pub fn openrouter_account(&self) -> Option<&String> {
@@ -807,6 +842,8 @@ pub struct Limits {
     #[serde(default = "yes")]
     pub openrouter_fallback: bool,
     #[serde(default)]
+    pub web_search: bool,
+    #[serde(default)]
     pub openrouter_account: Option<String>,
     #[serde(default)]
     pub openrouter_model: Option<String>,
@@ -819,6 +856,7 @@ impl Default for Limits {
             max_slots: None,
             allow_model_fallback: true,
             openrouter_fallback: true,
+            web_search: false,
             openrouter_account: None,
             openrouter_model: None,
         }

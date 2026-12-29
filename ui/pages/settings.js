@@ -43,6 +43,16 @@ const sections = (accounts, models) => [
     ],
   },
   {
+    id: "web_search",
+    title: "Web search",
+    fields: [
+      { name: "url", label: "Address of SearXNG", type: "text", placeholder: "http://10.0.0.5:8080", hint: "Its JSON format has to be turned on. Only API keys with web search may use it. Empty: no searches." },
+      { name: "max_results", label: "Results for the model", type: "number", min: 1, hint: "Of one search." },
+      { name: "timeout_secs", label: "Timeout in seconds", type: "number", min: 1 },
+      { name: "max_searches", label: "Searches for one response", type: "number", min: 1 },
+    ],
+  },
+  {
     id: "openrouter",
     title: "OpenRouter",
     fields: [

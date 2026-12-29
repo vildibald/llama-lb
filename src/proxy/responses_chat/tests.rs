@@ -1,4 +1,9 @@
-use std::convert::Infallible;
+use std::{
+    collections::VecDeque,
+    convert::Infallible,
+    future::ready,
+    sync::{Arc, Mutex},
+};
 
 use super::*;
 use serde_json::json;
@@ -8,11 +13,13 @@ fn object(value: &Value) -> Map<String, Value> {
 }
 
 fn chat(request: &Value) -> Value {
-    to_chat(request.as_object().unwrap()).unwrap().into()
+    to_chat(request.as_object().unwrap(), Ok(()))
+        .unwrap()
+        .into()
 }
 
 fn refusal(request: &Value) -> String {
-    to_chat(request.as_object().unwrap())
+    to_chat(request.as_object().unwrap(), Err(NO_SEARCH_ENGINE))
         .unwrap_err()
         .to_string()
 }
@@ -42,12 +49,95 @@ async fn translated(bytes: &[u8], size: usize) -> Vec<Value> {
 }
 
 async fn translated_for(request: &Map<String, Value>, bytes: &[u8], size: usize) -> Vec<Value> {
+    let gateway = Scripted::default();
+    events_of(request, stream_response(bytes, size), gateway).await
+}
+
+/// The answer of an engine that arrives in pieces of a size.
+fn stream_response(bytes: &[u8], size: usize) -> reqwest::Response {
     let pieces: Vec<_> = bytes
         .chunks(size)
         .map(|piece| Ok::<_, Infallible>(Bytes::copy_from_slice(piece)))
         .collect();
-    let answer = Answer::new(request);
-    let out: Vec<_> = events(stream::iter(pieces), answer).collect().await;
+    let body = reqwest::Body::wrap_stream(stream::iter(pieces));
+    let response = axum::http::Response::builder().header("content-type", "text/event-stream");
+    response.body(body).unwrap().into()
+}
+
+fn whole_response(status: u16, answer: &Value) -> reqwest::Response {
+    let response = axum::http::Response::builder().status(status);
+    response.body(answer.to_string()).unwrap().into()
+}
+
+/// A query and its domains.
+type Search = (String, Vec<String>);
+
+/// Plays the engine after the first answer, and the search engine.
+#[derive(Clone, Default)]
+struct Scripted {
+    answers: Arc<Mutex<VecDeque<reqwest::Response>>>,
+    /// The chats it was asked.
+    asked: Arc<Mutex<Vec<Value>>>,
+    searched: Arc<Mutex<Vec<Search>>>,
+}
+
+impl Scripted {
+    fn new(answers: impl IntoIterator<Item = reqwest::Response>) -> Self {
+        Self {
+            answers: Arc::new(Mutex::new(answers.into_iter().collect())),
+            ..Self::default()
+        }
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn queries(&self) -> Vec<String> {
+        let searched = self.searched.lock().unwrap();
+        searched.iter().map(|(query, _)| query.clone()).collect()
+    }
+}
+
+impl Gateway for Scripted {
+    fn ask(
+        &self,
+        chat: Map<String, Value>,
+    ) -> impl Future<Output = Result<reqwest::Response, SendError>> + Send {
+        self.asked.lock().unwrap().push(chat.into());
+        let answer = self.answers.lock().unwrap().pop_front();
+        ready(answer.ok_or(SendError::TimedOut))
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        domains: &[String],
+    ) -> impl Future<Output = Option<Vec<Value>>> + Send {
+        let search = (query.to_owned(), domains.to_vec());
+        self.searched.lock().unwrap().push(search);
+        ready((query != "broken").then(|| vec![page(query)]))
+    }
+
+    fn max_searches(&self) -> usize {
+        3
+    }
+}
+
+fn page(query: &str) -> Value {
+    json!({
+        "type": "text_result", "url": format!("https://{query}.example/"),
+        "title": format!("About {query}"), "snippet": "Text",
+    })
+}
+
+async fn events_of(
+    request: &Map<String, Value>,
+    upstream: reqwest::Response,
+    gateway: Scripted,
+) -> Vec<Value> {
+    let rounds = Rounds::new(request, gateway);
+    let out: Vec<_> = events(upstream, rounds).collect().await;
     let mut splitter = Splitter::default();
     let mut events = Vec::new();
     for bytes in out {
@@ -449,11 +539,13 @@ fn translates_whole_answers() {
         "usage": {"prompt_tokens": 1, "completion_tokens": 2},
         "timings": {"prompt_n": 1},
     });
-    let response = answer().whole(&completion).unwrap();
+    let mut events = answer().whole(&completion).unwrap();
+    let last = events.pop().unwrap();
+    assert_eq!(last["timings"]["prompt_n"], 1);
+    let response = &last["response"];
     assert_eq!(response["object"], "response");
     assert_eq!(response["status"], "completed");
     assert_eq!(response["temperature"], 0);
-    assert_eq!(response["timings"]["prompt_n"], 1);
     let output = response["output"].as_array().unwrap();
     let kinds: Vec<_> = output
         .iter()
@@ -587,4 +679,421 @@ async fn recognises_the_tools_in_the_answer() {
     );
     assert_eq!(of_first[1]["delta"], "a\nb");
     assert_eq!(of_first[2]["input"], "a\nb");
+}
+
+/// The chunks of a round in which the model searches, after some reasoning.
+fn searching(queries: &[&str]) -> Vec<u8> {
+    let calls = queries.iter().enumerate().map(|(i, query)| {
+        let arguments = json!({"query": query}).to_string();
+        json!({"index": i, "id": format!("c{i}"), "function": {"name": "web_search", "arguments": arguments}})
+    });
+    let calls: Vec<_> = calls.collect();
+    rounded(&[
+        chunk(&json!({"reasoning_content": "Hm."})),
+        chunk(&json!({"tool_calls": calls})),
+        finish("tool_calls"),
+    ])
+}
+
+fn answering(text: &str) -> Vec<u8> {
+    rounded(&[chunk(&json!({"content": text})), finish("stop")])
+}
+
+/// Adds the numbers and the end that every completion has.
+fn rounded(chunks: &[Value]) -> Vec<u8> {
+    let last = json!({
+        "choices": [],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 5}},
+        "timings": {
+            "prompt_n": 95, "prompt_ms": 50.0, "prompt_per_second": 1900.0,
+            "predicted_n": 10, "predicted_ms": 100.0, "predicted_per_second": 100.0,
+        },
+    });
+    let mut bytes = stream_of(&[chunks, &[last]].concat());
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    bytes
+}
+
+fn streams(rounds: &[Vec<u8>]) -> Scripted {
+    Scripted::new(rounds.iter().map(|bytes| stream_response(bytes, 11)))
+}
+
+fn search_request(more: &Value) -> Map<String, Value> {
+    let mut request = object(
+        &json!({"model": "model-a", "input": "hi", "stream": true, "tools": [{"type": "web_search"}]}),
+    );
+    request.extend(object(more));
+    request
+}
+
+/// Runs a streamed response whose first round is the first of `rounds`.
+async fn searched(request: &Map<String, Value>, rounds: &[Vec<u8>]) -> (Vec<Value>, Scripted) {
+    let gateway = streams(&rounds[1..]);
+    let first = stream_response(&rounds[0], 11);
+    let events = events_of(request, first, gateway.clone()).await;
+    (events, gateway)
+}
+
+fn statuses(output: &Value) -> Vec<(&str, &str)> {
+    let items = output.as_array().unwrap().iter();
+    items
+        .map(|item| {
+            (
+                item["type"].as_str().unwrap(),
+                item["status"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn offers_the_web_search_as_a_function() {
+    let chat = chat(&json!({
+        "input": "hi",
+        "tools": [{
+            "type": "web_search_preview", "search_context_size": "low", "filters": null,
+            "user_location": {"type": "approximate", "city": "Bratislava", "country": "SK", "region": null},
+        }],
+        "tool_choice": {"type": "web_search_preview"},
+    }));
+    let function = &chat["tools"][0]["function"];
+    assert_eq!(function["name"], "web_search");
+    assert_eq!(function["parameters"]["required"], json!(["query"]));
+    let description = function["description"].as_str().unwrap();
+    assert!(description.ends_with("The user is in Bratislava, SK."));
+    assert_eq!(chat["tool_choice"]["function"]["name"], "web_search");
+}
+
+#[test]
+fn refuses_searches_that_would_do_something_else() {
+    let filtered = |filters: Value| json!({"input": "hi", "tools": [{"type": "web_search", "filters": filters}]});
+    let function = json!({"type": "function", "name": "web_search"});
+    for (request, expected) in [
+        (
+            filtered(json!({"blocked_domains": ["a.org"]})),
+            "filters.blocked_domains",
+        ),
+        (
+            filtered(json!({"allowed_domains": ["a.org secret"]})),
+            "is no domain",
+        ),
+        (filtered(json!({"allowed_domains": [""]})), "is no domain"),
+        (
+            json!({"input": "hi", "tools": [{"type": "web_search"}, function]}),
+            "two tools",
+        ),
+        (
+            json!({"input": "hi", "tool_choice": {"type": "web_search"}}),
+            "there is no tool",
+        ),
+    ] {
+        let error = to_chat(request.as_object().unwrap(), Ok(())).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn tells_the_model_what_earlier_searches_found() {
+    let search = |id: &str, more: Value| {
+        let mut item = json!({"type": "web_search_call", "id": id, "status": "completed", "action": {"type": "search", "query": id}});
+        item.as_object_mut().unwrap().extend(object(&more));
+        item
+    };
+    let messages = messages(&json!([
+        {"role": "user", "content": "hi"},
+        search("a", json!({"results": [page("x"), page("y")]})),
+        search("b", json!({"results": []})),
+        search("c", json!({})),
+        search("d", json!({"status": "failed"})),
+        search("e", json!({"status": "incomplete"})),
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Hm."}]},
+        {"role": "assistant", "content": "Yes."},
+        // Not from here: it has no id, and another action.
+        {"type": "web_search_call", "status": "completed", "action": {"type": "open_page", "url": "https://z.example"}},
+        {"type": "function_call", "call_id": "f", "name": "read", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "f", "output": "text"},
+    ]));
+    let messages = messages.as_array().unwrap();
+    let roles: Vec<_> = messages
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "assistant",
+            "tool",
+            "tool"
+        ]
+    );
+    assert_eq!(messages[1]["tool_calls"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        messages[1]["tool_calls"][0]["function"],
+        json!({"name": "web_search", "arguments": "{\"query\":\"a\"}"})
+    );
+    let contents: Vec<_> = messages[2..7]
+        .iter()
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        contents,
+        [
+            "1. About x\nhttps://x.example/\nText\n\n2. About y\nhttps://y.example/\nText",
+            "Nothing was found.",
+            "The results are no longer available.",
+            "The search failed.",
+            "This search was not run. Answer with what is known.",
+        ]
+    );
+    assert_eq!(messages[7]["reasoning_content"], "Hm.");
+    assert_eq!(messages[7]["content"], "Yes.");
+    let calls = messages[7]["tool_calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["id"], messages[8]["tool_call_id"]);
+    assert_eq!(messages[9]["tool_call_id"], "f");
+}
+
+#[tokio::test]
+async fn searches_until_the_model_answers() {
+    let request = search_request(&json!({
+        "tool_choice": "required", "include": ["web_search_call.action.sources"],
+        "tools": [{"type": "web_search", "filters": {"allowed_domains": ["Example"]}}],
+    }));
+    let text = "Žltá: [here](https://a.example), not https://a.example/b.";
+    let (events, gateway) = searched(
+        &request,
+        &[searching(&["a"]), searching(&["b"]), answering(text)],
+    )
+    .await;
+    let of_search: Vec<_> = events
+        .iter()
+        .filter(|event| event["output_index"] == 1)
+        .cloned()
+        .collect();
+    assert_eq!(
+        kinds(&of_search),
+        [
+            "output_item.added",
+            "web_search_call.in_progress",
+            "web_search_call.searching",
+            "web_search_call.completed",
+            "output_item.done",
+        ]
+    );
+    let created = events.iter().filter(|e| e["type"] == "response.created");
+    assert_eq!(created.count(), 1);
+
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    let response = &last["response"];
+    let output = &response["output"];
+    assert_eq!(
+        statuses(output),
+        [
+            ("reasoning", "completed"),
+            ("web_search_call", "completed"),
+            ("reasoning", "completed"),
+            ("web_search_call", "completed"),
+            ("message", "completed"),
+        ]
+    );
+    assert_eq!(output[1]["results"], json!([page("a")]));
+    assert_eq!(
+        output[1]["action"],
+        json!({"type": "search", "query": "a", "sources": [{"type": "url", "url": "https://a.example/"}]})
+    );
+    let citation = json!({
+        "type": "url_citation", "start_index": 6, "end_index": 31,
+        "url": "https://a.example/", "title": "About a",
+    });
+    assert_eq!(output[4]["content"][0]["annotations"], json!([citation]));
+    let added = events
+        .iter()
+        .find(|e| e["type"] == "response.output_text.annotation.added");
+    assert_eq!(added.unwrap()["annotation"], citation);
+    crate::proxy::responses::output_to_response_input_items(output.as_array().unwrap()).unwrap();
+
+    assert_eq!(response["usage"]["input_tokens"], 300);
+    assert_eq!(response["usage"]["output_tokens"], 30);
+    assert_eq!(
+        response["usage"]["input_tokens_details"]["cached_tokens"],
+        15
+    );
+    assert_eq!(last["timings"]["predicted_n"], 30);
+    assert_eq!(last["timings"]["predicted_per_second"], 100.0);
+
+    let domains = vec!["example".to_owned()];
+    assert_eq!(
+        *gateway.searched.lock().unwrap(),
+        [("a".to_owned(), domains.clone()), ("b".to_owned(), domains)]
+    );
+    let asked = gateway.asked();
+    assert_eq!(asked.len(), 2);
+    // It was forced to search once, but not for ever.
+    assert_eq!(asked[0]["tool_choice"], "auto");
+    assert_eq!(asked[0]["messages"][0]["content"], "hi");
+    assert_eq!(asked[0]["messages"][1]["reasoning_content"], "Hm.");
+    assert_eq!(
+        asked[0]["messages"][2]["tool_call_id"],
+        asked[0]["messages"][1]["tool_calls"][0]["id"]
+    );
+    assert_eq!(asked[1]["messages"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn stops_searching_at_the_limit() {
+    let request = search_request(&json!({"max_tool_calls": 1}));
+    let rounds = [searching(&["a", "b"]), searching(&["c"])];
+    let (events, gateway) = searched(&request, &rounds).await;
+    assert_eq!(gateway.queries(), ["a"]);
+    // The model is told, but does not listen.
+    let asked = gateway.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["tool_choice"], "none");
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    assert_eq!(
+        statuses(&last["response"]["output"]),
+        [
+            ("reasoning", "completed"),
+            ("web_search_call", "completed"),
+            ("web_search_call", "incomplete"),
+            ("reasoning", "completed"),
+            ("web_search_call", "incomplete"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_limit_of_the_gateway_applies_too() {
+    let request = search_request(&json!({"max_tool_calls": 100}));
+    let rounds = [searching(&["a", "b", "c", "d"]), answering("Yes.")];
+    let (_, gateway) = searched(&request, &rounds).await;
+    assert_eq!(gateway.queries(), ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn a_failed_search_is_told_to_the_model() {
+    let rounds = [searching(&["broken"]), answering("No idea.")];
+    let (events, gateway) = searched(&search_request(&json!({})), &rounds).await;
+    assert_eq!(
+        gateway.asked()[0]["messages"][2]["content"],
+        "The search failed."
+    );
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    assert_eq!(last["response"]["output"][1]["status"], "failed");
+}
+
+#[tokio::test]
+async fn calls_of_the_client_end_the_response_after_the_search() {
+    let request = search_request(
+        &json!({"tools": [{"type": "web_search"}, {"type": "function", "name": "read"}]}),
+    );
+    let call = |i: u64, name: &str, arguments: &str| json!({"index": i, "id": format!("c{i}"), "function": {"name": name, "arguments": arguments}});
+    let round = rounded(&[
+        chunk(
+            &json!({"tool_calls": [call(0, "read", "{}"), call(1, "web_search", "{\"query\":\"a\"}")]}),
+        ),
+        finish("tool_calls"),
+    ]);
+    let (events, gateway) = searched(&request, &[round]).await;
+    assert_eq!(gateway.queries(), ["a"]);
+    assert_eq!(gateway.asked(), Vec::<Value>::new());
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    let output = last["response"]["output"].as_array().unwrap();
+    assert_eq!(output[0]["call_id"], "c0");
+    assert_eq!(output[1]["results"], json!([page("a")]));
+    assert_eq!(last["response"]["usage"]["input_tokens"], 100);
+
+    // The model gets both results in the next request.
+    let mut input = output.clone();
+    input.push(json!({"type": "function_call_output", "call_id": "c0", "output": "text"}));
+    let messages = messages(&input.into());
+    assert_eq!(messages[0]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(messages[1]["tool_call_id"], output[1]["id"]);
+    assert_eq!(messages[2]["content"], "text");
+}
+
+#[tokio::test]
+async fn searches_of_a_turn_that_was_cut_off_are_not_run() {
+    let call = |i: u64, arguments: &str| json!({"index": i, "function": {"name": "web_search", "arguments": arguments}});
+    let calls = [call(0, "{\"query\":\"a\"}"), call(1, "{\"que")];
+    let round = rounded(&[chunk(&json!({"tool_calls": calls})), finish("length")]);
+    let (events, gateway) = searched(&search_request(&json!({})), &[round]).await;
+    assert_eq!(gateway.queries(), Vec::<String>::new());
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.incomplete");
+    let output = &last["response"]["output"];
+    for (i, query) in ["a", ""].into_iter().enumerate() {
+        assert_eq!(output[i]["status"], "incomplete");
+        assert_eq!(output[i]["action"]["query"], query);
+    }
+}
+
+#[tokio::test]
+async fn a_backend_that_fails_after_the_search_ends_the_stream() {
+    let first = || stream_response(&searching(&["a"]), 11);
+    let refusal = json!({"error": {"message": "the context is too small"}});
+    for (gateway, expected) in [
+        (Scripted::default(), "the backend failed after a web search"),
+        (
+            Scripted::new([whole_response(400, &refusal)]),
+            "the context is too small",
+        ),
+        (
+            Scripted::new([whole_response(500, &json!("?"))]),
+            "the backend answered 500 Internal Server Error after a web search",
+        ),
+    ] {
+        let events = events_of(&search_request(&json!({})), first(), gateway).await;
+        let last = events.last().unwrap();
+        assert_eq!(last["type"], "response.failed");
+        assert_eq!(last["response"]["error"]["message"], expected);
+        assert_eq!(last["response"]["output"][1]["status"], "completed");
+    }
+}
+
+#[tokio::test]
+async fn searches_for_whole_answers() {
+    let completion = |message: Value| {
+        json!({
+            "choices": [{"finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+        })
+    };
+    let call = json!({"id": "c", "function": {"name": "web_search", "arguments": "a"}});
+    let first = || {
+        whole_response(
+            200,
+            &completion(json!({"content": null, "tool_calls": [call]})),
+        )
+    };
+    let request = search_request(&json!({"stream": false}));
+
+    let second = whole_response(200, &completion(json!({"content": "Yes."})));
+    let gateway = Scripted::new([second]);
+    let response = from_chat(first(), &request, gateway.clone()).await.unwrap();
+    let response: Value = response.json().await.unwrap();
+    assert_eq!(gateway.queries(), ["a"]);
+    assert_eq!(
+        statuses(&response["output"]),
+        [("web_search_call", "completed"), ("message", "completed")]
+    );
+    assert_eq!(response["usage"]["total_tokens"], 220);
+
+    // Nothing has reached the client, so it can get the error, and another backend can be tried.
+    let refusal = Scripted::new([whole_response(400, &json!({"error": {}}))]);
+    let response = from_chat(first(), &request, refusal).await.unwrap();
+    assert_eq!(response.status(), 400);
+    let error = from_chat(first(), &request, Scripted::default()).await;
+    assert!(matches!(error, Err(SendError::TimedOut)));
 }

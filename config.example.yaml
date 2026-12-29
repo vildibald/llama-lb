@@ -51,6 +51,12 @@ retention:
 # clients:
 #   main_model: model-a            # default model in setups of opencode and omp; default: the first the key may use
 
+# web_search:                      # the web_search tool of Responses, see docs/responses.md; only for keys with web_search: true
+#   url: http://10.0.0.5:8080      # a SearXNG with "json" in search.formats of its settings.yml
+#   max_results: 5                 # results of one search that the model gets
+#   timeout_secs: 10
+#   max_searches: 10               # for one response
+
 models:
   - name: model-a                  # the name clients send in "model"
     aliases: [qwen, default]
@@ -126,6 +132,7 @@ openrouter:
 #     openrouter_account: personal
 #     openrouter_model: openai/gpt-5   # overrides the account's default
 #     openrouter_fallback: true
+#     web_search: false             # whether its queries may go to the search engine
 #     allow_model_fallback: true   # may be served by another local model
 #     max_slots: 2                  # how many local slots the key may hold at once; unset: no limit
 #     scopes: [chat, responses]     # also: images, videos, comfyui, mcp; default: ["*"]

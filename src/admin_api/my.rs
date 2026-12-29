@@ -57,6 +57,7 @@ pub async fn list(
                 max_slots: key.max_slots.map(i64::from),
                 allow_model_fallback: key.allow_model_fallback,
                 openrouter_fallback: key.openrouter_fallback,
+                web_search: key.web_search,
                 scopes: key.scopes,
                 expires_at: key.expires_at,
                 enabled: key.enabled,
@@ -78,6 +79,7 @@ pub async fn list(
         max_slots: limits.and_then(|limits| limits.max_slots).map(i64::from),
         allow_model_fallback: limits.is_none_or(|limits| limits.allow_model_fallback),
         openrouter_fallback: limits.is_none_or(|limits| limits.openrouter_fallback),
+        web_search: limits.is_none_or(|limits| limits.web_search),
     }))
 }
 

@@ -311,6 +311,8 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/openrouter/personal", json!({"api_key": null}), 422),
         ("/settings", json!({"routing": {"max_attempts": 0}}), 422),
         ("/settings", json!({"routing": 1}), 400),
+        ("/settings", json!({"web_search": {"url": "10.0.0.5"}}), 422),
+        ("/settings", json!({"web_search": {"max_searches": 0}}), 422),
         ("/settings", json!({"security": {}}), 404),
         ("/settings", json!({"openrouter": {"accounts": []}}), 400),
         ("/keys/laptop", json!({"models": ["nope"]}), 404),
@@ -425,6 +427,27 @@ async fn settings_are_changed_and_reset_by_field() {
     assert_eq!(settings["routing"]["queue_wait_ms"], 5);
     assert_eq!(admin.post(reset, Value::Null).await.0, 204);
     assert_eq!(admin.get("/settings").await["routing"]["queue_wait_ms"], 0);
+}
+
+#[tokio::test]
+async fn the_web_search_can_be_set_up() {
+    let admin = Admin::start().await;
+    let search = async || admin.get("/settings").await["web_search"].take();
+    let before = search().await;
+    assert_eq!(before["url"], Value::Null);
+    let patch = json!({"web_search": {"url": "http://10.0.0.5:8080", "max_results": 3}});
+    assert_eq!(admin.patch("/settings", patch).await, 204);
+    let changed = search().await;
+    assert_eq!(changed["url"], "http://10.0.0.5:8080");
+    assert_eq!(
+        (&changed["max_results"], &changed["timeout_secs"]),
+        (&json!(3), &json!(10))
+    );
+    let (status, _) = admin
+        .post("/settings/reset?section=web_search", Value::Null)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(search().await, before);
 }
 
 #[tokio::test]
@@ -1233,6 +1256,16 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
         let mut keys = snapshot.config().api_keys.iter();
         keys.find(|key| key.id == "bob-phone").cloned().unwrap()
     };
+    // Both the key and its user have to allow searches.
+    assert!(!of_bob().may_search_web());
+    let search = json!({"web_search": true});
+    let own = as_user(&admin, &token, Method::PATCH, path, search.clone()).await;
+    assert_eq!(own.0, 204);
+    assert!(!of_bob().may_search_web());
+    assert_eq!(admin.patch(&users, search).await, 204);
+    assert!(of_bob().may_search_web());
+    let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(mine["web_search"], true);
     let held = of_bob();
     assert!(!held.may_fall_back() && !held.may_use_openrouter());
     assert_eq!(held.openrouter_account().unwrap(), "personal");

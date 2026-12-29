@@ -125,6 +125,8 @@ pub struct ListOwnKeysResponse {
     pub max_slots: Option<i64>,
     pub allow_model_fallback: bool,
     pub openrouter_fallback: bool,
+    /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
+    pub web_search: bool,
 }
 
 /// One of one's own API keys.
@@ -136,6 +138,8 @@ pub struct OwnApiKeyEntry {
     pub max_slots: Option<i64>,
     pub allow_model_fallback: bool,
     pub openrouter_fallback: bool,
+    /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
+    pub web_search: bool,
     /// The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys.
     pub scopes: Vec<crate::config::Scope>,
     /// Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future.
@@ -275,6 +279,8 @@ pub struct ApiKey {
     pub openrouter_account: Option<String>,
     pub openrouter_model: Option<String>,
     pub openrouter_fallback: bool,
+    /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
+    pub web_search: bool,
     pub allow_model_fallback: bool,
     /// How many local slots the key may hold at once; null means no limit.
     pub max_slots: Option<i64>,
@@ -319,6 +325,8 @@ pub struct User {
     pub openrouter_account: Option<String>,
     pub openrouter_model: Option<String>,
     pub openrouter_fallback: bool,
+    /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
+    pub web_search: bool,
     pub allow_model_fallback: bool,
     /// How many local slots all keys of the user may hold together; null means no limit.
     pub max_slots: Option<i64>,

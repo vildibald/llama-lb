@@ -36,18 +36,21 @@ const OWN_FIELDS: [&str; 20] = [
     "service_tier",
     "safety_identifier",
     "prompt_cache_retention",
-    // Only limits the tools of the provider.
+    // Limits the web searches.
     "max_tool_calls",
     "context_management",
 ];
 
 /// Translates a request without state. Other fields, like `temperature` and those of single engines,
-/// are passed on.
+/// are passed on. `search` tells why the web cannot be searched, if so.
 ///
 /// # Errors
 ///
 /// For everything that would be lost otherwise.
-pub fn to_chat(request: &Map<String, Value>) -> Result<Map<String, Value>> {
+pub fn to_chat(
+    request: &Map<String, Value>,
+    search: std::result::Result<(), &str>,
+) -> Result<Map<String, Value>> {
     if present(request, "context_management").is_some() {
         return unsupported("`context_management` is not supported");
     }
@@ -77,7 +80,7 @@ pub fn to_chat(request: &Map<String, Value>) -> Result<Map<String, Value>> {
         chat.insert("response_format".to_owned(), format);
     }
     logprobs(request, &mut chat);
-    tools(request, &mut chat)?;
+    tools(request, search, &mut chat)?;
     tool_names::fill_in(&mut chat);
     Ok(chat)
 }
@@ -121,22 +124,31 @@ fn logprobs(request: &Map<String, Value>, chat: &mut Map<String, Value>) {
     }
 }
 
-fn tools(request: &Map<String, Value>, chat: &mut Map<String, Value>) -> Result<()> {
+fn tools(
+    request: &Map<String, Value>,
+    search: std::result::Result<(), &str>,
+    chat: &mut Map<String, Value>,
+) -> Result<()> {
     let mut functions = match present(request, "tools") {
         None => Vec::new(),
-        Some(Value::Array(tools)) => tools::functions(tools)?.0,
+        Some(Value::Array(tools)) => tools::functions(tools, search)?.list,
         Some(_) => return unsupported("`tools` must be an array"),
     };
     let choice = match present(request, "tool_choice") {
         None => None,
         Some(choice @ Value::String(_)) => Some(choice.clone()),
+        Some(choice) if tools::is_web_search(choice) => {
+            let allowed = json!({"tools": [choice]});
+            let name = allowed_names(&allowed, &functions)?.pop();
+            Some(json!({"type": "function", "function": {"name": name}}))
+        }
         Some(choice) => match choice["type"].as_str() {
             Some("function" | "custom") => {
                 let name = named(choice, "tool_choice")?;
                 Some(json!({"type": "function", "function": {"name": name}}))
             }
             Some("allowed_tools") => {
-                let allowed = allowed(choice, &functions)?;
+                let allowed = allowed_names(choice, &functions)?;
                 functions.retain(|function| allowed.contains(&function["function"]["name"]));
                 Some(choice.get("mode").cloned().unwrap_or_else(|| "auto".into()))
             }
@@ -172,14 +184,18 @@ fn named(value: &Value, at: &str) -> Result<String> {
 }
 
 /// The names of the functions that the choice leaves to the model.
-fn allowed(choice: &Value, functions: &[Value]) -> Result<Vec<Value>> {
+fn allowed_names(choice: &Value, functions: &[Value]) -> Result<Vec<Value>> {
     let Some(tools) = choice["tools"].as_array() else {
         return unsupported("`tool_choice.tools` must be an array");
     };
     tools
         .iter()
         .map(|tool| {
-            let name = Value::from(named(tool, "tool_choice.tools")?);
+            let name = Value::from(if tools::is_web_search(tool) {
+                tools::WEB_SEARCH.to_owned()
+            } else {
+                named(tool, "tool_choice.tools")?
+            });
             if !functions.iter().any(|f| f["function"]["name"] == name) {
                 return unsupported(format!("`tool_choice.tools`: there is no tool {name}"));
             }
@@ -194,9 +210,39 @@ struct Turn {
     reasoning: String,
     content: String,
     calls: Vec<Value>,
+    /// The results of calls that did not go to the client.
+    results: Vec<Value>,
 }
 
 impl Turn {
+    /// Whether text that follows belongs to the next turn.
+    const fn is_over(&self) -> bool {
+        if self.calls.is_empty() {
+            !self.content.is_empty()
+        } else {
+            // Calls of the client still wait for their results.
+            self.calls.len() == self.results.len()
+        }
+    }
+
+    /// Adds the `i`th item, which is a search that did not go to the client.
+    fn add_search(&mut self, item: &Value, i: usize) {
+        // Some clients leave the id out.
+        let id = item["id"].as_str();
+        let id = id.map_or_else(|| format!("ws_{i}"), str::to_owned);
+        self.calls.push(json!({
+            "id": id,
+            "type": "function",
+            "function": {
+                "name": tools::WEB_SEARCH,
+                "arguments": tools::search_arguments(searched(&item["action"])),
+            },
+        }));
+        self.results.push(json!({
+            "role": "tool", "tool_call_id": id, "content": search_results(item),
+        }));
+    }
+
     fn finish(&mut self, messages: &mut Vec<Value>) {
         let turn = std::mem::take(self);
         // Reasoning that led to nothing was cut off.
@@ -214,6 +260,7 @@ impl Turn {
             message.insert("tool_calls".to_owned(), turn.calls.into());
         }
         messages.push(message.into());
+        messages.extend(turn.results);
     }
 }
 
@@ -260,7 +307,7 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                 "assistant" => {
                     let content = plain(&item["content"], &format!("{at}.content"))?;
                     // Text after a call has to stay in front of the result of the call.
-                    if turn.calls.is_empty() && !turn.content.is_empty() {
+                    if turn.is_over() {
                         turn.finish(&mut messages);
                     }
                     add_line(&mut turn.content, &content);
@@ -282,7 +329,7 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                 role => return unsupported(format!("`{at}.role`: unknown role {role:?}")),
             },
             "reasoning" => {
-                if turn.calls.is_empty() && !turn.content.is_empty() {
+                if turn.is_over() {
                     turn.finish(&mut messages);
                 }
                 add_line(&mut turn.reasoning, &reasoning(item));
@@ -298,6 +345,9 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                     "type": "function",
                     "function": {"name": named(item, &at)?, "arguments": arguments},
                 }));
+            }
+            "web_search_call" => {
+                turn.add_search(item, i);
             }
             "function_call_output" | "custom_tool_call_output" => {
                 turn.finish(&mut messages);
@@ -320,6 +370,44 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
         return unsupported("`input` is missing");
     }
     Ok(messages)
+}
+
+/// What a search was for. Pages that a provider opened count too.
+fn searched(action: &Value) -> &str {
+    [
+        &action["query"],
+        &action["queries"][0],
+        &action["url"],
+        &action["pattern"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .unwrap_or_default()
+}
+
+/// What the model gets to know about a search.
+fn search_results(item: &Value) -> String {
+    match item["status"].as_str() {
+        Some("failed") => return "The search failed.".to_owned(),
+        Some("incomplete") => {
+            return "This search was not run. Answer with what is known.".to_owned();
+        }
+        _ => {}
+    }
+    let Some(results) = item["results"].as_array() else {
+        return "The results are no longer available.".to_owned();
+    };
+    if results.is_empty() {
+        return "Nothing was found.".to_owned();
+    }
+    let field = |result: &Value, name: &str| result[name].as_str().unwrap_or_default().to_owned();
+    let results = results.iter().enumerate().map(|(i, result)| {
+        let mut text = format!("{}. {}", i + 1, field(result, "title"));
+        add_line(&mut text, &field(result, "url"));
+        add_line(&mut text, &field(result, "snippet"));
+        text
+    });
+    results.collect::<Vec<_>>().join("\n\n")
 }
 
 /// The text of a reasoning item. What a provider encrypted means nothing to another model.

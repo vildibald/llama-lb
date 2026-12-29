@@ -19,6 +19,7 @@ mod tests;
 mod tool_names;
 mod videos;
 mod wan2gp;
+mod web_search;
 
 pub use mcp::Pictures;
 #[cfg(test)]

@@ -16,7 +16,7 @@ use crate::{
         NewResponseItem, Override, now_ms,
     },
     router::EndpointKind,
-    testing::{KEY, Mock, TestServer, chat, dead_url, eventually},
+    testing::{KEY, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually},
 };
 
 async fn ids(server: &TestServer) -> Vec<String> {
@@ -6763,4 +6763,216 @@ async fn a_translated_request_finds_an_effort_too() {
     let response = server.post("/v1/responses", &body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-llama-lb-effort"], "high");
+}
+
+/// llama-lb with the engine as the only backend, whose key may search the web.
+async fn with_search(
+    engine: &Searcher,
+    web: &SearXng,
+    edit: impl FnOnce(&mut Config),
+) -> TestServer {
+    let (engine, web) = (engine.url(), web.url());
+    TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        c.backends.truncate(1);
+        c.backends[0].base_url = engine;
+        c.web_search.url = Some(web);
+        c.api_keys[0].web_search = true;
+        edit(c);
+    })
+    .await
+}
+
+fn weather(more: &Value) -> Value {
+    let mut body = json!({"model": "model-a", "input": "How is it in Paris?", "tools": [{"type": "web_search"}]});
+    let more = more.as_object().unwrap().clone();
+    body.as_object_mut().unwrap().extend(more);
+    body
+}
+
+/// The kinds of the items, after a check that the answer has a citation.
+fn kinds_of_items(response: &Value) -> Vec<&str> {
+    let output = response["output"].as_array().unwrap();
+    let annotations = &output.last().unwrap()["content"][0]["annotations"];
+    assert_eq!(
+        annotations[0]["url"], "https://weather.example/paris",
+        "{response}"
+    );
+    let kinds = output.iter().map(|item| item["type"].as_str().unwrap());
+    kinds.collect()
+}
+
+#[tokio::test]
+async fn searches_the_web_for_a_response() {
+    let (engine, web) = (Searcher::start().await, SearXng::start().await);
+    let server = with_search(&engine, &web, |_| {}).await;
+    let body = weather(&json!({"store": false}));
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    let whole: Value = response.json().await.unwrap();
+    assert_eq!(kinds_of_items(&whole), ["web_search_call", "message"]);
+    assert_eq!(whole["usage"]["input_tokens"], 20);
+
+    let body = weather(&json!({"store": false, "stream": true}));
+    let events = response_events(server.post("/v1/responses", &body).await).await;
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    assert_eq!(
+        kinds_of_items(&last["response"]),
+        ["web_search_call", "message"]
+    );
+    eventually(|| server.in_flight() == 0).await;
+
+    let requests = engine.requests();
+    assert_eq!(requests.len(), 4);
+    for (path, body) in &requests {
+        assert_eq!(*path, "/v1/chat/completions");
+        assert_eq!(body["model"], "model-a");
+    }
+    let result = requests[3].1["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(result["content"].as_str().unwrap().contains("17 degrees"));
+
+    // The search engine learns nothing but the query.
+    let searches = web.searches();
+    assert_eq!(searches.len(), 2);
+    for (query, headers) in searches {
+        assert_eq!(query.len(), 2);
+        assert_eq!(
+            (&*query["q"], &*query["format"]),
+            ("weather in Paris", "json")
+        );
+        let names: Vec<_> = headers.keys().map(header::HeaderName::as_str).collect();
+        assert_eq!(names, ["accept", "host"]);
+    }
+    let record = server.app.metrics.recent("a1").pop().unwrap();
+    assert_eq!(
+        (record.sample.prompt_tokens, record.sample.completion_tokens),
+        (Some(20), Some(6))
+    );
+}
+
+#[tokio::test]
+async fn the_next_request_knows_what_was_found() {
+    let (engine, web) = (Searcher::start().await, SearXng::start().await);
+    // Its own Responses API knows no searches either.
+    for has_responses in [false, true] {
+        let server = with_search(&engine, &web, |c| {
+            if has_responses {
+                c.backends[0].api.push(Api::Responses);
+            }
+        })
+        .await;
+        for store in [true, false] {
+            let body = weather(&json!({"store": store}));
+            let first = server.post("/v1/responses", &body).await;
+            let first: Value = first.json().await.unwrap();
+            // Without the tool, there is still the history.
+            let mut body = json!({"model": "model-a", "input": "And tomorrow?", "store": store});
+            if store {
+                body["previous_response_id"] = first["id"].clone();
+            } else {
+                let mut input = first["output"].as_array().unwrap().clone();
+                input.push(json!({"role": "user", "content": "And tomorrow?"}));
+                body["input"] = input.into();
+            }
+            let response = server.post("/v1/responses", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let second: Value = response.json().await.unwrap();
+            assert_eq!(kinds_of_items(&second), ["message"]);
+            let (path, body) = engine.requests().pop().unwrap();
+            assert_eq!(path, "/v1/chat/completions");
+            let messages = body["messages"].as_array().unwrap();
+            let result = messages.iter().find(|m| m["role"] == "tool").unwrap();
+            assert!(result["content"].as_str().unwrap().contains("17 degrees"));
+            assert_eq!(messages.last().unwrap()["content"], "And tomorrow?");
+        }
+    }
+}
+
+#[tokio::test]
+async fn searches_only_if_it_is_set_up_and_allowed() {
+    let (engine, web) = (Searcher::start().await, SearXng::start().await);
+    for (is_set_up, expected) in [(false, "search engine"), (true, "API key")] {
+        let forbid = |c: &mut Config| {
+            c.api_keys[0].web_search = !is_set_up;
+            if !is_set_up {
+                c.web_search.url = None;
+            }
+        };
+        let server = with_search(&engine, &web, forbid).await;
+        let response = server.post("/v1/responses", &weather(&json!({}))).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(engine.requests().len(), 0);
+    }
+    // An engine with a Responses API may have a search of its own.
+    let server = with_search(&engine, &web, |c| {
+        c.api_keys[0].web_search = false;
+        c.backends[0].api.push(Api::Responses);
+    })
+    .await;
+    let body = weather(&json!({"store": false}));
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (path, body) = engine.requests().pop().unwrap();
+    assert_eq!(path, "/v1/responses");
+    assert_eq!(body["tools"], json!([{"type": "web_search"}]));
+    assert_eq!(web.searches().len(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_search_does_not_fail_the_response() {
+    let (engine, web) = (Searcher::start().await, SearXng::start().await);
+    let server = with_search(&engine, &web, |c| c.web_search.timeout_secs = 1).await;
+    for is_silent in [false, true] {
+        web.status(StatusCode::FORBIDDEN);
+        web.hold(is_silent);
+        let response = server.post("/v1/responses", &weather(&json!({}))).await;
+        let response: Value = response.json().await.unwrap();
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["output"][0]["status"], "failed");
+        assert_eq!(response["output"][1]["type"], "message");
+    }
+}
+
+#[tokio::test]
+async fn a_search_keeps_its_slot_until_it_is_over() {
+    let (engine, web) = (Searcher::start().await, SearXng::start().await);
+    let server = with_search(&engine, &web, |_| {}).await;
+    web.hold(true);
+    let body = weather(&json!({"stream": true}));
+    let mut response = server.post("/v1/responses", &body).await;
+    assert!(response.chunk().await.unwrap().is_some());
+    eventually(|| web.searches().len() == 1).await;
+    assert_eq!(server.in_flight(), 1);
+    // The client leaves.
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+
+    let body = weather(&json!({"background": true, "store": true}));
+    let post = async |path: &str, body: &Value| -> Value {
+        server.post(path, body).await.json().await.unwrap()
+    };
+    let queued = post("/v1/responses", &body).await;
+    let path = format!("/v1/responses/{}", queued["id"].as_str().unwrap());
+    eventually(|| web.searches().len() == 2).await;
+    let cancelled = post(&format!("{path}/cancel"), &json!({})).await;
+    assert_eq!(cancelled["status"], "cancelled");
+    eventually(|| server.in_flight() == 0).await;
+    assert_eq!(engine.requests().len(), 2);
+
+    web.hold(false);
+    let queued = post("/v1/responses", &body).await;
+    let path = format!("/v1/responses/{}", queued["id"].as_str().unwrap());
+    eventually(|| engine.requests().len() == 4 && server.in_flight() == 0).await;
+    let done: Value = server.get(&path).await.json().await.unwrap();
+    assert_eq!(kinds_of_items(&done), ["web_search_call", "message"]);
 }

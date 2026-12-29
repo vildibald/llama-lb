@@ -35,6 +35,7 @@ export function myKeys(main, context) {
       },
       mine.allow_model_fallback && { name: "allow_model_fallback", label: "Model fallback", type: "check", text: "Another local model may answer when the requested one is busy", initial: true },
       mine.openrouter_fallback && { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
+      mine.web_search && { name: "web_search", label: "Web search", type: "check", text: "The web_search tool of Responses may send queries to outside search engines" },
     ].filter(Boolean),
     created,
     more: () => installPanel(),

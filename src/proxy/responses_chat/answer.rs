@@ -4,10 +4,17 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::tools::{self, Tool};
+use super::{
+    citations::{Source, citations, sources},
+    tools::{self, Functions, Tool, ToolKind},
+};
 use crate::{db::now_ms, proxy::forward::new_id};
 
 /// Builds a response from the pieces of a chat completion. An unstreamed one is a single piece.
+///
+/// If the model searches the web, there are several completions, one after the other. When one is
+/// over, [`Answer::is_waiting`] tells that its searches are to be run, and unless the response is
+/// finished after that, the next completion follows.
 pub struct Answer {
     /// The response without what is only known at the end.
     response: Value,
@@ -23,10 +30,84 @@ pub struct Answer {
     calls: Vec<Call>,
     /// What the functions of the chat stand for.
     tools: HashMap<String, Tool>,
+    /// The only domains to search, if there are any.
+    domains: Vec<String>,
+    /// Whether the client wants to know the sources of each search.
+    lists_sources: bool,
+    /// What the model may cite.
+    sources: Vec<Source>,
+    /// Searches to be run, with their places in the output.
+    searches: Vec<(usize, String)>,
+    /// Where the items of this completion begin.
+    first_item: usize,
     finish_reason: Option<String>,
-    usage: Value,
+    usage: Tally,
     /// The engine's own measurements, for the metrics.
-    timings: Value,
+    timings: Tally,
+}
+
+/// Numbers of all completions.
+#[derive(Default)]
+struct Tally {
+    /// Those of the finished completions.
+    before: Value,
+    /// The latest of this completion.
+    current: Value,
+}
+
+impl Tally {
+    fn finish_round(&mut self) {
+        let current = self.current.take();
+        if self.before.is_object() {
+            add(&mut self.before, &current);
+        } else {
+            self.before = current;
+        }
+    }
+
+    fn total(&mut self) -> Value {
+        self.finish_round();
+        self.before.take()
+    }
+}
+
+/// Adds up all numbers. What is only in one of them stays.
+fn add(total: &mut Value, more: &Value) {
+    match (&mut *total, more) {
+        (Value::Object(total), Value::Object(more)) => {
+            for (name, value) in more {
+                add(total.entry(name.clone()).or_insert(Value::Null), value);
+            }
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            *total = match (a.as_u64(), b.as_u64()) {
+                (Some(a), Some(b)) => (a + b).into(),
+                _ => (a.as_f64().unwrap_or(0.0) + b.as_f64().unwrap_or(0.0)).into(),
+            };
+        }
+        (_, Value::Null) => {}
+        (total, more) => total.clone_from(more),
+    }
+}
+
+/// Makes the speeds right again after the numbers were added up.
+fn correct_speeds(timings: &mut Value, latest: &Value) {
+    for kind in ["prompt", "predicted"] {
+        let number = |what: &str| timings[format!("{kind}_{what}")].as_f64();
+        let speed = match (number("n"), number("ms")) {
+            (Some(n), Some(ms)) if ms > 0.0 => Some((n * 1000.0 / ms, ms / n)),
+            _ => None,
+        };
+        for (what, value) in [
+            ("per_second", speed.map(|speed| speed.0)),
+            ("per_token_ms", speed.map(|speed| speed.1)),
+        ] {
+            let name = format!("{kind}_{what}");
+            if !timings[&name].is_null() {
+                timings[&name] = value.map_or_else(|| latest[&name].clone(), Value::from);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,11 +145,11 @@ impl Kind {
         }
     }
 
-    fn part(self, text: &str, logprobs: &[Value]) -> Value {
+    fn part(self, text: &str, annotations: &[Value], logprobs: &[Value]) -> Value {
         match self {
             Self::Reasoning => json!({"type": "reasoning_text", "text": text}),
             Self::Text => {
-                json!({"type": "output_text", "text": text, "annotations": [], "logprobs": logprobs})
+                json!({"type": "output_text", "text": text, "annotations": annotations, "logprobs": logprobs})
             }
             Self::Refusal => json!({"type": "refusal", "refusal": text}),
         }
@@ -86,7 +167,7 @@ impl Kind {
 impl Call {
     /// `written` is the arguments, or the input of a custom tool.
     fn item(&self, id: &Value, status: &str, tool: &Tool, written: &str) -> Value {
-        let (kind, field) = if tool.is_custom {
+        let (kind, field) = if tool.kind == ToolKind::Custom {
             ("custom_tool_call", "input")
         } else {
             ("function_call", "arguments")
@@ -137,8 +218,13 @@ impl Answer {
         });
         let tools = set("tools").and_then(Value::as_array);
         // A request with others was not translated.
-        let tools = tools.and_then(|tools| tools::functions(tools).ok());
-        let tools = tools.map(|(_, tools)| tools).unwrap_or_default();
+        let tools = tools.and_then(|tools| tools::functions(tools, Ok(())).ok());
+        let Functions { tools, domains, .. } = tools.unwrap_or_default();
+        let included = set("include").and_then(Value::as_array);
+        let lists_sources =
+            included.is_some_and(|i| i.iter().any(|i| i == "web_search_call.action.sources"));
+        let history = set("input").and_then(Value::as_array);
+        let history = history.into_iter().flatten();
         Self {
             response,
             sequence: 0,
@@ -148,9 +234,14 @@ impl Answer {
             writing: None,
             calls: Vec::new(),
             tools,
+            domains,
+            lists_sources,
+            sources: history.flat_map(sources).collect(),
+            searches: Vec::new(),
+            first_item: 0,
             finish_reason: None,
-            usage: Value::Null,
-            timings: Value::Null,
+            usage: Tally::default(),
+            timings: Tally::default(),
         }
     }
 
@@ -159,8 +250,23 @@ impl Answer {
         self.is_finished
     }
 
-    /// The response to an unstreamed completion; none if it is no completion.
-    pub fn whole(mut self, completion: &Value) -> Option<Value> {
+    /// Whether the completion is over and there are searches to be run.
+    pub const fn is_waiting(&self) -> bool {
+        !self.searches.is_empty()
+    }
+
+    pub fn may_search(&self) -> bool {
+        self.tools
+            .values()
+            .any(|tool| tool.kind == ToolKind::WebSearch)
+    }
+
+    pub fn domains(&self) -> &[String] {
+        &self.domains
+    }
+
+    /// Takes an unstreamed completion; none if it is none.
+    pub fn whole(&mut self, completion: &Value) -> Option<Vec<Value>> {
         let choice = &completion["choices"][0];
         if !choice["message"].is_object() {
             return None;
@@ -172,21 +278,13 @@ impl Answer {
             "finish_reason": choice["finish_reason"],
         }]);
         self.chunk(&chunk);
-        let mut last = self.end().pop()?;
-        if last["type"] == "response.failed" {
-            return None;
-        }
-        let mut response = last["response"].take();
-        if last["timings"].is_object() {
-            response["timings"] = last["timings"].take();
-        }
-        Some(response)
+        Some(self.end())
     }
 
     /// The events for a chunk of a stream.
     pub fn chunk(&mut self, chunk: &Value) -> Vec<Value> {
         let mut events = Vec::new();
-        if self.is_finished {
+        if self.is_finished || self.is_waiting() {
             return events;
         }
         if !chunk["error"].is_null() {
@@ -196,7 +294,7 @@ impl Answer {
         self.start(chunk, &mut events);
         for (name, kept) in [("usage", &mut self.usage), ("timings", &mut self.timings)] {
             if chunk[name].is_object() {
-                kept.clone_from(&chunk[name]);
+                kept.current.clone_from(&chunk[name]);
             }
         }
         let choice = &chunk["choices"][0];
@@ -234,7 +332,7 @@ impl Answer {
 
     /// The completion is complete.
     pub fn end(&mut self) -> Vec<Value> {
-        if self.is_finished {
+        if self.is_finished || self.is_waiting() {
             return Vec::new();
         }
         if self.calls.iter().any(|call| call.index.is_none()) {
@@ -262,6 +360,13 @@ impl Answer {
         let calls = std::mem::take(&mut self.calls);
         for (i, call) in calls.iter().enumerate() {
             let is_last = i + 1 == calls.len();
+            if reason.is_none()
+                && self.tool(&call.name).kind == ToolKind::WebSearch
+                && let Some(index) = call.index
+            {
+                self.searches.push((index, tools::query(&call.arguments)));
+                continue;
+            }
             self.finish_call(
                 call,
                 if is_last { status } else { "completed" },
@@ -270,8 +375,104 @@ impl Answer {
         }
         self.response["incomplete_details"] =
             reason.map_or(Value::Null, |reason| json!({"reason": reason}));
-        events.push(self.terminal(status));
+        if !self.is_waiting() {
+            events.push(self.terminal(status));
+        }
         events
+    }
+
+    /// Announces the searches that are to be run, and returns what they are for. Only the first
+    /// ones are run, up to the limit.
+    pub fn start_searches(&mut self, limit: usize, events: &mut Vec<Value>) -> Vec<String> {
+        let run = &self.searches[..limit.min(self.searches.len())];
+        let (places, queries): (Vec<_>, Vec<_>) = run.iter().cloned().unzip();
+        for index in places {
+            events.push(self.search_event("searching", index));
+        }
+        queries
+    }
+
+    /// Takes what the searches found, nothing for those that failed. Searches without an outcome
+    /// were not run. The response is finished if the client has to answer calls, or if it is the
+    /// `last` completion.
+    pub fn finish_searches(
+        &mut self,
+        outcomes: Vec<Option<Vec<Value>>>,
+        is_last: bool,
+    ) -> Vec<Value> {
+        let mut events = Vec::new();
+        let mut outcomes = outcomes.into_iter();
+        for (index, query) in std::mem::take(&mut self.searches) {
+            let (status, results) = match outcomes.next() {
+                Some(Some(results)) => ("completed", Some(results)),
+                Some(None) => ("failed", None),
+                None => ("incomplete", None),
+            };
+            if results.is_some() {
+                events.push(self.search_event("completed", index));
+            }
+            self.finish_search(index, &query, status, results, &mut events);
+        }
+        let mut round = self.output[self.first_item..].iter();
+        let is_for_client = round.any(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("function_call" | "custom_tool_call")
+            )
+        });
+        if is_for_client || is_last {
+            events.push(self.terminal("completed"));
+        } else {
+            self.finish_reason = None;
+            self.usage.finish_round();
+            self.finish_timings();
+        }
+        events
+    }
+
+    /// The items of the completion that is over. The next one builds on them.
+    pub fn take_round(&mut self) -> Vec<Value> {
+        let first = std::mem::replace(&mut self.first_item, self.output.len());
+        self.output[first..].to_vec()
+    }
+
+    fn finish_timings(&mut self) {
+        let latest = self.timings.current.clone();
+        let is_first = !self.timings.before.is_object();
+        self.timings.finish_round();
+        // The engine's own numbers are better as long as there is nothing to add.
+        if !is_first && latest.is_object() {
+            correct_speeds(&mut self.timings.before, &latest);
+        }
+    }
+
+    fn search_event(&mut self, state: &str, index: usize) -> Value {
+        let fields = json!({"item_id": self.output[index]["id"], "output_index": index});
+        self.event(&format!("response.web_search_call.{state}"), fields)
+    }
+
+    fn finish_search(
+        &mut self,
+        index: usize,
+        query: &str,
+        status: &str,
+        results: Option<Vec<Value>>,
+        events: &mut Vec<Value>,
+    ) {
+        let mut item = search_item(&self.output[index]["id"], status, query);
+        if let Some(results) = results {
+            if self.lists_sources {
+                let sources = results
+                    .iter()
+                    .map(|r| json!({"type": "url", "url": r["url"]}));
+                item["action"]["sources"] = sources.collect();
+            }
+            // Always, because the next request needs them, also from clients that keep the history
+            // themselves.
+            item["results"] = results.into();
+        }
+        self.sources.extend(sources(&item));
+        self.finish_item(index, &item, events);
     }
 
     /// Ends the response with an error.
@@ -318,10 +519,11 @@ impl Answer {
         self.is_finished = true;
         self.response["status"] = status.into();
         self.response["output"] = std::mem::take(&mut self.output).into();
-        self.response["usage"] = usage(&self.usage);
+        self.response["usage"] = usage(&self.usage.total());
         let mut fields = json!({"response": self.response.take()});
-        if self.timings.is_object() {
-            fields["timings"] = self.timings.take();
+        self.finish_timings();
+        if self.timings.before.is_object() {
+            fields["timings"] = self.timings.before.take();
         }
         self.event(&format!("response.{status}"), fields)
     }
@@ -346,7 +548,7 @@ impl Answer {
         self.tools.get(name).cloned().unwrap_or_else(|| Tool {
             namespace: None,
             name: name.to_owned(),
-            is_custom: false,
+            kind: ToolKind::Function,
         })
     }
 
@@ -367,7 +569,7 @@ impl Answer {
             let id = item["id"].clone();
             let index = self.add_item(&item, events);
             let fields = json!({
-                "item_id": id, "output_index": index, "content_index": 0, "part": kind.part("", &[]),
+                "item_id": id, "output_index": index, "content_index": 0, "part": kind.part("", &[], &[]),
             });
             events.push(self.event("response.content_part.added", fields));
             self.writing = Some(Writing {
@@ -399,8 +601,19 @@ impl Answer {
         };
         let (kind, index) = (writing.kind, writing.index);
         let id = self.output[index]["id"].clone();
-        let part = kind.part(&writing.text, &writing.logprobs);
         let place = json!({"item_id": id, "output_index": index, "content_index": 0});
+        let citations = if kind == Kind::Text {
+            citations(&writing.text, &self.sources)
+        } else {
+            Vec::new()
+        };
+        for (i, citation) in citations.iter().enumerate() {
+            let mut fields = place.clone();
+            fields["annotation_index"] = i.into();
+            fields["annotation"] = citation.clone();
+            events.push(self.event("response.output_text.annotation.added", fields));
+        }
+        let part = kind.part(&writing.text, &citations, &writing.logprobs);
         let mut fields = place.clone();
         let name = if kind == Kind::Refusal {
             "refusal"
@@ -460,14 +673,21 @@ impl Answer {
             call.id.get_or_insert_with(|| new_id("call_"));
             // What came before the name has not been sent yet.
             delta.clone_from(&call.arguments);
-            let prefix = if tool.is_custom { "ctc_" } else { "fc_" };
-            let item = call.item(&new_id(prefix).into(), "in_progress", &tool, "");
+            let id = |prefix| new_id(prefix).into();
+            let item = match tool.kind {
+                ToolKind::Function => call.item(&id("fc_"), "in_progress", &tool, ""),
+                ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
+                ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
+            };
             let index = self.add_item(&item, events);
             self.calls[place].index = Some(index);
+            if tool.kind == ToolKind::WebSearch {
+                events.push(self.search_event("in_progress", index));
+            }
             index
         };
-        // The input of a custom tool is inside of the arguments, so it is only known at the end.
-        if !delta.is_empty() && !tool.is_custom {
+        // The input of the others is inside of the arguments, so it is only known at the end.
+        if !delta.is_empty() && tool.kind == ToolKind::Function {
             let fields = json!({
                 "item_id": self.output[index]["id"], "output_index": index, "delta": delta,
             });
@@ -479,7 +699,13 @@ impl Answer {
         let Some(index) = call.index else { return };
         let id = self.output[index]["id"].clone();
         let tool = self.tool(&call.name);
-        if tool.is_custom {
+        if tool.kind == ToolKind::WebSearch {
+            // The turn was cut off, so none of its searches is run.
+            let query = tools::query(&call.arguments);
+            self.finish_search(index, &query, "incomplete", None, events);
+            return;
+        }
+        if tool.kind == ToolKind::Custom {
             let input = tools::input(&call.arguments);
             for (kind, field) in [("delta", "delta"), ("done", "input")] {
                 let fields = json!({"item_id": id, "output_index": index, field: input});
@@ -498,6 +724,13 @@ impl Answer {
             events,
         );
     }
+}
+
+fn search_item(id: &Value, status: &str, query: &str) -> Value {
+    json!({
+        "id": id, "type": "web_search_call", "status": status,
+        "action": {"type": "search", "query": query},
+    })
 }
 
 fn usage(usage: &Value) -> Value {
