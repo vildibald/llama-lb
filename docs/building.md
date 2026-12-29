@@ -47,7 +47,7 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ### llama.cpp
 
-`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. The model may word its answers differently after an update, so the test only looks for single words in them.
+`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. It asks for responses twice: from llama.cpp's own Responses API, and made of chats. The model may word its answers differently after an update, so the test only looks for single words in them.
 
 The first run downloads about 3 GB. After that, it takes about half a minute on a laptop with 8 cores, and up to 4 GB of memory.
 
@@ -76,7 +76,7 @@ Each image takes about 0.5 GB of disk space, and no model is downloaded. After t
 
 ### QEngine
 
-QEngine needs a GPU too, so `make test-e2e-qengine` runs its real server with the mock engine library of its own tests, whose answers are fixed. It covers chats and messages, the numbers in the request log, waiting for a slot, clients that leave, and that raw completions are not sent to it. Tool calls and pictures are not tested.
+QEngine needs a GPU too, so `make test-e2e-qengine` runs its real server with the mock engine library of its own tests, whose answers are fixed. It covers chats, messages, responses made of chats, the numbers in the request log, waiting for a slot, clients that leave, and that raw completions are not sent to it. Tool calls and pictures are not tested.
 
 The image takes about 0.8 GB of disk space. It downloads the tokenizer and the chat template of a model, about 13 MB, but no weights. After the first run, the test takes less than half a minute.
 

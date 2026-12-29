@@ -13,7 +13,7 @@ use super::{
     TestServer,
     e2e::{json, print_log, ready, step},
     text_e2e::{
-        TextEngine, answers_messages, chats, is_healthy, queues_for_a_slot,
+        TextEngine, answers_messages, answers_responses, chats, is_healthy, queues_for_a_slot,
         stops_when_the_client_leaves,
     },
 };
@@ -24,8 +24,8 @@ const PORT: u16 = 8080;
 const METRICS_PORT: u16 = 9393;
 const MODEL: &str = "qwen4-35b-a3b-qengine";
 const SLOTS: u32 = 1;
-/// How many answers are short: those to the chats and messages, two each, which come first.
-const SHORT_ANSWERS: u32 = 4;
+/// How many answers are short: those to the chats, messages and responses, two each, which come first.
+const SHORT_ANSWERS: u32 = 6;
 /// `QEngine` checks none, so llama-lb may send any.
 const KEY: &str = "unused";
 
@@ -72,12 +72,18 @@ async fn qengine_e2e() {
         key: KEY,
         model: MODEL,
         slots: SLOTS,
+        has_responses: false,
     };
     let server = engine.server().await;
     let mut last = None;
     step!("health and models", is_healthy(&server));
     step!("chats", chats(&server, &mut last, "ok"));
     step!("messages", answers_messages(&server, &mut last, "ok", true));
+    // It has no Responses API.
+    step!(
+        "responses",
+        answers_responses(&server, &mut last, "ok", true)
+    );
     step!(
         "a client that leaves",
         stops_when_the_client_leaves(&server, &mut last, async || running(&stats).await)

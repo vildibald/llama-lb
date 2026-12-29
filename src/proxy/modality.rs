@@ -128,7 +128,11 @@ pub fn formats_of_model(snapshot: &Snapshot, model: &Model) -> Vec<Api> {
         Api::Images,
         Api::Videos,
     ];
-    let is_taken = |api: &Api| backends.iter().any(|backend| backend.serves(*api));
+    let is_taken = |api: &Api| {
+        backends.iter().any(|backend| {
+            backend.serves(*api) || (*api == Api::Responses && backend.emulates_responses())
+        })
+    };
     formats.into_iter().filter(is_taken).collect()
 }
 

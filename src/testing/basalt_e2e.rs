@@ -64,6 +64,7 @@ async fn basalt_e2e() {
         key: &key,
         model: MODEL,
         slots: SLOTS,
+        has_responses: true,
     };
     let server = engine.server().await;
     let mut last = None;
@@ -74,7 +75,10 @@ async fn basalt_e2e() {
         completes_texts(&server, &mut last, "ok", false)
     );
     step!("messages", answers_messages(&server, &mut last, "ok", true));
-    step!("responses", answers_responses(&server, &mut last, "ok"));
+    step!(
+        "responses",
+        answers_responses(&server, &mut last, "ok", false)
+    );
     step!(
         "a client that leaves",
         stops_when_the_client_leaves(&server, &mut last, async || running(&engine).await)

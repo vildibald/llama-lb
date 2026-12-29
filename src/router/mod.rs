@@ -11,7 +11,7 @@ pub use affinity::{Affinity, Session};
 #[cfg(test)]
 pub use health::{Health, State};
 pub use plan::{Choice, Needs, Plan};
-pub use select::{candidates, pick, usable};
+pub use select::{candidates, pick, takes, usable};
 #[cfg(test)]
 pub use slots::claim;
 pub use slots::{Card, Claim, Pool, Pools, SlotGuard};

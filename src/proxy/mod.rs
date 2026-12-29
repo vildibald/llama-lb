@@ -12,6 +12,7 @@ mod modality;
 #[allow(dead_code)]
 mod relay;
 mod responses;
+mod responses_chat;
 mod stills;
 #[cfg(test)]
 mod tests;

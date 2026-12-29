@@ -133,8 +133,9 @@ impl Meter {
     fn reports(&mut self, value: &Value) {
         // llama.cpp's `return_progress` (and the Strata/Radiance/Basalt spellings of it)
         // reports the prompt size on every progress chunk, before the first token.
-        // Only the OpenAI formats carry it; usage and timings, when they arrive, win.
-        if self.api == Api::OpenAi && value["prompt_progress"].is_object() {
+        // Only the OpenAI formats carry it, also for a response made of a chat; usage and timings, when they arrive, win.
+        if matches!(self.api, Api::OpenAi | Api::Responses) && value["prompt_progress"].is_object()
+        {
             let total = number(&value["prompt_progress"]["total"]).filter(|total| *total > 0);
             if let Some(total) = total {
                 self.progress_prompt = Some(total);
@@ -576,10 +577,11 @@ mod tests {
 
     #[test]
     fn prompt_progress_is_ignored_for_other_apis_and_bad_totals() {
-        for api in [Api::Anthropic, Api::Responses] {
+        // Responses can be made of a chat, whose progress counts.
+        for (api, expected) in [(Api::Anthropic, None), (Api::Responses, Some(1000))] {
             let mut meter = Meter::new(api);
             meter.event(&json!({"prompt_progress": {"total": 1000}}));
-            assert_eq!(meter.sample().prompt_tokens, None, "{api:?}");
+            assert_eq!(meter.sample().prompt_tokens, expected, "{api:?}");
         }
         let mut meter = Meter::new(Api::OpenAi);
         meter.event(&json!({"prompt_progress": {"total": 0}}));

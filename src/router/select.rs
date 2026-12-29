@@ -27,6 +27,11 @@ pub fn pick<'a>(
         .find_map(|(backend, pool)| Some((backend, pool.try_acquire(claim, model)?)))
 }
 
+/// Whether the backend takes requests to this endpoint, if need be translated ones.
+pub fn takes(backend: &Backend, api: Api, endpoint: EndpointKind) -> bool {
+    backend.serves(api) || (endpoint == EndpointKind::Responses && backend.emulates_responses())
+}
+
 /// The backends that could serve a request, in the order of the config, whether or not a slot is
 /// free.
 pub fn usable<'a>(
@@ -40,13 +45,14 @@ pub fn usable<'a>(
         backend.enabled
             && !pool.health.is_down()
             && backend.model == model
-            && backend.serves(api)
+            && takes(backend, api, endpoint)
             && (endpoint != EndpointKind::Completions || backend.engine.has_completions())
             && !tried.contains(&backend.id)
     })
 }
 
-/// The [`usable`] backends, least loaded first. For all formats but its own, `ComfyUI` comes last.
+/// The [`usable`] backends, least loaded first. Those that do not know the format themselves come
+/// last.
 ///
 /// Load is relative to the backend's size, so that requests spread over the machines instead of
 /// filling one first.
@@ -76,9 +82,11 @@ fn sorted<'a>(
         candidates.sort_by_cached_key(|(_, pool)| {
             Load::of(pool, sessions.get(&pool.id).copied().unwrap_or_default())
         });
-        // Workflows are a stand-in for engines that know the format themselves.
+        // Workflows and translated chats are a stand-in for engines that know the format themselves.
         if api != Api::ComfyUi {
-            candidates.sort_by_key(|(backend, _)| backend.engine == Engine::ComfyUi);
+            candidates.sort_by_key(|(backend, _)| {
+                backend.engine == Engine::ComfyUi || !backend.serves(api)
+            });
         }
     }
     candidates
@@ -310,40 +318,40 @@ mod tests {
     }
 
     #[test]
-    fn responses_are_opt_in() {
-        let default_snapshot = snapshot(|_| {});
-        assert!(
-            pick(
-                &default_snapshot,
-                "model-a",
-                Api::Responses,
-                EndpointKind::Responses,
-                &[],
-                claim("laptop", None),
-                &HashMap::new(),
-            )
-            .is_none()
-        );
-
-        let snapshot = snapshot(|c| {
-            c.backends[0].api = vec![Api::Responses];
-            c.backends[0].engine = Engine::Strata;
-        });
+    fn responses_prefer_backends_that_know_them() {
+        let picked = |snapshot: &Snapshot, endpoint| {
+            let picks = std::iter::repeat_with(|| {
+                pick(
+                    snapshot,
+                    "model-a",
+                    Api::Responses,
+                    endpoint,
+                    &[],
+                    claim("laptop", None),
+                    &HashMap::new(),
+                )
+            });
+            // The slots stay taken.
+            let picks: Vec<_> = picks.map_while(|picked| picked).collect();
+            let ids = picks.iter().map(|(backend, _)| backend.id.clone());
+            ids.collect::<Vec<_>>()
+        };
+        // a1 has 4 slots, a2 has 2.
+        let chats = snapshot(|_| {});
+        assert_eq!(picked(&chats, EndpointKind::Responses).len(), 6);
+        let mixed = snapshot(|c| c.backends[1].api.push(Api::Responses));
         assert_eq!(
-            pick(
-                &snapshot,
-                "model-a",
-                Api::Responses,
-                EndpointKind::Responses,
-                &[],
-                claim("laptop", None),
-                &HashMap::new(),
-            )
-            .unwrap()
-            .0
-            .id,
-            "a1"
+            picked(&mixed, EndpointKind::Responses),
+            ["a2", "a2", "a1", "a1", "a1", "a1"]
         );
+        // Only creating a response can be translated.
+        let mixed = snapshot(|c| c.backends[1].api.push(Api::Responses));
+        assert_eq!(picked(&mixed, EndpointKind::ResponsesCompact), ["a2", "a2"]);
+        let others = snapshot(|c| {
+            c.backends[0].api = vec![Api::Anthropic];
+            c.backends[1].api = vec![Api::Images];
+        });
+        assert_eq!(picked(&others, EndpointKind::Responses), [""; 0]);
     }
 
     #[test]

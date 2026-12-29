@@ -385,7 +385,7 @@
                 },
                 "api": {
                   "type": "array",
-                  "description": "The formats that the enabled backends of the model take, named as in the config.",
+                  "description": "The formats that the enabled backends of the model take, named as in the config. `responses` is also listed when llama-lb makes them of chat completions.",
                   "items": {
                     "type": "string",
                     "enum": ["openai", "anthropic", "responses", "images", "videos"]
@@ -2633,7 +2633,7 @@
       },
       "ResponsesRequest": {
         "type": "object",
-        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback (input_tokens and compact are local only). Storage defaults on for continuations (any `previous_response_id` or `conversation` selector) and for `background` requests; initial requests are stateless unless `store: true`. Rejected with 400: `background` with `store: false` or `stream: true`, and `previous_response_id` together with `conversation`.",
+        "description": "OpenAI Responses API request, passed through to a local backend or OpenRouter on fallback, or translated for local backends that only have chat completions (input_tokens and compact are local only). Storage defaults on for continuations (any `previous_response_id` or `conversation` selector) and for `background` requests; initial requests are stateless unless `store: true`. Rejected with 400: `background` with `store: false` or `stream: true`, and `previous_response_id` together with `conversation`.",
         "additionalProperties": true,
         "properties": {
           "model": {
