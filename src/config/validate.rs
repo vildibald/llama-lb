@@ -240,6 +240,9 @@ impl Config {
         if let Some(id) = &openrouter.default_account {
             openrouter.check_account("openrouter.default_account", id, out);
         }
+        if openrouter.embedding_model.as_deref() == Some("") {
+            out.push("openrouter.embedding_model: must not be empty".to_owned());
+        }
     }
 
     fn check_mcp_servers(&self, out: &mut Vec<String>) {
@@ -563,6 +566,8 @@ mod tests {
             => "openrouter.accounts.personal.api_key: missing";
         unknown_default_account: |c| c.openrouter.default_account = Some("nope".into())
             => "openrouter.default_account: unknown account \"nope\"";
+        empty_embedding_model: |c| c.openrouter.embedding_model = Some(String::new())
+            => "openrouter.embedding_model: must not be empty";
         unknown_key_account: |c| c.api_keys[0].openrouter_account = Some("nope".into())
             => "api_keys.laptop.openrouter_account: unknown account \"nope\"";
         bad_key_hash: |c| c.api_keys[0].key_sha256 = "abc".into()

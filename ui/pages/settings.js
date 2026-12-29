@@ -57,6 +57,7 @@ const sections = (accounts, models) => [
     title: "OpenRouter",
     fields: [
       { name: "default_account", label: "Default account", type: "select", options: [["", "None"], ...accounts.map(({ id }) => [id, id])], hint: "For API keys that name no account." },
+      { name: "embedding_model", label: "Model for embeddings", type: "text", placeholder: "vendor/model", hint: "Used when no backend makes embeddings for the requested model, also for unknown names. Vectors of different models cannot be compared, so make stored ones again after a change. Empty: no embeddings from OpenRouter." },
       { name: "base_url", label: "Address", type: "text", required: true },
     ],
   },

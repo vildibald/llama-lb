@@ -650,6 +650,8 @@ pub struct OpenRouter {
     pub accounts: Vec<OpenRouterAccount>,
     /// Used by API keys that name no account.
     pub default_account: Option<String>,
+    /// Makes the embeddings for models that no backend makes them for; unset means none does.
+    pub embedding_model: Option<String>,
 }
 
 impl Default for OpenRouter {
@@ -658,6 +660,7 @@ impl Default for OpenRouter {
             base_url: "https://openrouter.ai/api/v1".to_owned(),
             accounts: Vec::new(),
             default_account: None,
+            embedding_model: Some("baai/bge-m3".to_owned()),
         }
     }
 }
@@ -804,6 +807,12 @@ impl ApiKey {
         any_or_named(&self.models, model) && self.limits().is_none_or(|limits| limits.allows(model))
     }
 
+    /// Whether the key may use every model, also those that llama-lb does not know.
+    pub fn allows_all(&self) -> bool {
+        // No model has this name.
+        self.allows("*")
+    }
+
     pub fn may_fall_back(&self) -> bool {
         self.allow_model_fallback
             && self
@@ -943,7 +952,7 @@ fn any_scope() -> Vec<Scope> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Engine, Modality};
+    use super::*;
     use crate::config::testing::config;
 
     #[test]
@@ -1007,6 +1016,33 @@ mod tests {
         other.model.clone_from(&config.models[1].name);
         assert_eq!(config.inputs(&other), [Text, Image].into());
         assert_eq!(config.outputs(&other), [Text].into());
+    }
+
+    #[test]
+    fn a_key_is_open_for_all_models_only_if_its_user_is_too() {
+        let mut key = config().api_keys.remove(0);
+        let limited = |models: Vec<String>, role| {
+            Some(Arc::new(User {
+                id: 1,
+                username: "someone".into(),
+                role,
+                enabled: true,
+                limits: Limits {
+                    models,
+                    ..Limits::default()
+                },
+            }))
+        };
+        assert!(key.allows_all());
+        key.user = limited(any(), Role::Standard);
+        assert!(key.allows_all());
+        key.user = limited(vec!["model-a".into()], Role::Standard);
+        assert!(!key.allows_all());
+        // The limits do not apply to an admin.
+        key.user = limited(vec!["model-a".into()], Role::Admin);
+        assert!(key.allows_all());
+        key.models = vec!["model-a".into()];
+        assert!(!key.allows_all());
     }
 
     #[test]

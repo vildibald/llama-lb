@@ -122,6 +122,7 @@ openrouter:
       api_key: ${OPENROUTER_KEY:-none}
       default_model: anthropic/claude-sonnet-5.5
   default_account: personal        # used by API keys that name none
+  embedding_model: baai/bge-m3     # for /v1/embeddings without an own model, null: none
 
 # MCP servers whose tools models may call through the mcp tool of Responses, see docs/mcp-servers.md.
 # mcp_servers:

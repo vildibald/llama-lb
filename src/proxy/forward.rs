@@ -28,7 +28,7 @@ use super::{
     tool_names, web_search,
 };
 use crate::{
-    config::{Api, Backend, Engine, Model, Secret, WebSearch},
+    config::{Api, Backend, Engine, Model, OpenRouterAccount, Secret, WebSearch},
     db::{Db, NewConversationItem, NewResponse, ResponseState, is_constraint_error, now_ms},
     error::ApiError,
     health,
@@ -316,6 +316,17 @@ async fn generate(
     stateful: Option<&Stateful>,
     admission: Option<Admission>,
 ) -> Result<Answer, ApiError> {
+    if endpoint.kind == EndpointKind::Embeddings
+        && let Some(name) = body.get("model").and_then(Value::as_str)
+        && let Some(target) = Target::for_embeddings(caller, name)
+    {
+        let name = name.to_owned();
+        recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
+        return match send(app, &target, endpoint, headers, &mut body).await {
+            Ok((response, hide_progress)) => Ok((response, None, false, hide_progress)),
+            Err(error) => Err(error.for_name(&name)),
+        };
+    }
     let requested = requested_model(caller, &body)?;
     // A stored backend pin is a hard route. Route with that backend's configured
     // model because the request which created it may have used model fallback.
@@ -3021,7 +3032,11 @@ fn response_parts(response: &Value) -> Result<(Vec<Value>, String), ApiError> {
 }
 
 pub(super) fn unavailable(model: &Model) -> ApiError {
-    ApiError::Unavailable(format!("no backend for {} is available", model.name))
+    unavailable_name(&model.name)
+}
+
+fn unavailable_name(name: &str) -> ApiError {
+    ApiError::Unavailable(format!("no backend for {name} is available"))
 }
 
 /// The model the request names, if it exists and the key may use it.
@@ -3061,12 +3076,16 @@ pub(super) enum SendError {
 impl SendError {
     /// Says nothing about the backend, since not every client should know the machines.
     pub(super) fn for_client(&self, model: &Model) -> ApiError {
+        self.for_name(&model.name)
+    }
+
+    /// Like [`Self::for_client`], for a model that is not in the config.
+    fn for_name(&self, name: &str) -> ApiError {
         match self {
-            Self::TimedOut => ApiError::Unavailable(format!(
-                "the backend for {} did not answer in time",
-                model.name
-            )),
-            _ => unavailable(model),
+            Self::TimedOut => {
+                ApiError::Unavailable(format!("the backend for {name} did not answer in time"))
+            }
+            _ => unavailable_name(name),
         }
     }
 }
@@ -3102,7 +3121,8 @@ impl<'a> Target<'a> {
     ///
     /// OpenRouter accepts these wire formats, so requests need no translation.
     fn openrouter(caller: &'a Caller, endpoint: Endpoint) -> Option<Self> {
-        // Its model would make vectors that cannot be compared with those of the local one.
+        // Its model would make vectors that cannot be compared with those of the local one. Models
+        // without a local one get theirs from `for_embeddings`.
         if endpoint.api == Api::Embeddings {
             return None;
         }
@@ -3110,6 +3130,41 @@ impl<'a> Target<'a> {
         if endpoint.api == Api::Responses && endpoint.kind != EndpointKind::Responses {
             return None;
         }
+        let account = Self::account(caller)?;
+        let model = caller.key.openrouter_model();
+        let model = model.unwrap_or(&account.default_model);
+        Some(Self::at_account(caller, account, endpoint.path, model))
+    }
+
+    /// `OpenRouter`, if no backend makes embeddings for the model of this name.
+    ///
+    /// A backend that is disabled or down counts too. Otherwise, one name would stand for vectors of
+    /// two models, depending on the time of the request.
+    fn for_embeddings(caller: &'a Caller, name: &str) -> Option<Self> {
+        let config = caller.snapshot.config();
+        let known = config
+            .models
+            .iter()
+            .find(|model| model.name == name || model.aliases.iter().any(|alias| alias == name));
+        let is_open = known.map_or_else(
+            || caller.key.allows_all(),
+            |model| {
+                let mut backends = config.backends.iter().filter(|b| b.model == model.name);
+                model.enabled
+                    && caller.key.allows(&model.name)
+                    && !backends.any(|backend| backend.serves(Api::Embeddings))
+            },
+        );
+        if !is_open {
+            return None;
+        }
+        let model = config.openrouter.embedding_model.as_ref()?;
+        let account = Self::account(caller)?;
+        Some(Self::at_account(caller, account, "/v1/embeddings", model))
+    }
+
+    /// The `OpenRouter` account for this API key, if it may use `OpenRouter` at all.
+    fn account(caller: &'a Caller) -> Option<&'a OpenRouterAccount> {
         let (config, key) = (caller.snapshot.config(), &caller.key);
         if !config.routing.openrouter_fallback || !key.may_use_openrouter() {
             return None;
@@ -3118,16 +3173,25 @@ impl<'a> Target<'a> {
         let id = key
             .openrouter_account()
             .or(openrouter.default_account.as_ref())?;
-        let account = openrouter.accounts.iter().find(|a| a.id == *id)?;
+        openrouter.accounts.iter().find(|a| a.id == *id)
+    }
+
+    fn at_account(
+        caller: &Caller,
+        account: &'a OpenRouterAccount,
+        path: &str,
+        model: &'a str,
+    ) -> Self {
+        let base_url = &caller.snapshot.config().openrouter.base_url;
         // The configured URL already ends with the version.
-        let path = endpoint.path.trim_start_matches("/v1");
-        Some(Self {
-            name: format!("{OPENROUTER_PREFIX}{id}"),
-            url: format!("{}{path}", openrouter.base_url.trim_end_matches('/')),
+        let path = path.trim_start_matches("/v1");
+        Self {
+            name: format!("{OPENROUTER_PREFIX}{}", account.id),
+            url: format!("{}{path}", base_url.trim_end_matches('/')),
             api_key: account.api_key.as_ref(),
-            model: key.openrouter_model().unwrap_or(&account.default_model),
+            model,
             engine: None,
-        })
+        }
     }
 }
 
