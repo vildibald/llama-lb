@@ -6,6 +6,7 @@
 mod answer;
 mod citations;
 mod images;
+mod mcp;
 mod request;
 mod tools;
 
@@ -14,16 +15,20 @@ use std::{future::Future, sync::Arc, time::Duration};
 use axum::body::Bytes;
 use futures::{Stream, StreamExt, stream, stream::BoxStream};
 use reqwest::header;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tokio::time::timeout;
 
 use self::answer::{Answer, HostedCall, Outcome};
 pub use self::{
     images::{Drawn, Order, model as image_model},
+    mcp::{McpCall, object, without_credentials},
     request::to_chat,
     tools::Hosted,
 };
-use super::forward::{SendError, is_sse, send_error};
+use super::{
+    forward::{SendError, is_sse, new_id, send_error},
+    mcp_client,
+};
 use crate::metrics::{Splitter, data};
 
 /// Whole answers are collected before they are translated.
@@ -33,6 +38,8 @@ const MAX_PICTURES: usize = 4;
 /// The base64 of all of them. They are together in the last event, which must not be larger than
 /// what the relay and the storage take.
 const MAX_PICTURE_BYTES: usize = 24 << 20;
+/// More tools of MCP servers are not called for one response.
+const MAX_MCP_CALLS: usize = 32;
 /// How often clients hear something while a tool runs, so that proxies do not cut the connection.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
@@ -60,6 +67,12 @@ pub(super) trait Gateway: Send + Sync + 'static {
 
     /// Makes a picture, or tells the model why there is none.
     fn draw(&self, order: Order) -> impl Future<Output = Result<Drawn, String>> + Send;
+
+    /// Calls a tool of an MCP server.
+    fn call(
+        &self,
+        call: &McpCall,
+    ) -> impl Future<Output = Result<String, mcp_client::Error>> + Send;
 }
 
 /// Whether only a translated request can search the web here: because it offers the tool, or
@@ -77,13 +90,19 @@ pub fn needs_images(request: &Map<String, Value>) -> bool {
         })
 }
 
+/// The same for tools of MCP servers.
+pub fn needs_mcp(request: &Map<String, Value>) -> bool {
+    has(request, "tools", mcp::is_tool) || has(request, "input", mcp::is_item)
+}
+
 fn has(request: &Map<String, Value>, field: &str, test: fn(&Value) -> bool) -> bool {
     let values = request.get(field).and_then(Value::as_array);
     values.is_some_and(|values| values.iter().any(test))
 }
 
-/// Turns the answer to a translated request into one to `request`. Errors stay as they are, because
-/// both formats have the same ones.
+/// Turns the answer to a translated request into one to `request`. The response begins with the items
+/// `before`, which are the last ones of the request. Errors stay as they are, because both formats
+/// have the same ones.
 ///
 /// # Errors
 ///
@@ -92,6 +111,7 @@ fn has(request: &Map<String, Value>, field: &str, test: fn(&Value) -> bool) -> b
 pub(super) async fn from_chat(
     upstream: reqwest::Response,
     request: &Map<String, Value>,
+    before: Vec<Value>,
     gateway: impl Gateway,
 ) -> Result<reqwest::Response, SendError> {
     if !upstream.status().is_success() {
@@ -107,7 +127,7 @@ pub(super) async fn from_chat(
     ] {
         headers.remove(name);
     }
-    let rounds = Rounds::new(request, gateway);
+    let rounds = Rounds::new(request, before, gateway);
     let body = if is_sse(&headers) {
         reqwest::Body::wrap_stream(events(upstream, rounds))
     } else {
@@ -127,6 +147,7 @@ struct Left {
     all: usize,
     searches: usize,
     pictures: usize,
+    mcp_calls: usize,
 }
 
 impl Left {
@@ -134,6 +155,7 @@ impl Left {
         let kind = match call {
             HostedCall::Search(_) => &mut self.searches,
             HostedCall::Image(_) => &mut self.pictures,
+            HostedCall::Mcp(_) => &mut self.mcp_calls,
         };
         let is_free = self.all > 0 && *kind > 0;
         if is_free {
@@ -163,10 +185,12 @@ struct Rounds<G> {
 }
 
 impl<G: Gateway> Rounds<G> {
-    fn new(request: &Map<String, Value>, gateway: G) -> Self {
-        let answer = Answer::new(request);
+    fn new(request: &Map<String, Value>, before: Vec<Value>, gateway: G) -> Self {
         let limit = request.get("max_tool_calls").and_then(Value::as_u64);
         let limit = limit.and_then(|limit| usize::try_from(limit).ok());
+        let called = before.iter().filter(|item| item["type"] == "mcp_call");
+        let called = called.count();
+        let answer = Answer::new(request, before);
         Self {
             request: if answer.has_hosted_tools() {
                 request.clone()
@@ -175,9 +199,10 @@ impl<G: Gateway> Rounds<G> {
             },
             answer,
             left: Left {
-                all: limit.unwrap_or(usize::MAX),
+                all: limit.unwrap_or(usize::MAX).saturating_sub(called),
                 searches: gateway.max_searches(),
                 pictures: MAX_PICTURES,
+                mcp_calls: MAX_MCP_CALLS.saturating_sub(called),
             },
             gateway: Arc::new(gateway),
             picture_bytes: MAX_PICTURE_BYTES,
@@ -187,9 +212,10 @@ impl<G: Gateway> Rounds<G> {
     }
 
     /// Starts the calls of the completion that is over, up to the limit. Searches run at the same
-    /// time, but pictures one after the other, because each takes a slot.
+    /// time, but pictures one after the other, because each takes a slot, and so do calls of MCP
+    /// servers, because one can depend on what another has changed.
     fn start(&mut self) -> (Vec<Value>, Work) {
-        let (mut searches, mut orders) = (Vec::new(), Vec::new());
+        let (mut searches, mut orders, mut calls) = (Vec::new(), Vec::new(), Vec::new());
         let (mut started, mut skipped) = (Vec::new(), Vec::new());
         for (index, call) in self.answer.pending() {
             // If the model did not listen, it does not get another chance.
@@ -204,6 +230,7 @@ impl<G: Gateway> Rounds<G> {
                     let order = self.answer.images().order(&self.request, wish);
                     orders.push((*index, order));
                 }
+                HostedCall::Mcp(call) => calls.push((*index, call.clone())),
             }
         }
         self.is_over_limit = !skipped.is_empty();
@@ -235,7 +262,12 @@ impl<G: Gateway> Rounds<G> {
                 (index, drawn.map_or_else(Outcome::Failed, Outcome::Drawn))
             }
         });
-        let run = stream::select(searches, pictures);
+        let gateway = Arc::clone(&self.gateway);
+        let calls = stream::iter(calls).then(move |(index, call)| {
+            let gateway = Arc::clone(&gateway);
+            async move { (index, Outcome::Called(gateway.call(&call).await)) }
+        });
+        let run = stream::select(stream::select(searches, pictures), calls);
         (events, run.chain(stream::iter(skipped)).boxed())
     }
 
@@ -254,14 +286,7 @@ impl<G: Gateway> Rounds<G> {
 
     /// Asks the engine again, now that it can know the results.
     async fn ask(&mut self) -> Result<reqwest::Response, SendError> {
-        let round = self.answer.take_round();
-        let mut input = match self.request.get_mut("input").map(Value::take) {
-            Some(Value::Array(items)) => items,
-            Some(text @ Value::String(_)) => vec![json!({"role": "user", "content": text})],
-            _ => Vec::new(),
-        };
-        input.extend(round);
-        self.request.insert("input".to_owned(), input.into());
+        mcp::append(&mut self.request, self.answer.take_round());
         if self.is_over_limit {
             self.is_last = true;
             self.request.insert("tool_choice".to_owned(), "none".into());
@@ -276,6 +301,63 @@ impl<G: Gateway> Rounds<G> {
         let chat = to_chat(&self.request, &Hosted::ALL);
         let chat = chat.map_err(|error| SendError::Lost(error.to_string()))?;
         self.gateway.ask(chat).await
+    }
+}
+
+/// Tools of MCP servers in a request, before any backend is asked.
+pub struct Preparation {
+    /// The request with the items, so that it can be translated.
+    pub request: Map<String, Value>,
+    /// The first items of the response.
+    pub items: Vec<Value>,
+}
+
+impl Preparation {
+    pub fn new(request: &Map<String, Value>) -> Self {
+        Self {
+            request: request.clone(),
+            items: Vec::new(),
+        }
+    }
+
+    /// The labels of the servers whose tools are to be listed.
+    pub fn unlisted(&self) -> Vec<String> {
+        mcp::unlisted(&self.request)
+    }
+
+    pub fn list(&mut self, label: &str, tools: &[Value]) {
+        self.add(mcp::list_item(label, tools));
+    }
+
+    /// Runs what the user has approved, each call once.
+    ///
+    /// # Errors
+    ///
+    /// If the history is wrong. Failed calls are for the model.
+    pub async fn run_approved<F>(
+        &mut self,
+        call: impl Fn(McpCall) -> F,
+    ) -> Result<(), request::Unsupported>
+    where
+        F: Future<Output = Result<String, mcp_client::Error>>,
+    {
+        for approved in mcp::approved(&self.request)? {
+            let result = if approved.is_allowed {
+                call(approved.call.clone()).await
+            } else {
+                Err(mcp_client::Error::not_allowed())
+            };
+            let id = new_id("mcp_").into();
+            let mut item = mcp::finished(&id, &approved.call, Some(result));
+            item["approval_request_id"] = approved.id.into();
+            self.add(item);
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, item: Value) {
+        self.items.push(item.clone());
+        mcp::append(&mut self.request, [item]);
     }
 }
 

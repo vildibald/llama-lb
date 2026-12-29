@@ -35,6 +35,9 @@ pub struct Config {
     pub clients: Clients,
     #[serde(default)]
     pub web_search: WebSearch,
+    /// Servers whose tools the `mcp` tool of Responses may call.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServer>,
     #[serde(default)]
     pub models: Vec<Model>,
     #[serde(default)]
@@ -661,6 +664,36 @@ pub struct OpenRouterAccount {
     pub default_model: String,
 }
 
+/// A server whose tools models may call through the `mcp` tool of Responses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub id: String,
+    /// Address of its Streamable HTTP endpoint.
+    pub url: String,
+    /// Sent as bearer token, unless the client brings one of its own.
+    #[serde(default)]
+    pub api_key: Option<Secret>,
+    /// Names of the tools that may be called; `*` allows all.
+    #[serde(default = "any")]
+    pub allowed_tools: Vec<String>,
+    /// How long connecting, listing the tools or a call may take.
+    #[serde(default = "mcp_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+impl McpServer {
+    pub fn allows(&self, tool: &str) -> bool {
+        any_or_named(&self.allowed_tools, tool)
+    }
+}
+
+const fn mcp_timeout_secs() -> u64 {
+    60
+}
+
 /// A group of client routes. The admin API is not among them, because it takes no API keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -704,7 +737,7 @@ pub struct ApiKey {
     /// Hex SHA-256 of the key; the key itself is never stored.
     pub key_sha256: String,
     /// Names of the models the key may use; `*` allows all.
-    #[serde(default = "any_model")]
+    #[serde(default = "any")]
     pub models: Vec<String>,
     #[serde(default)]
     pub openrouter_account: Option<String>,
@@ -716,6 +749,9 @@ pub struct ApiKey {
     /// Whether the key's queries may go to a search engine.
     #[serde(default)]
     pub web_search: bool,
+    /// Ids of the MCP servers that the key may use; `*` allows all.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
     /// Whether another local model may serve the key's requests.
     #[serde(default = "yes")]
     pub allow_model_fallback: bool,
@@ -777,6 +813,13 @@ impl ApiKey {
         self.web_search && self.limits().is_none_or(|limits| limits.web_search)
     }
 
+    pub fn may_use_mcp(&self, server: &str) -> bool {
+        any_or_named(&self.mcp_servers, server)
+            && self
+                .limits()
+                .is_none_or(|limits| limits.may_use_mcp(server))
+    }
+
     pub fn openrouter_account(&self) -> Option<&String> {
         self.limits()
             .map_or(&self.openrouter_account, |limits| {
@@ -832,7 +875,7 @@ impl TryFrom<&UserRow> for User {
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     /// Names of models; `*` allows all.
-    #[serde(default = "any_model")]
+    #[serde(default = "any")]
     pub models: Vec<String>,
     /// How many local slots all keys of the user may hold together; unset means no limit.
     #[serde(default)]
@@ -843,6 +886,9 @@ pub struct Limits {
     pub openrouter_fallback: bool,
     #[serde(default)]
     pub web_search: bool,
+    /// Ids of MCP servers; `*` allows all.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub openrouter_account: Option<String>,
     #[serde(default)]
@@ -852,11 +898,12 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            models: any_model(),
+            models: any(),
             max_slots: None,
             allow_model_fallback: true,
             openrouter_fallback: true,
             web_search: false,
+            mcp_servers: Vec::new(),
             openrouter_account: None,
             openrouter_model: None,
         }
@@ -867,13 +914,17 @@ impl Limits {
     pub fn allows(&self, model: &str) -> bool {
         any_or_named(&self.models, model)
     }
+
+    pub fn may_use_mcp(&self, server: &str) -> bool {
+        any_or_named(&self.mcp_servers, server)
+    }
 }
 
-fn any_or_named(models: &[String], model: &str) -> bool {
-    models.iter().any(|m| m == "*" || m == model)
+fn any_or_named(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| n == "*" || n == name)
 }
 
-fn any_model() -> Vec<String> {
+fn any() -> Vec<String> {
     vec!["*".to_owned()]
 }
 

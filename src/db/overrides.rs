@@ -17,6 +17,7 @@ pub enum Kind {
     Backend,
     Model,
     OpenRouterAccount,
+    McpServer,
     /// A section of global settings, such as `routing`.
     Settings,
 }
@@ -27,6 +28,7 @@ impl Kind {
             Self::Backend => "backend",
             Self::Model => "model",
             Self::OpenRouterAccount => "openrouter_account",
+            Self::McpServer => "mcp_server",
             Self::Settings => "settings",
         }
     }

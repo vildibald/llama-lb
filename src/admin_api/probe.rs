@@ -1,4 +1,4 @@
-//! Trying out backends and OpenRouter accounts.
+//! Trying out backends, OpenRouter accounts and MCP servers.
 
 use std::{sync::Arc, time::Duration};
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::AdminError;
-use crate::{health, state::App};
+use crate::{api::TestMcpServerResponse, health, proxy::mcp_client::Connection, state::App};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_MESSAGE_CHARS: usize = 500;
@@ -27,6 +27,33 @@ pub async fn check_backend(
         .ok_or_else(|| AdminError::not_found(&id))?;
     health::check(&app, backend, pool).await;
     Ok(Json(json!(pool.health.get())))
+}
+
+/// Connects to an MCP server and asks for its tools.
+pub async fn test_mcp_server(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<TestMcpServerResponse>, AdminError> {
+    let snapshot = app.live.snapshot();
+    let mut servers = snapshot.config().mcp_servers.iter();
+    let server = servers
+        .find(|server| server.id == id)
+        .ok_or_else(|| AdminError::not_found(&id))?;
+    let start = Instant::now();
+    let answer = async { Connection::open(server, None).await?.tools().await };
+    let (message, tools) = match answer.await {
+        Ok(tools) => (String::new(), tools),
+        Err(error) => (error.detail(), Vec::new()),
+    };
+    Ok(Json(TestMcpServerResponse {
+        ok: message.is_empty(),
+        message: message.chars().take(MAX_MESSAGE_CHARS).collect(),
+        tools: tools
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect(),
+        duration_ms: i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX),
+    }))
 }
 
 /// Sends a request that costs next to nothing, to see whether the key and the model work.

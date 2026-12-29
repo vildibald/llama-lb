@@ -15,7 +15,7 @@ Both log in at `/admin/`. An admin adds users on the Users page or with `llama-l
 
 With [single sign-on](oidc.md), users can log in at an OpenID Connect provider instead. Their password and role are then set there, and not here.
 
-An admin can limit a standard user: the models, the number of slots, the fallback to other models and to OpenRouter, and the OpenRouter account and model. Without limits, a user may use everything. The limits apply to all keys of the user, and a change applies at once:
+An admin can limit a standard user: the models, the number of slots, the fallback to other models and to OpenRouter, and the OpenRouter account and model. Without limits, a user may use everything except the web search and [MCP servers](mcp-servers.md), which have to be allowed. The limits apply to all keys of the user, and a change applies at once:
 
 - The number of slots is shared by all keys of the user, so more keys do not give more slots.
 - A user can restrict a key further, but not beyond the limits. A key for all models means all that the user may use.
@@ -60,7 +60,7 @@ The admin API is under `/admin/api`. `POST /admin/api/login` with `{"username": 
 
 The cookie is only sent over HTTPS, or to `localhost`. Behind a reverse proxy, set `server.trusted_proxies`, or all clients share the address of the proxy and with it the login limit. Changes made with the cookie need the header `X-Requested-With: llama-lb`.
 
-Backends, models, OpenRouter accounts and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
+Backends, models, OpenRouter accounts, MCP servers and API keys can be listed, created, changed and deleted under `/admin/api/backends`, `models`, `openrouter`, `mcp-servers` and `keys`; `/admin/api/settings` has the global settings. A change applies at once. If the resulting configuration is invalid, the answer lists the problems and nothing changes.
 
 `/admin/api/users` manages the users in the same way, and `POST /admin/api/users/{id}/password` sets the password of another user. Admins cannot disable, demote or delete themselves there. `users/sync` and `users/import` work with the accounts of [Rauthy](oidc.md), and `keys` takes `user` to give a key to a user.
 

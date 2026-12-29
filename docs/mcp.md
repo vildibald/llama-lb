@@ -1,10 +1,12 @@
 # MCP server
 
-At `/mcp`, llama-lb offers its [image and video models](media.md) as tools to Claude Code and other clients of the Model Context Protocol. It uses streamable HTTP without sessions, and the same API keys as everything else:
+At `/mcp`, llama-lb offers its [image and video models](media.md) as tools to Claude Code and other clients of the Model Context Protocol. It uses streamable HTTP without sessions, and the same API keys as everything else.:
 
 ```sh
 claude mcp add --transport http llama-lb https://llama-lb.example/mcp --header "x-api-key: llb_…"
 ```
+
+For the opposite, models that call the tools of other servers, see [mcp-servers.md](mcp-servers.md).
 
 | Tool | |
 |---|---|

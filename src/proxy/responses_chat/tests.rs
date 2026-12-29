@@ -5,6 +5,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod mcp;
+
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -23,6 +25,7 @@ fn refusal(request: &Value) -> String {
     let hosted = Hosted {
         search: Err(NO_SEARCH_ENGINE.to_owned()),
         image: Err("no image model".to_owned()),
+        mcp: Err("no MCP server".to_owned()),
     };
     to_chat(request.as_object().unwrap(), &hosted)
         .unwrap_err()
@@ -85,6 +88,7 @@ struct Scripted {
     asked: Arc<Mutex<Vec<Value>>>,
     searched: Arc<Mutex<Vec<Search>>>,
     ordered: Arc<Mutex<Vec<Order>>>,
+    called: Arc<Mutex<Vec<McpCall>>>,
 }
 
 impl Scripted {
@@ -106,6 +110,19 @@ impl Scripted {
 }
 
 impl Gateway for Scripted {
+    /// Repeats the arguments.
+    fn call(
+        &self,
+        call: &McpCall,
+    ) -> impl Future<Output = Result<String, mcp_client::Error>> + Send {
+        self.called.lock().unwrap().push(call.clone());
+        ready(match call.tool.as_str() {
+            "broken" => Err(mcp_client::Error::Tool("out of order".to_owned())),
+            "gone" => Err(mcp_client::Error::TimedOut(60)),
+            _ => Ok(call.arguments.clone()),
+        })
+    }
+
     fn ask(
         &self,
         chat: Map<String, Value>,
@@ -160,7 +177,7 @@ async fn events_of(
     upstream: reqwest::Response,
     gateway: Scripted,
 ) -> Vec<Value> {
-    let rounds = Rounds::new(request, gateway);
+    let rounds = Rounds::new(request, Vec::new(), gateway);
     let out: Vec<_> = events(upstream, rounds).collect().await;
     let mut splitter = Splitter::default();
     let mut events = Vec::new();
@@ -547,9 +564,8 @@ async fn a_stream_without_done_is_complete_after_its_reason() {
 #[test]
 fn translates_whole_answers() {
     let answer = || {
-        Answer::new(&object(
-            &json!({"model": "model-a", "input": "hi", "temperature": 0}),
-        ))
+        let request = json!({"model": "model-a", "input": "hi", "temperature": 0});
+        Answer::new(&object(&request), Vec::new())
     };
     let completion = json!({
         "model": "engine",
@@ -1105,7 +1121,9 @@ async fn searches_for_whole_answers() {
 
     let second = whole_response(200, &completion(json!({"content": "Yes."})));
     let gateway = Scripted::new([second]);
-    let response = from_chat(first(), &request, gateway.clone()).await.unwrap();
+    let response = from_chat(first(), &request, Vec::new(), gateway.clone())
+        .await
+        .unwrap();
     let response: Value = response.json().await.unwrap();
     assert_eq!(gateway.queries(), ["a"]);
     assert_eq!(
@@ -1116,9 +1134,11 @@ async fn searches_for_whole_answers() {
 
     // Nothing has reached the client, so it can get the error, and another backend can be tried.
     let refusal = Scripted::new([whole_response(400, &json!({"error": {}}))]);
-    let response = from_chat(first(), &request, refusal).await.unwrap();
+    let response = from_chat(first(), &request, Vec::new(), refusal)
+        .await
+        .unwrap();
     assert_eq!(response.status(), 400);
-    let error = from_chat(first(), &request, Scripted::default()).await;
+    let error = from_chat(first(), &request, Vec::new(), Scripted::default()).await;
     assert!(matches!(error, Err(SendError::TimedOut)));
 }
 
@@ -1444,7 +1464,7 @@ async fn unfinished_pictures_have_failed() {
 async fn a_client_hears_something_while_it_waits() {
     let request = image_request(&json!({}), &json!({}));
     let first = stream_response(&drawing(&["a cat"]), 1000);
-    let rounds = Rounds::new(&request, streams(&[answering("Here.")]));
+    let rounds = Rounds::new(&request, Vec::new(), streams(&[answering("Here.")]));
     let out: Vec<_> = events(first, rounds).collect().await;
     let comments = out.iter().filter(|bytes| {
         let bytes = bytes.as_ref().unwrap();
@@ -1466,7 +1486,9 @@ async fn makes_pictures_for_whole_answers() {
     let first = completion(json!({"content": null, "tool_calls": [call]}));
     let gateway = Scripted::new([completion(json!({"content": "Here."}))]);
     let request = image_request(&json!({}), &json!({"stream": false}));
-    let response = from_chat(first, &request, gateway).await.unwrap();
+    let response = from_chat(first, &request, Vec::new(), gateway)
+        .await
+        .unwrap();
     let response: Value = response.json().await.unwrap();
     assert_eq!(response["output"][0]["result"], STANDARD.encode("a cat"));
     assert_eq!(response["output"][1]["type"], "message");

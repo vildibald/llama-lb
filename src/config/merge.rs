@@ -8,7 +8,7 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{ApiKey, Backend, Config, Model, OpenRouterAccount, Secret, User};
+use super::{ApiKey, Backend, Config, McpServer, Model, OpenRouterAccount, Secret, User};
 use crate::{
     crypto::Keys,
     db::{ApiKeyRow, Kind, Override, Patch, Stored, UserRow},
@@ -56,6 +56,7 @@ pub fn merge(file: &Config, stored: &Stored, keys: &Keys) -> Result<Merged, Vec<
     // Accounts are entities of their own, so the section's patch never contains them.
     merger.section("openrouter", &mut config.openrouter);
     config.openrouter.accounts = merger.entities(&file.openrouter.accounts);
+    config.mcp_servers = merger.entities(&file.mcp_servers);
     config.users = merger.users(&stored.users);
     config.api_keys = merger.api_keys(&file.api_keys, &stored.api_keys, &config.users);
 
@@ -131,6 +132,22 @@ impl Entity for OpenRouterAccount {
 
     fn all(config: &Config) -> &[Self] {
         &config.openrouter.accounts
+    }
+}
+
+impl Entity for McpServer {
+    const KIND: Kind = Kind::McpServer;
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn api_key(&mut self) -> Option<&mut Option<Secret>> {
+        Some(&mut self.api_key)
+    }
+
+    fn all(config: &Config) -> &[Self] {
+        &config.mcp_servers
     }
 }
 

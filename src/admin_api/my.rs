@@ -58,6 +58,7 @@ pub async fn list(
                 allow_model_fallback: key.allow_model_fallback,
                 openrouter_fallback: key.openrouter_fallback,
                 web_search: key.web_search,
+                mcp_servers: key.mcp_servers,
                 scopes: key.scopes,
                 expires_at: key.expires_at,
                 enabled: key.enabled,
@@ -73,6 +74,12 @@ pub async fn list(
         .filter(|model| may_use(user, model))
         .collect();
     let limits = user.and_then(User::limits);
+    let servers = snapshot.config().mcp_servers.iter();
+    let mcp_servers = servers
+        .filter(|server| server.enabled)
+        .map(|server| server.id.clone())
+        .filter(|id| limits.is_none_or(|limits| limits.may_use_mcp(id)))
+        .collect();
     Ok(Json(ListOwnKeysResponse {
         items,
         models,
@@ -80,6 +87,7 @@ pub async fn list(
         allow_model_fallback: limits.is_none_or(|limits| limits.allow_model_fallback),
         openrouter_fallback: limits.is_none_or(|limits| limits.openrouter_fallback),
         web_search: limits.is_none_or(|limits| limits.web_search),
+        mcp_servers,
     }))
 }
 

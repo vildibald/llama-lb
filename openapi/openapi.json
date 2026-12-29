@@ -656,6 +656,50 @@
           }
         }
       },
+      "McpServer": {
+        "type": "object",
+        "description": "A server whose tools models may call through the `mcp` tool of Responses.",
+        "required": [
+          "id",
+          "url",
+          "api_key",
+          "allowed_tools",
+          "timeout_secs",
+          "enabled",
+          "origin"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Masked: at most the last four characters."
+          },
+          "allowed_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the tools that may be called; `*` means all."
+          },
+          "timeout_secs": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Origin"
+          }
+        }
+      },
       "ApiKey": {
         "type": "object",
         "description": "A client API key. The key itself is shown once at creation and never returned again.",
@@ -668,6 +712,7 @@
           "openrouter_model",
           "openrouter_fallback",
           "web_search",
+          "mcp_servers",
           "allow_model_fallback",
           "max_slots",
           "scopes",
@@ -718,6 +763,14 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
           },
           "allow_model_fallback": {
             "type": "boolean",
@@ -1198,6 +1251,85 @@
           }
         }
       },
+      "McpServerCreate": {
+        "type": "object",
+        "description": "A new MCP server.",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "type": "string",
+            "description": "Address of the Streamable HTTP endpoint."
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token itself, in plain text. It is stored encrypted, and answers mask it. Sent as bearer token, unless the client brings credentials of its own. Null or empty: none."
+          },
+          "allowed_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "*"
+            ],
+            "description": "Names of the tools that may be called; `*` means all."
+          },
+          "timeout_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 60,
+            "description": "How long connecting, listing the tools or a call may take."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      },
+      "McpServerUpdate": {
+        "type": "object",
+        "description": "Changes of an MCP server. Fields that are missing stay as they are. The id cannot be changed.",
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Address of the Streamable HTTP endpoint."
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token itself, in plain text. It is stored encrypted, and answers mask it. Sent as bearer token, unless the client brings credentials of its own. Null or empty: none."
+          },
+          "allowed_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the tools that may be called; `*` means all."
+          },
+          "timeout_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How long connecting, listing the tools or a call may take."
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "ApiKeyCreate": {
         "type": "object",
         "description": "A new API key. Its id is made from the name.",
@@ -1242,6 +1374,14 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
           },
           "allow_model_fallback": {
             "type": "boolean",
@@ -1320,6 +1460,13 @@
           "web_search": {
             "type": "boolean",
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
           },
           "allow_model_fallback": {
             "type": "boolean"
@@ -1865,6 +2012,7 @@
           "openrouter_model",
           "openrouter_fallback",
           "web_search",
+          "mcp_servers",
           "allow_model_fallback",
           "max_slots",
           "sso"
@@ -1927,6 +2075,14 @@
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
+          },
           "allow_model_fallback": {
             "type": "boolean",
             "default": true
@@ -1981,6 +2137,14 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
           },
           "scopes": {
             "type": "array",
@@ -3175,6 +3339,14 @@
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
+          },
           "allow_model_fallback": {
             "type": "boolean",
             "default": true
@@ -3234,6 +3406,14 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
           },
           "allow_model_fallback": {
             "type": "boolean",
@@ -3432,6 +3612,7 @@
               "allow_model_fallback",
               "openrouter_fallback",
               "web_search",
+              "mcp_servers",
               "scopes",
               "expires_at",
               "enabled",
@@ -7211,6 +7392,308 @@
         }
       }
     },
+    "/admin/api/mcp-servers": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "listMcpServers",
+        "summary": "List MCP servers",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The servers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "deleted"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/McpServer"
+                      }
+                    },
+                    "deleted": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "createMcpServer",
+        "summary": "Create an MCP server",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/admin/api/mcp-servers/{id}": {
+      "patch": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "updateMcpServer",
+        "summary": "Change an MCP server",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "deleteMcpServer",
+        "summary": "Delete an MCP server",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        }
+      }
+    },
+    "/admin/api/mcp-servers/{id}/reset": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "resetMcpServer",
+        "summary": "Reset an MCP server to its YAML values",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "field",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/NoContent"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/admin/api/mcp-servers/{id}/test": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "testMcpServer",
+        "summary": "Connect to an MCP server and list its tools",
+        "security": [
+          {
+            "AdminBearer": []
+          },
+          {
+            "AdminCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "message",
+                    "tools",
+                    "duration_ms"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "What went wrong; empty if nothing did."
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Names of all tools of the server, also of those that `allowed_tools` leaves out."
+                    },
+                    "duration_ms": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/admin/api/keys": {
       "get": {
         "tags": [
@@ -7875,7 +8358,8 @@
                     "max_slots",
                     "allow_model_fallback",
                     "openrouter_fallback",
-                    "web_search"
+                    "web_search",
+                    "mcp_servers"
                   ],
                   "properties": {
                     "items": {
@@ -7905,6 +8389,13 @@
                     "web_search": {
                       "type": "boolean",
                       "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+                    },
+                    "mcp_servers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all."
                     }
                   }
                 }
@@ -8313,7 +8804,7 @@
         ],
         "responses": {
           "200": {
-            "description": "One entry per model, backend, OpenRouter account, API key and settings section that differs. Secrets are masked.",
+            "description": "One entry per model, backend, OpenRouter account, MCP server, API key and settings section that differs. Secrets are masked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8330,6 +8821,7 @@
                               "model",
                               "backend",
                               "openrouter_account",
+                              "mcp_server",
                               "api_key",
                               "settings"
                             ]

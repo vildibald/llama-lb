@@ -8,6 +8,7 @@ import { login } from "./pages/login.js";
 import { logs } from "./pages/logs.js";
 import { models } from "./pages/models.js";
 import { openrouter } from "./pages/openrouter.js";
+import { mcpServers } from "./pages/mcp-servers.js";
 import { myKeys } from "./pages/my-keys.js";
 import { performance } from "./pages/performance.js";
 import { settings } from "./pages/settings.js";
@@ -29,6 +30,7 @@ const PAGES = {
   "my-keys": { title: "My keys", render: myKeys, roles: ["admin", "standard"] },
   usage: { title: "Usage", render: usage, roles: ["standard"] },
   openrouter: { title: "OpenRouter", render: openrouter },
+  "mcp-servers": { title: "MCP servers", render: mcpServers },
   logs: { title: "Request log", render: logs },
   settings: { title: "Settings", render: settings },
   account: { title: "Account", render: account, roles: ["admin", "standard"] },

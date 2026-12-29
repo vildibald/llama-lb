@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     images::{self, IMAGE_GENERATION},
+    mcp,
     request::{Result, text, unsupported},
 };
 
@@ -46,6 +47,7 @@ pub fn hosted(tool: &Value) -> Option<&'static str> {
 pub struct Hosted {
     pub search: std::result::Result<(), String>,
     pub image: std::result::Result<(), String>,
+    pub mcp: std::result::Result<(), String>,
 }
 
 impl Hosted {
@@ -53,6 +55,7 @@ impl Hosted {
     pub const ALL: Self = Self {
         search: Ok(()),
         image: Ok(()),
+        mcp: Ok(()),
     };
 }
 
@@ -61,9 +64,13 @@ pub enum ToolKind {
     Function,
     /// Takes any text instead of arguments.
     Custom,
-    /// Runs here and not at the client, as does the next one.
+    /// Runs here and not at the client, as do the next ones.
     WebSearch,
     Image,
+    /// Of the server that is its namespace. Calls that need an approval end the response.
+    Mcp {
+        needs_approval: bool,
+    },
 }
 
 /// What the client calls a function of the chat.
@@ -124,10 +131,18 @@ pub struct Functions {
     /// The only domains to search, if there are any.
     pub domains: Vec<String>,
     pub images: images::Options,
+    /// Labels of MCP servers whose tools have not been listed yet.
+    pub unlisted: Vec<String>,
 }
 
-pub fn functions(tools: &[Value], hosted: &Hosted) -> Result<Functions> {
+pub fn functions(request: &Map<String, Value>, hosted: &Hosted) -> Result<Functions> {
     let mut found = Functions::default();
+    let tools = match request.get("tools") {
+        None | Some(Value::Null) => return Ok(found),
+        Some(Value::Array(tools)) => tools,
+        Some(_) => return unsupported("`tools` must be an array"),
+    };
+    let mut servers: Vec<mcp::Options> = Vec::new();
     for (i, tool) in tools.iter().enumerate() {
         let at = format!("tools[{i}]");
         if tool["type"] == "namespace" {
@@ -150,8 +165,29 @@ pub fn functions(tools: &[Value], hosted: &Hosted) -> Result<Functions> {
             found.images = images::Options::read(tool, &at)?;
             let function = found.images.function();
             found.add_hosted(IMAGE_GENERATION, ToolKind::Image, function, &at)?;
+        } else if mcp::is_tool(tool) {
+            if let Err(why) = &hosted.mcp {
+                return unsupported(format!("`{at}`: {why}"));
+            }
+            let server = mcp::Options::read(tool, &at)?;
+            if servers.iter().any(|other| other.label == server.label) {
+                let label = &server.label;
+                return unsupported(format!("`{at}`: there are two servers named {label:?}"));
+            }
+            servers.push(server);
         } else {
             found.add(tool, None, &at)?;
+        }
+    }
+    // After the others, whose names the client has chosen, so that these ones give way.
+    for server in servers {
+        let Some(listed) = mcp::listed(request, &server.label) else {
+            found.unlisted.push(server.label);
+            continue;
+        };
+        for (name, tool, function) in mcp::functions(&server, listed, &found.tools) {
+            found.tools.insert(name, tool);
+            found.list.push(function);
         }
     }
     Ok(found)

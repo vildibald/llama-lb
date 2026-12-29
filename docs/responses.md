@@ -6,7 +6,7 @@
 
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search) and the [image generation](#image-generation).
+- Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search), [MCP servers](#mcp-servers) and the [image generation](#image-generation).
 - Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
@@ -19,6 +19,10 @@ A tool of a namespace is called `namespace__tool` in the chat. A `custom` tool b
 ## Web search
 
 llama-lb can run the `web_search` tool of Responses with a SearXNG of yours, also for engines without the tool. It is off by default. See [web-search.md](web-search.md).
+
+## MCP servers
+
+llama-lb can run the `mcp` tool of Responses with MCP servers that an admin has set up, also with approvals. See [mcp-servers.md](mcp-servers.md).
 
 ## Image generation
 

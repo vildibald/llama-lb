@@ -69,7 +69,9 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+**MCP servers** (`mcp_servers`) have an `id` and a `url`, and optional `api_key`, `allowed_tools`, `timeout_secs` and `enabled`. Models can call their tools, see [mcp-servers.md](mcp-servers.md).
+
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `mcp_servers` (ids of the servers it may use, default none, `["*"]` for all), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
 
 `expires_at` is a time in Unix milliseconds from when on the key is refused with 401; unset means never. Requests that are already running are not cut off. `scopes` lists the routes the key may use, and other routes answer 403. The default `["*"]` allows all, an empty list none:
 
@@ -80,6 +82,6 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 | `images` | `/v1/images/…` and `/v1/loras`; together with `responses` also the [`image_generation` tool](responses.md#image-generation) |
 | `videos` | `/v1/videos…` and `/v1/loras` |
 | `comfyui` | `/comfyui/{model}/…` |
-| `mcp` | `/mcp`, with all its tools for pictures and videos |
+| `mcp` | `/mcp`, with all its tools for pictures and videos; not needed for [other MCP servers](mcp-servers.md) |
 
 `/v1/models`, `/usage/` and the install scripts work with every valid key. No scope opens the admin API, which takes no API keys.

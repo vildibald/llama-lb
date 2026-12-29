@@ -994,10 +994,11 @@ mod tests {
     }
 
     /// Path and schema of the entities that admins write, and the field with their id.
-    const WRITTEN: [(&str, &str, &str); 4] = [
+    const WRITTEN: [(&str, &str, &str); 5] = [
         ("backends", "Backend", "id"),
         ("models", "Model", "name"),
         ("openrouter", "OpenRouterAccount", "id"),
+        ("mcp-servers", "McpServer", "id"),
         ("keys", "ApiKey", "id"),
     ];
 
@@ -1076,6 +1077,17 @@ mod tests {
                 assert_eq!(is_required, !accepts(without), "{name}.{field} is required");
             }
         }
+    }
+
+    #[test]
+    fn schemas_of_mcp_servers_match_the_config() {
+        let spec: Value = serde_json::from_str(SPEC).unwrap();
+        let schemas = &spec["components"]["schemas"];
+        let server = &config().mcp_servers[0];
+        let schema = &schemas["McpServerCreate"];
+        check_fields("McpServerCreate", schema, server, &[], |_| true);
+        let schema = &schemas["McpServerUpdate"];
+        check_fields("McpServerUpdate", schema, server, &["id"], |_| true);
     }
 
     #[test]

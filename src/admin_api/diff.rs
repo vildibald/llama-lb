@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    config::{ApiKey, Backend, Config, Entity, Model, OpenRouterAccount, Secret},
+    config::{ApiKey, Backend, Config, Entity, McpServer, Model, OpenRouterAccount, Secret},
     db::Kind,
     state::App,
 };
@@ -60,6 +60,12 @@ fn diff(file: &Config, current: &Config) -> Vec<Entry> {
         "openrouter_account",
         &entities::<OpenRouterAccount>(file),
         &entities::<OpenRouterAccount>(current),
+        &mut out,
+    );
+    compare(
+        "mcp_server",
+        &entities::<McpServer>(file),
+        &entities::<McpServer>(current),
         &mut out,
     );
     compare("api_key", &api_keys(file), &api_keys(current), &mut out);

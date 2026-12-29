@@ -21,6 +21,7 @@ impl Config {
         if let Some(url) = &self.web_search.url {
             check_url("web_search.url", url, &mut out);
         }
+        self.check_mcp_servers(&mut out);
         self.check_users(&mut out);
         if let Some(oidc) = &self.oidc {
             oidc.check(self.server.public_url.as_deref(), &mut out);
@@ -238,6 +239,18 @@ impl Config {
         }
         if let Some(id) = &openrouter.default_account {
             openrouter.check_account("openrouter.default_account", id, out);
+        }
+    }
+
+    fn check_mcp_servers(&self, out: &mut Vec<String>) {
+        let servers = &self.mcp_servers;
+        check_ids("mcp_servers", servers.iter().map(|s| s.id.as_str()), out);
+        for server in servers {
+            let at = format!("mcp_servers.{}", server.id);
+            check_url(&format!("{at}.url"), &server.url, out);
+            if server.timeout_secs == 0 {
+                out.push(format!("{at}.timeout_secs: must be at least 1"));
+            }
         }
     }
 
@@ -468,6 +481,10 @@ mod tests {
             => "health.interval_secs: must be at least 1";
         search_without_scheme: |c| c.web_search.url = Some("ftp://10.0.0.5".into())
             => "web_search.url: must be an http or https URL";
+        mcp_server_without_scheme: |c| c.mcp_servers[0].url = "10.0.0.5/mcp".into()
+            => "mcp_servers.wiki.url: relative URL without a base";
+        mcp_server_without_time: |c| c.mcp_servers[0].timeout_secs = 0
+            => "mcp_servers.wiki.timeout_secs: must be at least 1";
         no_search_results: |c| c.web_search.max_results = 0
             => "web_search.max_results: must be at least 1";
         zero_response_retention: |c| c.retention.responses = 0

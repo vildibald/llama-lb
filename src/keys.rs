@@ -184,15 +184,22 @@ fn check(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
             "expires_at must be in the future, in Unix milliseconds".to_owned(),
         ));
     }
-    check_models(snapshot, fields)
+    check_names(snapshot, fields)
 }
 
-/// Refuses names of models that do not exist.
-pub fn check_models(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
+/// Refuses names of models and MCP servers that do not exist.
+pub fn check_names(snapshot: &Snapshot, fields: &Patch) -> Result<(), ChangeError> {
     let models = fields.get("models").and_then(Value::as_array);
     for model in models.into_iter().flatten().filter_map(Value::as_str) {
         if model != "*" && !snapshot.config().models.iter().any(|m| m.name == model) {
             return Err(ChangeError::NotFound(format!("model {model}")));
+        }
+    }
+    let servers = fields.get("mcp_servers").and_then(Value::as_array);
+    for id in servers.into_iter().flatten().filter_map(Value::as_str) {
+        let mut known = snapshot.config().mcp_servers.iter();
+        if id != "*" && !known.any(|server| server.id == id) {
+            return Err(ChangeError::NotFound(format!("MCP server {id}")));
         }
     }
     Ok(())
@@ -207,13 +214,14 @@ fn owner(stored: &Stored, id: i64) -> Result<User, ChangeError> {
 }
 
 /// What users may set for their own keys. The rest, which decides about costs, is up to admins.
-const OWN_FIELDS: [&str; 9] = [
+const OWN_FIELDS: [&str; 10] = [
     "name",
     "models",
     "max_slots",
     "allow_model_fallback",
     "openrouter_fallback",
     "web_search",
+    "mcp_servers",
     "scopes",
     "expires_at",
     "enabled",
@@ -232,6 +240,12 @@ fn check_own(user: &User, fields: &Patch) -> Result<(), ChangeError> {
     for model in models.into_iter().flatten().filter_map(Value::as_str) {
         if model != "*" && !limits.allows(model) {
             return refuse(format!("you may not use the model {model}"));
+        }
+    }
+    let servers = fields.get("mcp_servers").and_then(Value::as_array);
+    for server in servers.into_iter().flatten().filter_map(Value::as_str) {
+        if server != "*" && !limits.may_use_mcp(server) {
+            return refuse(format!("you may not use the MCP server {server}"));
         }
     }
     let slots = fields.get("max_slots").and_then(Value::as_u64);
