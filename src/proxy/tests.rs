@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, header},
     response::IntoResponse,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{StreamExt, stream};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -6975,4 +6976,186 @@ async fn a_search_keeps_its_slot_until_it_is_over() {
     eventually(|| engine.requests().len() == 4 && server.in_flight() == 0).await;
     let done: Value = server.get(&path).await.json().await.unwrap();
     assert_eq!(kinds_of_items(&done), ["web_search_call", "message"]);
+}
+
+/// The beginning of a PNG, in base64, and its length.
+fn png(length: usize) -> String {
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    data.resize(length, b'x');
+    STANDARD.encode(data)
+}
+
+/// llama-lb with the engine as the only text backend, and a painter for pictures.
+async fn with_painter(
+    engine: &Searcher,
+    painter: &Mock,
+    edit: impl FnOnce(&mut Config),
+) -> TestServer {
+    let (engine, painter) = (engine.url(), painter.url());
+    TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        c.backends.remove(1);
+        c.backends[0].base_url = engine;
+        c.backends[1].base_url = painter;
+        c.backends[1].api = vec![Api::Images];
+        edit(c);
+    })
+    .await
+}
+
+fn painting(more: &Value) -> Value {
+    let mut body =
+        json!({"model": "model-a", "input": "Paint one.", "tools": [{"type": "image_generation"}]});
+    let more = more.as_object().unwrap().clone();
+    body.as_object_mut().unwrap().extend(more);
+    body
+}
+
+#[tokio::test]
+async fn makes_a_picture_for_a_response_and_changes_it() {
+    let (engine, painter) = (Searcher::start().await, Mock::start().await);
+    // Large ones have to get through the stream and the storage.
+    let picture = png(2 << 20);
+    painter.picture(picture.clone());
+    // Its own Responses API does not know the tool either.
+    let server = with_painter(&engine, &painter, |c| {
+        c.backends[0].api.push(Api::Responses);
+        c.api_keys[0].max_slots = Some(2);
+    })
+    .await;
+    for (store, stream) in [(true, true), (true, false), (false, true), (false, false)] {
+        let answer = async |body: Value| -> Value {
+            let response = server.post("/v1/responses", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut response: Value = if stream {
+                response_events(response).await.pop().unwrap()["response"].take()
+            } else {
+                response.json().await.unwrap()
+            };
+            assert_eq!(response["status"], "completed");
+            assert_eq!(response["output"][0]["result"], *picture);
+            assert_eq!(response["output"][0]["output_format"], "png");
+            assert_eq!(response["output"][1]["type"], "message");
+            response.take()
+        };
+        let mut body = painting(&json!({"store": store, "stream": stream}));
+        let first = answer(body.clone()).await;
+        let made = painter.requests().pop().unwrap();
+        assert_eq!(made.path, "/v1/images/generations");
+        assert_eq!(
+            made.body,
+            json!({"output_format": "jpeg", "prompt": "a lighthouse", "n": 1, "model": "model-b"})
+        );
+
+        if store {
+            body["previous_response_id"] = first["id"].clone();
+            body["input"] = "Change image_1.".into();
+        } else {
+            let mut input = first["output"].as_array().unwrap().clone();
+            input.push(json!({"role": "user", "content": "Change image_1."}));
+            body["input"] = input.into();
+        }
+        let second = answer(body).await;
+        assert_eq!(second["output"][0]["action"], "edit");
+        let edited = painter.requests().pop().unwrap();
+        assert_eq!(edited.path, "/v1/images/edits");
+        let parts = edited.body.as_array().unwrap();
+        let part = |name: &str| parts.iter().find(|part| part["name"] == name).unwrap();
+        assert_eq!(part("image")["type"], "image/png");
+        assert_eq!(part("image")["data"].as_array().unwrap().len(), 2 << 20);
+        assert_eq!(part("prompt")["data"], json!(b"at night"));
+        if store {
+            let path = format!("/v1/responses/{}", second["id"].as_str().unwrap());
+            let stored: Value = server.get(&path).await.json().await.unwrap();
+            assert_eq!(stored["output"], second["output"]);
+        }
+    }
+    eventually(|| server.in_flight() == 0).await;
+    for (path, body) in engine.requests() {
+        assert_eq!(path, "/v1/chat/completions");
+        assert!(body.to_string().len() < 10_000);
+    }
+    // Each picture has an entry of its own in the log.
+    let logged = |id: &str| server.app.metrics.recent(id).len();
+    assert_eq!((logged("a1"), logged("b1")), (8, 8));
+}
+
+#[tokio::test]
+async fn makes_pictures_only_if_it_can() {
+    let (engine, painter) = (Searcher::start().await, Mock::start().await);
+    let no_scope = |c: &mut Config| c.api_keys[0].scopes = vec![Scope::Responses];
+    for expected in ["scope `images`", "no model for this", "dall-e-9"] {
+        let mut body = painting(&json!({"store": false}));
+        let server = with_painter(&engine, &painter, |c| match expected {
+            "scope `images`" => no_scope(c),
+            "no model for this" => c.backends[1].enabled = false,
+            name => body["tools"][0]["model"] = name.into(),
+        })
+        .await;
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(engine.requests().len(), 0);
+    }
+    // An engine with a Responses API may make pictures of its own.
+    let server = with_painter(&engine, &painter, |c| {
+        no_scope(c);
+        c.backends[0].api.push(Api::Responses);
+    })
+    .await;
+    let body = painting(&json!({"store": false}));
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (path, body) = engine.requests().pop().unwrap();
+    assert_eq!(path, "/v1/responses");
+    assert_eq!(body["tools"], json!([{"type": "image_generation"}]));
+    assert_eq!(painter.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_picture_does_not_fail_the_response() {
+    let (engine, painter) = (Searcher::start().await, Mock::start().await);
+    painter.status(400);
+    for (max_slots, expected) in [(1, "only use one slot"), (2, "mock error")] {
+        let server = with_painter(&engine, &painter, |c| {
+            c.api_keys[0].max_slots = Some(max_slots);
+        })
+        .await;
+        let response = server.post("/v1/responses", &painting(&json!({}))).await;
+        let response: Value = response.json().await.unwrap();
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["output"][0]["status"], "failed");
+        let message = response["output"][0]["error"]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(response["output"][1]["type"], "message");
+    }
+}
+
+#[tokio::test]
+async fn a_picture_is_given_up_with_its_response() {
+    let (engine, painter) = (Searcher::start().await, Mock::start().await);
+    let server = with_painter(&engine, &painter, |_| {}).await;
+    painter.hold(true);
+    let body = painting(&json!({"stream": true}));
+    let mut response = server.post("/v1/responses", &body).await;
+    assert!(response.chunk().await.unwrap().is_some());
+    eventually(|| painter.requests().len() == 1).await;
+    // That of the text model is kept.
+    assert_eq!(server.in_flight(), 2);
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+
+    let body = painting(&json!({"background": true, "store": true}));
+    let queued = server.post("/v1/responses", &body).await;
+    let queued: Value = queued.json().await.unwrap();
+    eventually(|| painter.requests().len() == 2).await;
+    let path = format!("/v1/responses/{}/cancel", queued["id"].as_str().unwrap());
+    let cancelled = server.post(&path, &json!({})).await;
+    let cancelled: Value = cancelled.json().await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    eventually(|| server.in_flight() == 0).await;
+    assert_eq!(engine.requests().len(), 2);
 }

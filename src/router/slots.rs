@@ -42,6 +42,14 @@ impl<'a> From<&'a ApiKey> for Claim<'a> {
     }
 }
 
+impl Claim<'_> {
+    /// How many slots they may hold at most.
+    pub fn limit(&self) -> Option<u32> {
+        let limits = [self.max_slots, self.user.and_then(|(_, limit)| limit)];
+        limits.into_iter().flatten().min()
+    }
+}
+
 #[derive(Debug, Default)]
 struct Counts {
     keys: HashMap<String, u32>,

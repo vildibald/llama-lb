@@ -77,7 +77,7 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 |---|---|
 | `chat` | `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and its `count_tokens` |
 | `responses` | `/v1/responses` and `/v1/conversations`, with everything below them |
-| `images` | `/v1/images/…` and `/v1/loras` |
+| `images` | `/v1/images/…` and `/v1/loras`; together with `responses` also the [`image_generation` tool](responses.md#image-generation) |
 | `videos` | `/v1/videos…` and `/v1/loras` |
 | `comfyui` | `/comfyui/{model}/…` |
 | `mcp` | `/mcp`, with all its tools for pictures and videos |

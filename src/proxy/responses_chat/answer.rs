@@ -6,15 +6,16 @@ use serde_json::{Map, Value, json};
 
 use super::{
     citations::{Source, citations, sources},
-    tools::{self, Functions, Tool, ToolKind},
+    images::{self, Drawn, Options, Wish},
+    tools::{self, Functions, Hosted, Tool, ToolKind},
 };
 use crate::{db::now_ms, proxy::forward::new_id};
 
 /// Builds a response from the pieces of a chat completion. An unstreamed one is a single piece.
 ///
-/// If the model searches the web, there are several completions, one after the other. When one is
-/// over, [`Answer::is_waiting`] tells that its searches are to be run, and unless the response is
-/// finished after that, the next completion follows.
+/// If the model uses tools that run here, there are several completions, one after the other. When
+/// one is over, [`Answer::is_waiting`] tells that its calls are to be run, and unless the response
+/// is finished after that, the next completion follows.
 pub struct Answer {
     /// The response without what is only known at the end.
     response: Value,
@@ -36,14 +37,35 @@ pub struct Answer {
     lists_sources: bool,
     /// What the model may cite.
     sources: Vec<Source>,
-    /// Searches to be run, with their places in the output.
-    searches: Vec<(usize, String)>,
+    /// How the client has set up the image generation.
+    images: Options,
+    /// Calls to be run here, with their places in the output.
+    pending: Vec<(usize, HostedCall)>,
     /// Where the items of this completion begin.
     first_item: usize,
     finish_reason: Option<String>,
     usage: Tally,
     /// The engine's own measurements, for the metrics.
     timings: Tally,
+}
+
+/// A call of a tool that runs here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostedCall {
+    /// What to search for.
+    Search(String),
+    Image(Wish),
+}
+
+/// What came out of a call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Found(Vec<Value>),
+    Drawn(Drawn),
+    /// Why it failed, which the model gets to know about pictures.
+    Failed(String),
+    /// The limit was reached.
+    NotRun,
 }
 
 /// Numbers of all completions.
@@ -218,8 +240,13 @@ impl Answer {
         });
         let tools = set("tools").and_then(Value::as_array);
         // A request with others was not translated.
-        let tools = tools.and_then(|tools| tools::functions(tools, Ok(())).ok());
-        let Functions { tools, domains, .. } = tools.unwrap_or_default();
+        let tools = tools.and_then(|tools| tools::functions(tools, &Hosted::ALL).ok());
+        let Functions {
+            tools,
+            domains,
+            images,
+            ..
+        } = tools.unwrap_or_default();
         let included = set("include").and_then(Value::as_array);
         let lists_sources =
             included.is_some_and(|i| i.iter().any(|i| i == "web_search_call.action.sources"));
@@ -237,7 +264,8 @@ impl Answer {
             domains,
             lists_sources,
             sources: history.flat_map(sources).collect(),
-            searches: Vec::new(),
+            images,
+            pending: Vec::new(),
             first_item: 0,
             finish_reason: None,
             usage: Tally::default(),
@@ -250,15 +278,18 @@ impl Answer {
         self.is_finished
     }
 
-    /// Whether the completion is over and there are searches to be run.
+    /// Whether the completion is over and there are calls to be run here.
     pub const fn is_waiting(&self) -> bool {
-        !self.searches.is_empty()
+        !self.pending.is_empty()
     }
 
-    pub fn may_search(&self) -> bool {
-        self.tools
-            .values()
-            .any(|tool| tool.kind == ToolKind::WebSearch)
+    pub fn has_hosted_tools(&self) -> bool {
+        let mut tools = self.tools.values();
+        tools.any(|tool| matches!(tool.kind, ToolKind::WebSearch | ToolKind::Image))
+    }
+
+    pub const fn images(&self) -> &Options {
+        &self.images
     }
 
     pub fn domains(&self) -> &[String] {
@@ -361,10 +392,10 @@ impl Answer {
         for (i, call) in calls.iter().enumerate() {
             let is_last = i + 1 == calls.len();
             if reason.is_none()
-                && self.tool(&call.name).kind == ToolKind::WebSearch
                 && let Some(index) = call.index
+                && let Some(hosted) = self.hosted_call(call)
             {
-                self.searches.push((index, tools::query(&call.arguments)));
+                self.pending.push((index, hosted));
                 continue;
             }
             self.finish_call(
@@ -381,38 +412,56 @@ impl Answer {
         events
     }
 
-    /// Announces the searches that are to be run, and returns what they are for. Only the first
-    /// ones are run, up to the limit.
-    pub fn start_searches(&mut self, limit: usize, events: &mut Vec<Value>) -> Vec<String> {
-        let run = &self.searches[..limit.min(self.searches.len())];
-        let (places, queries): (Vec<_>, Vec<_>) = run.iter().cloned().unzip();
-        for index in places {
-            events.push(self.search_event("searching", index));
+    /// What the tool that runs here is to do, if it is one.
+    fn hosted_call(&self, call: &Call) -> Option<HostedCall> {
+        match self.tool(&call.name).kind {
+            ToolKind::WebSearch => Some(HostedCall::Search(tools::query(&call.arguments))),
+            ToolKind::Image => Some(HostedCall::Image(Wish::read(&call.arguments))),
+            ToolKind::Function | ToolKind::Custom => None,
         }
-        queries
     }
 
-    /// Takes what the searches found, nothing for those that failed. Searches without an outcome
-    /// were not run. The response is finished if the client has to answer calls, or if it is the
-    /// `last` completion.
-    pub fn finish_searches(
-        &mut self,
-        outcomes: Vec<Option<Vec<Value>>>,
-        is_last: bool,
-    ) -> Vec<Value> {
+    /// The calls to be run, with their places in the output.
+    pub fn pending(&self) -> &[(usize, HostedCall)] {
+        &self.pending
+    }
+
+    /// Announces that a pending call is run.
+    pub fn start_call(&mut self, index: usize) -> Option<Value> {
+        let (_, call) = self.pending.iter().find(|(place, _)| *place == index)?;
+        let state = match call {
+            HostedCall::Search(_) => "web_search_call.searching",
+            HostedCall::Image(_) => "image_generation_call.generating",
+        };
+        Some(self.hosted_event(state, index))
+    }
+
+    /// Takes what came out of a pending call.
+    pub fn finish_hosted(&mut self, index: usize, outcome: Outcome) -> Vec<Value> {
         let mut events = Vec::new();
-        let mut outcomes = outcomes.into_iter();
-        for (index, query) in std::mem::take(&mut self.searches) {
-            let (status, results) = match outcomes.next() {
-                Some(Some(results)) => ("completed", Some(results)),
-                Some(None) => ("failed", None),
-                None => ("incomplete", None),
-            };
-            if results.is_some() {
-                events.push(self.search_event("completed", index));
+        let Some(place) = self.pending.iter().position(|(place, _)| *place == index) else {
+            return events;
+        };
+        match self.pending.remove(place).1 {
+            HostedCall::Search(query) => {
+                let (status, results) = match outcome {
+                    Outcome::Found(results) => ("completed", Some(results)),
+                    Outcome::NotRun => ("incomplete", None),
+                    Outcome::Drawn(_) | Outcome::Failed(_) => ("failed", None),
+                };
+                if results.is_some() {
+                    events.push(self.hosted_event("web_search_call.completed", index));
+                }
+                self.finish_search(index, &query, status, results, &mut events);
             }
-            self.finish_search(index, &query, status, results, &mut events);
+            HostedCall::Image(wish) => self.finish_image(index, &wish, outcome, &mut events),
         }
+        events
+    }
+
+    /// All pending calls have their outcomes. The response is finished if the client has to answer
+    /// calls, or if it is the `last` completion.
+    pub fn finish_calls(&mut self, is_last: bool) -> Vec<Value> {
         let mut round = self.output[self.first_item..].iter();
         let is_for_client = round.any(|item| {
             matches!(
@@ -421,13 +470,12 @@ impl Answer {
             )
         });
         if is_for_client || is_last {
-            events.push(self.terminal("completed"));
-        } else {
-            self.finish_reason = None;
-            self.usage.finish_round();
-            self.finish_timings();
+            return vec![self.terminal("completed")];
         }
-        events
+        self.finish_reason = None;
+        self.usage.finish_round();
+        self.finish_timings();
+        Vec::new()
     }
 
     /// The items of the completion that is over. The next one builds on them.
@@ -446,9 +494,33 @@ impl Answer {
         }
     }
 
-    fn search_event(&mut self, state: &str, index: usize) -> Value {
+    fn hosted_event(&mut self, state: &str, index: usize) -> Value {
         let fields = json!({"item_id": self.output[index]["id"], "output_index": index});
-        self.event(&format!("response.web_search_call.{state}"), fields)
+        self.event(&format!("response.{state}"), fields)
+    }
+
+    fn finish_image(
+        &mut self,
+        index: usize,
+        wish: &Wish,
+        outcome: Outcome,
+        events: &mut Vec<Value>,
+    ) {
+        let id = &self.output[index]["id"];
+        let why = match outcome {
+            Outcome::Drawn(drawn) => {
+                let item = images::made(id, wish, &self.images, drawn);
+                events.push(self.hosted_event("image_generation_call.completed", index));
+                self.finish_item(index, &item, events);
+                return;
+            }
+            Outcome::Failed(why) => why,
+            Outcome::Found(_) | Outcome::NotRun => {
+                "the limit of this response is reached; answer without it".to_owned()
+            }
+        };
+        let item = images::failed(id, wish, &self.images, &why);
+        self.finish_item(index, &item, events);
     }
 
     fn finish_search(
@@ -483,7 +555,12 @@ impl Answer {
         }
         self.start(&Value::Null, &mut events);
         for item in &mut self.output {
-            if item["status"] == "in_progress" {
+            if item["status"] != "in_progress" {
+                continue;
+            }
+            if item["type"] == "image_generation_call" {
+                *item = images::failed(&item["id"], &Wish::default(), &self.images, message);
+            } else {
                 item["status"] = "incomplete".into();
             }
         }
@@ -678,12 +755,16 @@ impl Answer {
                 ToolKind::Function => call.item(&id("fc_"), "in_progress", &tool, ""),
                 ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
                 ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
+                ToolKind::Image => images::started(&id("ig_")),
             };
             let index = self.add_item(&item, events);
             self.calls[place].index = Some(index);
-            if tool.kind == ToolKind::WebSearch {
-                events.push(self.search_event("in_progress", index));
-            }
+            let started = match tool.kind {
+                ToolKind::WebSearch => Some("web_search_call.in_progress"),
+                ToolKind::Image => Some("image_generation_call.in_progress"),
+                ToolKind::Function | ToolKind::Custom => None,
+            };
+            events.extend(started.map(|state| self.hosted_event(state, index)));
             index
         };
         // The input of the others is inside of the arguments, so it is only known at the end.
@@ -699,11 +780,18 @@ impl Answer {
         let Some(index) = call.index else { return };
         let id = self.output[index]["id"].clone();
         let tool = self.tool(&call.name);
-        if tool.kind == ToolKind::WebSearch {
-            // The turn was cut off, so none of its searches is run.
-            let query = tools::query(&call.arguments);
-            self.finish_search(index, &query, "incomplete", None, events);
-            return;
+        // The turn was cut off, so none of its calls is run here.
+        match self.hosted_call(call) {
+            Some(HostedCall::Search(query)) => {
+                self.finish_search(index, &query, "incomplete", None, events);
+                return;
+            }
+            Some(HostedCall::Image(wish)) => {
+                let why = Outcome::Failed("the turn of the model was cut off".to_owned());
+                self.finish_image(index, &wish, why, events);
+                return;
+            }
+            None => {}
         }
         if tool.kind == ToolKind::Custom {
             let input = tools::input(&call.arguments);
