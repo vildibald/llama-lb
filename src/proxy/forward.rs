@@ -638,7 +638,7 @@ fn hosted(caller: &Caller, body: &Map<String, Value>) -> Hosted {
     Hosted { search, image, mcp }
 }
 
-/// Whether the gateway takes care of tools in a request or its history. Then even backends with a
+/// Whether the gateway takes care of tools that engines do not know in a request or its history. Then even backends with a
 /// Responses API of their own get a translated one.
 fn runs_tools(
     caller: &Caller,
@@ -652,7 +652,8 @@ fn runs_tools(
     let calls = !caller.snapshot.config().mcp_servers.is_empty()
         && hosted.mcp.is_ok()
         && responses_chat::needs_mcp(body);
-    endpoint.kind == EndpointKind::Responses && (searches || draws || calls)
+    let clicks = responses_chat::needs_computer(body);
+    endpoint.kind == EndpointKind::Responses && (searches || draws || calls || clicks)
 }
 
 /// Where a request for text may go, and what to ask the backends that have no Responses API.

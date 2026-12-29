@@ -15,7 +15,7 @@ use super::{
     eventually,
 };
 use crate::{
-    config::{Api, Config, Engine, Secret},
+    config::{Api, Config, Engine, Modality, Secret},
     db::LogEntry,
     health,
 };
@@ -359,6 +359,56 @@ pub async fn calls_mcp_servers(engine: &TextEngine<'_>, can_decide: bool) {
     for (tool, arguments) in calls {
         assert_eq!(tool, "read_page");
         assert!(arguments["title"].as_str().unwrap().contains("Zebra"));
+    }
+}
+
+/// Goes on after an action on the client's computer. If the model can decide on its own, it has to look
+/// at the screen and to type. The models here cannot see, so there are no screenshots.
+pub async fn uses_a_computer(engine: &TextEngine<'_>, can_decide: bool) {
+    let server = engine
+        .server_with(|c| c.backends[0].input = [Modality::Text, Modality::Image].into())
+        .await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "tools": [{"type": "computer"}],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+        body["input"] = json!([
+            {"role": "user", "content": "Save the file."},
+            {
+                "type": "computer_call", "id": "cu_1", "call_id": "c1", "status": "completed",
+                "actions": [{"type": "keypress", "keys": ["CTRL", "S"]}],
+                "pending_safety_checks": [],
+            },
+        ]);
+        let answer = events(&server, path, &body).await;
+        let last = answer.last().unwrap();
+        assert_ne!(last["type"], "response.failed", "{answer:?}");
+        // It may want to use the computer again instead of writing something.
+        assert_ne!(last["response"]["output"], json!([]), "{answer:?}");
+        return;
+    }
+    for (question, kind) in [
+        ("Take a screenshot of the computer.", "screenshot"),
+        ("Type the word zebra on the computer, right now.", "type"),
+    ] {
+        body["input"] = json!(question);
+        let answer = events(&server, path, &body).await;
+        let last = answer.last().unwrap();
+        assert_eq!(last["type"], "response.completed", "{answer:?}");
+        let output = last["response"]["output"].as_array().unwrap();
+        let call = output.iter().find(|i| i["type"] == "computer_call");
+        let call = call.unwrap_or_else(|| panic!("no call in {last}"));
+        let mut actions = call["actions"].as_array().unwrap().iter();
+        let action = actions.find(|action| action["type"] == kind);
+        let action = action.unwrap_or_else(|| panic!("no {kind} in {last}"));
+        if kind == "type" {
+            let text = action["text"].as_str().unwrap().to_lowercase();
+            assert!(text.contains("zebra"), "{text}");
+        }
     }
 }
 

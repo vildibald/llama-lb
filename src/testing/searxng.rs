@@ -95,7 +95,7 @@ struct Model {
 
 /// Calls `web_search`, `image_generation` or the tool of an MCP server that the user names if it can,
 /// and answers when it has the result. It edits `image_1` if the user says so. Its Responses API does
-/// not know the tools.
+/// not know the tools. With `computer`, it looks at the screen, then clicks, and then answers.
 pub struct Searcher {
     served: Served,
     model: Model,
@@ -150,17 +150,30 @@ async fn complete(State(model): State<Model>, Json(body): Json<Value>) -> Respon
     } else {
         json!({"prompt": "a lighthouse"})
     };
-    let (message, reason) = if tool.is_some() && last["role"] == "user" {
-        let function = json!({"name": tool, "arguments": arguments.to_string()});
-        let call = json!({"index": 0, "id": "call", "type": "function", "function": function});
-        (
-            json!({"role": "assistant", "content": null, "tool_calls": [call]}),
-            "tool_calls",
-        )
-    } else {
-        let text = "17 degrees, see https://weather.example/paris.";
-        (json!({"role": "assistant", "content": text}), "stop")
+    let mut offered = body["tools"].as_array().into_iter().flatten();
+    let has_computer = offered.any(|tool| tool["function"]["name"] == "computer");
+    let seen = body["messages"].as_array().unwrap().iter();
+    let seen = seen.filter(|message| message["role"] == "tool").count();
+    let (tool, arguments) = match seen {
+        0 if has_computer => (Some("computer"), json!({"action": "screenshot"})),
+        1 if has_computer => (
+            Some("computer"),
+            json!({"action": "click", "x": 750, "y": 500}),
+        ),
+        _ => (tool, arguments),
     };
+    let (message, reason) =
+        if (has_computer && seen < 2) || tool.is_some() && last["role"] == "user" {
+            let function = json!({"name": tool, "arguments": arguments.to_string()});
+            let call = json!({"index": 0, "id": "call", "type": "function", "function": function});
+            (
+                json!({"role": "assistant", "content": null, "tool_calls": [call]}),
+                "tool_calls",
+            )
+        } else {
+            let text = "17 degrees, see https://weather.example/paris.";
+            (json!({"role": "assistant", "content": text}), "stop")
+        };
     let is_streamed = body["stream"] == true;
     let mut requests = model.requests.lock().unwrap();
     requests.push(("/v1/chat/completions", body));

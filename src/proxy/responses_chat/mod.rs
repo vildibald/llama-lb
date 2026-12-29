@@ -5,6 +5,7 @@
 
 mod answer;
 mod citations;
+mod computer;
 mod images;
 mod mcp;
 mod request;
@@ -93,6 +94,11 @@ pub fn needs_images(request: &Map<String, Value>) -> bool {
 /// The same for tools of MCP servers.
 pub fn needs_mcp(request: &Map<String, Value>) -> bool {
     has(request, "tools", mcp::is_tool) || has(request, "input", mcp::is_item)
+}
+
+/// Whether only a translated request can use the client's computer.
+pub fn needs_computer(request: &Map<String, Value>) -> bool {
+    has(request, "tools", computer::is_tool) || has(request, "input", computer::is_item)
 }
 
 fn has(request: &Map<String, Value>, field: &str, test: fn(&Value) -> bool) -> bool {

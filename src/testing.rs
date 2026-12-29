@@ -20,6 +20,7 @@ mod wan2gp_e2e;
 use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::Router;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -157,6 +158,15 @@ pub async fn eventually(condition: impl Fn() -> bool) {
 pub async fn dead_url() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     format!("http://{}", listener.local_addr().unwrap())
+}
+
+/// The data URL of a PNG of a size, without any pixels.
+pub fn screenshot(width: u32, height: u32) -> String {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(width.to_be_bytes());
+    png.extend(height.to_be_bytes());
+    png.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
 }
 
 pub fn chat(model: &str, stream: bool) -> Value {

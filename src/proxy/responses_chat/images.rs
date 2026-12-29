@@ -300,7 +300,7 @@ fn result(item: &Value) -> Option<&str> {
 }
 
 /// The bytes of a data URL, or of base64 alone.
-fn decoded(picture: &str) -> Option<Bytes> {
+pub fn decoded(picture: &str) -> Option<Bytes> {
     let data = if let Some(url) = picture.strip_prefix("data:") {
         let (kind, data) = url.split_once(',')?;
         kind.ends_with(";base64").then_some(data)?

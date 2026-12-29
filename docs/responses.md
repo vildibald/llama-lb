@@ -6,7 +6,7 @@
 
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search), [MCP servers](#mcp-servers) and the [image generation](#image-generation).
+- Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search), [MCP servers](#mcp-servers) and the [image generation](#image-generation). [Computer use](#computer-use), which the client runs, is translated too.
 - Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
@@ -46,6 +46,27 @@ The output then has an item of the type `image_generation_call` with the picture
 - **Storage:** a stored response contains its pictures, and so does the input of every later one that builds on it. They take that much space in the database until `retention.responses_days` is over.
 
 While a tool runs, streams get a comment every 15 seconds, so that proxies do not cut them off.
+
+## Computer use
+
+With the `computer` tool, the model looks at screenshots and says where to click and what to type. The client does that, and sends the next screenshot:
+
+```sh
+curl http://127.0.0.1:8080/v1/responses -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model": "default", "input": "Look up the weather in Paris.", "tools": [{"type": "computer"}]}'
+```
+
+The output has a `computer_call` with `actions`, at first only a `screenshot`. The next request has a `computer_call_output` with the screenshot, as in [OpenAI's guide](https://developers.openai.com/api/docs/guides/tools-computer-use). The older `computer_use_preview` works too, with one `action` in each `computer_call`. There is nothing to configure.
+
+**There are no safety checks.** `pending_safety_checks` is always empty, and what is on the screen can mislead the model (prompt injection). So the client should use a virtual machine or a container without your accounts, and ask a person before anything that matters.
+
+- **Models:** it takes one that sees pictures, calls tools and knows its way around a screen. In tests with drawn screenshots, Muse Glimmer 1.5 30B and Mistral 5 Nemochonk Nano hit every button, and Qwen4 35B missed about one in fifteen.
+- **Backends:** all with `openai` in their `api` list, also those with an own Responses API, if their [`input`](routing.md#input-and-output) has `image`. That already goes for the first request, which has no picture yet. A backend with `responses` but not `openai`, and OpenRouter, get the request unchanged.
+- **Screenshots** have to be `data:` URLs, because the coordinates are in their pixels and llama-lb opens no addresses to find out their size. With `computer_use_preview`, they are in the pixels of `display_width` and `display_height`, and addresses work. Until there is a screenshot, the last picture in a message of the user counts as the screen.
+- **Calls that make no sense**, like a click without a place, become a `screenshot`, and what follows them in the same turn is left out. So does a click before the model has seen the screen.
+- **Drags** of the model go straight from one point to another.
+- **Names:** a client cannot have a function of its own named `computer` in the same request.
+- **Context and storage:** all screenshots of a conversation are sent to the model again each time, and `truncation` has no effect. Stored responses keep them until `retention.responses_days` is over.
 
 ## Stateful emulation
 

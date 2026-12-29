@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::{
+    computer::{self, COMPUTER},
     images::{self, IMAGE_GENERATION},
     mcp,
     request::{Result, text, unsupported},
@@ -31,12 +32,14 @@ pub fn is_web_search(tool: &Value) -> bool {
         .is_some_and(|kind| WEB_SEARCH_TYPES.contains(&kind))
 }
 
-/// The function that stands for a tool that runs here, by the tool or a choice of it.
+/// The function that stands for a tool without a name of its own, by the tool or a choice of it.
 pub fn hosted(tool: &Value) -> Option<&'static str> {
     if is_web_search(tool) {
         Some(WEB_SEARCH)
     } else if images::is_tool(tool) {
         Some(IMAGE_GENERATION)
+    } else if computer::is_tool(tool) {
+        Some(COMPUTER)
     } else {
         None
     }
@@ -71,6 +74,8 @@ pub enum ToolKind {
     Mcp {
         needs_approval: bool,
     },
+    /// The client does what the model wants, but not in the words of the model.
+    Computer,
 }
 
 /// What the client calls a function of the chat.
@@ -131,6 +136,7 @@ pub struct Functions {
     /// The only domains to search, if there are any.
     pub domains: Vec<String>,
     pub images: images::Options,
+    pub computer: computer::Options,
     /// Labels of MCP servers whose tools have not been listed yet.
     pub unlisted: Vec<String>,
 }
@@ -165,6 +171,10 @@ pub fn functions(request: &Map<String, Value>, hosted: &Hosted) -> Result<Functi
             found.images = images::Options::read(tool, &at)?;
             let function = found.images.function();
             found.add_hosted(IMAGE_GENERATION, ToolKind::Image, function, &at)?;
+        } else if computer::is_tool(tool) {
+            found.computer = computer::Options::read(tool);
+            let function = computer::function(tool);
+            found.add_hosted(COMPUTER, ToolKind::Computer, function, &at)?;
         } else if mcp::is_tool(tool) {
             if let Err(why) = &hosted.mcp {
                 return unsupported(format!("`{at}`: {why}"));

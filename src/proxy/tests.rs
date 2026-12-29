@@ -17,7 +17,10 @@ use crate::{
         NewResponseItem, Override, now_ms,
     },
     router::EndpointKind,
-    testing::{KEY, McpStandIn, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually},
+    testing::{
+        KEY, McpStandIn, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually,
+        screenshot,
+    },
 };
 
 async fn ids(server: &TestServer) -> Vec<String> {
@@ -7452,4 +7455,93 @@ async fn a_call_ends_when_the_client_leaves() {
     drop(response);
     eventually(|| server.in_flight() == 0).await;
     assert_eq!(engine.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn uses_the_computer_of_the_client() {
+    let (engine, blind) = (Searcher::start().await, Searcher::start().await);
+    let (url, blind_url) = (engine.url(), blind.url());
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        c.backends.truncate(2);
+        c.backends[0].base_url = url;
+        // Its own Responses API knows nothing about it.
+        c.backends[0].api.push(Api::Responses);
+        c.backends[0].input = [Modality::Text, Modality::Image].into();
+        // It has more free slots, but cannot see.
+        c.backends[1].base_url = blind_url;
+        c.backends[1].input = [Modality::Text].into();
+        c.backends[1].slots = 100;
+    })
+    .await;
+    let tools = [
+        json!({"type": "computer"}),
+        json!({
+            "type": "computer_use_preview", "environment": "linux",
+            "display_width": 1000, "display_height": 600,
+        }),
+    ];
+    for (tool, store, stream) in [
+        (0, true, true),
+        (0, false, false),
+        (1, true, false),
+        (1, false, true),
+    ] {
+        let mut body = json!({
+            "model": "model-a", "input": [{"role": "user", "content": "Pay."}],
+            "tools": [tools[tool]], "store": store, "stream": stream,
+        });
+        let click = json!({"type": "click", "x": 750, "y": 300, "button": "left"});
+        for expected in [json!({"type": "screenshot"}), click] {
+            let mut response = response_to(&server, &body).await;
+            assert_eq!(response["status"], "completed", "{response}");
+            let call = response["output"][0].take();
+            assert_eq!(call["type"], "computer_call");
+            if tool == 0 {
+                assert_eq!(call["actions"], json!([expected]));
+            } else {
+                assert_eq!(call["action"], expected);
+            }
+            let output = json!({
+                "type": "computer_call_output", "call_id": call["call_id"],
+                "output": {"type": "computer_screenshot", "image_url": screenshot(1000, 600)},
+            });
+            if store {
+                body["previous_response_id"] = response["id"].clone();
+                body["input"] = json!([output]);
+            } else {
+                let input = body["input"].as_array_mut().unwrap();
+                input.extend([call, output]);
+            }
+        }
+        let response = response_to(&server, &body).await;
+        assert_eq!(types(&response), ["message"]);
+    }
+    let requests = engine.requests();
+    assert_eq!(requests.len(), 12);
+    assert!(
+        requests
+            .iter()
+            .all(|(path, _)| *path == "/v1/chat/completions")
+    );
+    assert_eq!(blind.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn leaves_the_computer_to_backends_that_only_have_responses() {
+    let engine = Searcher::start().await;
+    let url = engine.url();
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.backends.truncate(1);
+        c.backends[0].base_url = url;
+        c.backends[0].api = vec![Api::Responses];
+        c.backends[0].input = [Modality::Text, Modality::Image].into();
+    })
+    .await;
+    let body = json!({"model": "model-a", "input": "Pay.", "tools": [{"type": "computer"}]});
+    response_to(&server, &body).await;
+    let (path, asked) = engine.requests().remove(0);
+    assert_eq!((path, &asked["tools"]), ("/v1/responses", &body["tools"]));
 }
