@@ -51,7 +51,7 @@ retention:
 # clients:
 #   main_model: model-a            # default model in setups of opencode and omp; default: the first the key may use
 
-# web_search:                      # the web_search tool of Responses, see docs/responses.md; only for keys with web_search: true
+# web_search:                      # the web_search tool of Responses, see docs/web-search.md; only for keys with web_search: true
 #   url: http://10.0.0.5:8080      # a SearXNG with "json" in search.formats of its settings.yml
 #   max_results: 5                 # results of one search that the model gets
 #   timeout_secs: 10

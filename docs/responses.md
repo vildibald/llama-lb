@@ -18,23 +18,7 @@ A tool of a namespace is called `namespace__tool` in the chat. A `custom` tool b
 
 ## Web search
 
-llama-lb can run the `web_search` tool with a [SearXNG](https://docs.searxng.org) of yours. It takes two steps:
-
-1. Set `web_search.url` in the config, or the address under Settings in the admin UI. SearXNG only answers with JSON if its `settings.yml` allows it, and its limiter must let llama-lb through:
-   ```yaml
-   search:
-     formats: [html, json]
-   ```
-2. Turn on `web_search` for the API key. For a key of a standard user, the limits of the user need it too. It is off by default, because **the queries go to the search engines that your SearXNG asks**, and a model that reads pages of strangers can be misled by them (prompt injection). Be careful with keys whose clients let the model run commands.
-
-The model then searches with a function `web_search`. llama-lb runs the search, gives the model the titles, addresses and snippets of the first `web_search.max_results` pages, and asks the same backend again, until the model answers or calls a tool of the client. The client gets a single response with `web_search_call` items and their events, `url_citation` annotations for the addresses in the text, and the usage of all rounds together. The slot stays taken in the meantime. Only the query is sent to SearXNG, and it is not logged.
-
-- This works on all backends with `openai` in their `api` list, also on those with an own Responses API, since local engines do not have the tool. Without the two steps above, such a backend gets the request unchanged, and others answer 400. A backend with `responses` but not `openai`, and OpenRouter, always get it unchanged.
-- One response can have as many searches as the smaller of `max_tool_calls` and `web_search.max_searches`. After that, the model is told to answer with what it knows.
-- If a search fails, the item has the status `failed`, the model is told, and the log says why.
-- `filters.allowed_domains` and `user_location` work; other filters get a 400. `search_context_size` and `external_web_access` have no effect, because pages are never opened, only searched for.
-- Items always have their `results`, which OpenAI only sends on request. The next request needs them: stored responses keep them, and clients that keep the history themselves should send the items back as they are. For items without results, the model is told that these are gone.
-- A client cannot have a function of its own named `web_search` in the same request.
+llama-lb can run the `web_search` tool of Responses with a SearXNG of yours, also for engines without the tool. It is off by default. See [web-search.md](web-search.md).
 
 ## Stateful emulation
 

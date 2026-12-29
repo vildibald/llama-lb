@@ -45,7 +45,7 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `retention.responses_days` | 30 | terminal Responses, their conversations and items, and detached conversation items; active Responses never expire |
 | `retention.stats_days` | 90 | per-minute performance and slot usage, and the up and down history of backends |
 | `clients.main_model` | none | name of the model that the [client setup scripts](install-clients.md#main-model) make the default; without it, the first model the key may use |
-| `web_search.url` | none | address of a SearXNG for the `web_search` tool of Responses, see [responses.md](responses.md#web-search); without it, there are no searches |
+| `web_search.url` | none | address of a SearXNG for the `web_search` tool of Responses, see [web-search.md](web-search.md); without it, there are no searches |
 | `web_search.max_results` | 5 | results of one search that the model gets |
 | `web_search.timeout_secs` | 10 | time for one search |
 | `web_search.max_searches` | 10 | searches for one response |
@@ -69,7 +69,7 @@ For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine`
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [responses.md](responses.md#web-search)), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
 
 `expires_at` is a time in Unix milliseconds from when on the key is refused with 401; unset means never. Requests that are already running are not cut off. `scopes` lists the routes the key may use, and other routes answer 403. The default `["*"]` allows all, an empty list none:
 
