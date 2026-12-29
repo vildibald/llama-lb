@@ -37,11 +37,16 @@ fn stream_of(chunks: &[Value]) -> Vec<u8> {
 
 /// The events of a stream that arrives in pieces of a size.
 async fn translated(bytes: &[u8], size: usize) -> Vec<Value> {
+    let request = object(&json!({"model": "model-a", "input": "hi"}));
+    translated_for(&request, bytes, size).await
+}
+
+async fn translated_for(request: &Map<String, Value>, bytes: &[u8], size: usize) -> Vec<Value> {
     let pieces: Vec<_> = bytes
         .chunks(size)
         .map(|piece| Ok::<_, Infallible>(Bytes::copy_from_slice(piece)))
         .collect();
-    let answer = Answer::new(&object(&json!({"model": "model-a", "input": "hi"})));
+    let answer = Answer::new(request);
     let out: Vec<_> = events(stream::iter(pieces), answer).collect().await;
     let mut splitter = Splitter::default();
     let mut events = Vec::new();
@@ -462,4 +467,124 @@ fn translates_whole_answers() {
     crate::proxy::responses::output_to_response_input_items(output).unwrap();
 
     assert!(answer().whole(&json!({"object": "list"})).is_none());
+}
+
+/// A custom tool with a grammar, and a function and a custom tool in a namespace.
+fn special_tools() -> Value {
+    json!([
+        {
+            "type": "custom", "name": "apply_patch", "description": "Edits files.",
+            "format": {"type": "grammar", "syntax": "lark", "definition": "start: /.+/"},
+        },
+        {"type": "namespace", "name": "files", "description": "Files", "tools": [
+            {"type": "function", "name": "read", "parameters": {"type": "object"}},
+            {"type": "custom", "name": "note"},
+        ]},
+    ])
+}
+
+#[test]
+fn turns_custom_and_namespaced_tools_into_functions() {
+    let parameters = json!({
+        "type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"],
+        "additionalProperties": false,
+    });
+    let chat = chat(&json!({
+        "tools": special_tools(), "tool_choice": {"type": "custom", "name": "apply_patch"},
+        "input": [
+            {"role": "user", "content": "hi"},
+            {"type": "custom_tool_call", "call_id": "1", "name": "apply_patch", "input": "a\n\"b\""},
+            {"type": "function_call", "call_id": "2", "namespace": "files", "name": "read", "arguments": "{}"},
+            {"type": "custom_tool_call_output", "call_id": "1", "output": "done"},
+            {"type": "function_call_output", "call_id": "2", "output": "text"},
+        ],
+    }));
+    assert_eq!(
+        chat["tools"],
+        json!([
+            {"type": "function", "function": {
+                "name": "apply_patch",
+                "description": "Edits files.\n\nThe input must match this lark grammar:\nstart: /.+/",
+                "parameters": parameters,
+            }},
+            {"type": "function", "function": {"name": "files__read", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "files__note", "description": "", "parameters": parameters}},
+        ])
+    );
+    assert_eq!(chat["tool_choice"]["function"]["name"], "apply_patch");
+    let calls = &chat["messages"][1]["tool_calls"];
+    assert_eq!(
+        calls[0]["function"],
+        json!({"name": "apply_patch", "arguments": "{\"input\":\"a\\n\\\"b\\\"\"}"})
+    );
+    assert_eq!(calls[1]["function"]["name"], "files__read");
+    assert_eq!(chat["messages"][2]["content"], "done");
+    assert_eq!(chat["messages"][3]["name"], "files__read");
+}
+
+#[test]
+fn refuses_tools_that_would_be_mixed_up() {
+    let read = json!({"type": "function", "name": "files__read"});
+    let mut tools = special_tools();
+    tools.as_array_mut().unwrap().push(read);
+    let nested = json!([{"type": "namespace", "name": "a", "tools": [{"type": "web_search"}]}]);
+    let choice = json!({"type": "allowed_tools", "mode": "auto", "tools": [{"type": "function", "name": "read"}]});
+    for (request, expected) in [
+        (json!({"input": "hi", "tools": tools}), "tools[2].name"),
+        (json!({"input": "hi", "tools": nested}), "tools[0].tools[0]"),
+        (
+            json!({"input": "hi", "tools": special_tools(), "tool_choice": choice}),
+            "tool_choice.tools",
+        ),
+    ] {
+        let message = refusal(&request);
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn recognises_the_tools_in_the_answer() {
+    let call = |call: Value| chunk(&json!({"tool_calls": [call]}));
+    let mut bytes = stream_of(&[
+        call(
+            json!({"index": 0, "id": "1", "function": {"name": "apply_patch", "arguments": "{\"input\":"}}),
+        ),
+        call(json!({"index": 0, "function": {"arguments": "\"a\\nb\"}"}})),
+        call(
+            json!({"index": 1, "id": "2", "function": {"name": "files__read", "arguments": "{}"}}),
+        ),
+        // Not what it was asked for, but clear enough.
+        call(
+            json!({"index": 2, "id": "3", "function": {"name": "files__note", "arguments": "plain"}}),
+        ),
+        call(json!({"index": 3, "id": "4", "function": {"name": "unknown", "arguments": "{}"}})),
+        finish("tool_calls"),
+    ]);
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    let request = object(&json!({"model": "model-a", "input": "hi", "tools": special_tools()}));
+    let events = translated_for(&request, &bytes, 9).await;
+    let output = &events.last().unwrap()["response"]["output"];
+    crate::proxy::responses::output_to_response_input_items(output.as_array().unwrap()).unwrap();
+    assert_eq!(
+        without_ids(output.clone()),
+        json!([
+            {"type": "custom_tool_call", "status": "completed", "call_id": "1", "name": "apply_patch", "input": "a\nb"},
+            {"type": "function_call", "status": "completed", "call_id": "2", "name": "read", "arguments": "{}", "namespace": "files"},
+            {"type": "custom_tool_call", "status": "completed", "call_id": "3", "name": "note", "input": "plain", "namespace": "files"},
+            {"type": "function_call", "status": "completed", "call_id": "4", "name": "unknown", "arguments": "{}"},
+        ])
+    );
+    let of_first = events.iter().filter(|event| event["output_index"] == 0);
+    let of_first: Vec<_> = of_first.cloned().collect();
+    assert_eq!(
+        kinds(&of_first),
+        [
+            "output_item.added",
+            "custom_tool_call_input.delta",
+            "custom_tool_call_input.done",
+            "output_item.done",
+        ]
+    );
+    assert_eq!(of_first[1]["delta"], "a\nb");
+    assert_eq!(of_first[2]["input"], "a\nb");
 }
