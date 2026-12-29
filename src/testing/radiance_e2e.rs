@@ -117,6 +117,7 @@ async fn radiance_e2e() {
         key: &key,
         model: MODEL,
         slots: SLOTS,
+        has_responses: true,
     };
     let server = engine.server().await;
     let mut last = None;
@@ -131,7 +132,10 @@ async fn radiance_e2e() {
         "messages",
         answers_messages(&server, &mut last, "Paris", false)
     );
-    step!("responses", answers_responses(&server, &mut last, "Zelda"));
+    step!(
+        "responses",
+        answers_responses(&server, &mut last, "Zelda", false)
+    );
     step!(
         "a client that leaves",
         stops_when_the_client_leaves(&server, &mut last, async || running(&engine).await)

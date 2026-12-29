@@ -35,6 +35,13 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// Token counting and compaction exist in the Responses API only.
+    pub fn no_responses_operation(model: &str) -> Self {
+        Self::BadRequest(format!(
+            "no backend of {model:?} has a Responses API of its own, which this endpoint needs"
+        ))
+    }
+
     pub const fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,

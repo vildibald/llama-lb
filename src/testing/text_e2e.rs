@@ -30,6 +30,8 @@ pub struct TextEngine<'a> {
     pub key: &'a str,
     pub model: &'a str,
     pub slots: u32,
+    /// Whether to use its Responses API. Otherwise llama-lb makes responses of chats.
+    pub has_responses: bool,
 }
 
 impl TextEngine<'_> {
@@ -43,7 +45,10 @@ impl TextEngine<'_> {
             let backend = &mut c.backends[0];
             self.url.clone_into(&mut backend.base_url);
             backend.engine = self.engine;
-            backend.api = vec![Api::OpenAi, Api::Anthropic, Api::Responses];
+            backend.api = vec![Api::OpenAi, Api::Anthropic];
+            if self.has_responses {
+                backend.api.push(Api::Responses);
+            }
             backend.slots = self.slots;
             backend.upstream_model = Some(self.model.into());
             backend.api_key = Some(Secret::new(self.key));
@@ -198,7 +203,12 @@ pub async fn answers_messages(
 
 /// The engines store no responses, so llama-lb has to send the history. `expected` is in the answer to
 /// what the name was, which is Zelda.
-pub async fn answers_responses(server: &TestServer, last: &mut Option<i64>, expected: &str) {
+pub async fn answers_responses(
+    server: &TestServer,
+    last: &mut Option<i64>,
+    expected: &str,
+    has_speeds: bool,
+) {
     let path = "/v1/responses";
     let mut body = json!({
         "model": "model-a", "input": "My name is Zelda. Say hello.", "temperature": 0,
@@ -206,16 +216,21 @@ pub async fn answers_responses(server: &TestServer, last: &mut Option<i64>, expe
     });
     let answer = json(server.post(path, &body).await, 200).await;
     let first = logged(server, last).await;
-    check_numbers(&first, false);
+    check_numbers(&first, has_speeds);
 
     body["previous_response_id"] = answer["id"].clone();
     body["input"] = json!("What is my name?");
     body["stream"] = json!(true);
     let events = events(server, path, &body).await;
+    assert_eq!(
+        events.last().unwrap()["type"],
+        "response.completed",
+        "{events:?}"
+    );
     let text = joined(&events, "/delta");
     assert!(text.contains(expected), "{events:?}");
     let second = logged(server, last).await;
-    check_numbers(&second, false);
+    check_numbers(&second, has_speeds);
     assert!(second.prompt_tokens > first.prompt_tokens, "{second:?}");
 }
 

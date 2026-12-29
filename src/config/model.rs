@@ -476,6 +476,13 @@ impl Backend {
         }
     }
 
+    /// Whether llama-lb answers `/v1/responses` for the backend by asking it for a chat.
+    pub fn emulates_responses(&self) -> bool {
+        !self.engine.has_comfyui_api()
+            && self.api.contains(&Api::OpenAi)
+            && !self.api.contains(&Api::Responses)
+    }
+
     /// Whether pictures come out of a model that only makes videos, as frames of a short one.
     pub fn makes_stills(&self) -> bool {
         matches!(self.engine, Engine::Radiance | Engine::Wan2gp)

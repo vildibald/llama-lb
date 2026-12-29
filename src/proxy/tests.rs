@@ -6462,5 +6462,305 @@ async fn lists_the_formats_that_the_enabled_backends_of_a_model_take() {
         models.iter().find(|m| m["id"] == id).unwrap()["api"].clone()
     };
     assert_eq!(of("model-a"), json!(["openai", "anthropic", "responses"]));
-    assert_eq!(of("model-b"), json!(["openai"]));
+    // Its responses are made of chats.
+    assert_eq!(of("model-b"), json!(["openai", "responses"]));
+}
+
+/// The JSON events of a Responses stream.
+async fn response_events(response: reqwest::Response) -> Vec<Value> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    let data = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    data.map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn answers_responses_with_a_chat() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let mut body = response_request("model-a", false);
+    body["instructions"] = "Be brief.".into();
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    assert_eq!(response.headers()["x-llama-lb-route"], "primary");
+    let answer: Value = response.json().await.unwrap();
+    assert_eq!(answer["object"], "response");
+    assert_eq!(answer["status"], "completed");
+    assert_eq!(answer["instructions"], "Be brief.");
+    assert_eq!(answer["output"][0]["content"][0]["text"], "t0 t1 t2 ");
+
+    body["stream"] = true.into();
+    let events = response_events(server.post("/v1/responses", &body).await).await;
+    assert_eq!(events[0]["type"], "response.created");
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed");
+    assert_eq!(
+        last["response"]["output"][0]["content"][0]["text"],
+        "t0 t1 t2 "
+    );
+    eventually(|| server.in_flight() == 0).await;
+
+    for (seen, stream) in mock.requests().iter().zip([false, true]) {
+        assert_eq!(seen.path, "/v1/chat/completions");
+        assert_eq!(seen.body["model"], "model-a");
+        assert_eq!(seen.body["stream"], stream);
+        assert_eq!(
+            seen.body["messages"],
+            json!([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}])
+        );
+        assert!(seen.body.get("input").is_none());
+    }
+    let records = server.app.metrics.recent("a1");
+    let records = [records, server.app.metrics.recent("a2")].concat();
+    assert_eq!(records.len(), 2);
+    for record in records {
+        assert_eq!(record.api, Api::Responses);
+        assert_eq!(
+            (record.sample.prompt_tokens, record.sample.completion_tokens),
+            (Some(10), Some(3))
+        );
+        assert_eq!(record.sample.ttft_ms.is_some(), record.stream);
+    }
+}
+
+#[tokio::test]
+async fn stored_responses_and_conversations_work_with_chats() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let conversation = json!({"items": [{"role": "user", "content": "one"}]});
+    let conversation = server.post("/v1/conversations", &conversation).await;
+    let conversation: Value = conversation.json().await.unwrap();
+    for (field, id) in [
+        ("previous_response_id", Value::Null),
+        ("conversation", conversation["id"].clone()),
+    ] {
+        let mut body = json!({"model": "model-a", "input": "two", "store": true});
+        if !id.is_null() {
+            body[field] = id.clone();
+        }
+        let first: Value = server
+            .post("/v1/responses", &body)
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(first["status"], "completed", "{first}");
+        assert_eq!(first["store"], true);
+        let mut body = json!({"input": "three", "store": true, "stream": true});
+        body[field] = if id.is_null() {
+            first["id"].clone()
+        } else {
+            id.clone()
+        };
+        let events = response_events(server.post("/v1/responses", &body).await).await;
+        let last = &events.last().unwrap()["response"];
+        assert_eq!(last["status"], "completed", "{last}");
+        assert_eq!(events[0]["response"]["id"], last["id"]);
+        let path = format!("/v1/responses/{}", last["id"].as_str().unwrap());
+        let stored: Value = server.get(&path).await.json().await.unwrap();
+        assert_eq!(stored["output"], last["output"]);
+
+        let seen = mock.requests().pop().unwrap();
+        assert_eq!(seen.path, "/v1/chat/completions");
+        let mut expected = vec![
+            json!({"role": "user", "content": "two"}),
+            json!({"role": "assistant", "content": "t0 t1 t2 "}),
+            json!({"role": "user", "content": "three"}),
+        ];
+        if !id.is_null() {
+            expected.insert(0, json!({"role": "user", "content": "one"}));
+        }
+        assert_eq!(seen.body["messages"], json!(expected));
+    }
+}
+
+#[tokio::test]
+async fn background_responses_work_with_chats() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    let body = json!({"model": "model-a", "input": "hi", "background": true, "store": true});
+    let queued: Value = server
+        .post("/v1/responses", &body)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(queued["status"], "queued");
+    eventually(|| server.in_flight() == 0 && !mock.requests().is_empty()).await;
+    let path = format!("/v1/responses/{}", queued["id"].as_str().unwrap());
+    let done: Value = server.get(&path).await.json().await.unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["output"][0]["content"][0]["text"], "t0 t1 t2 ");
+}
+
+#[tokio::test]
+async fn a_retry_sends_each_backend_its_own_format() {
+    let (native, chats) = (Mock::start().await, Mock::start().await);
+    native.status(503);
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url = native.url();
+        c.backends[0].api.push(Api::Responses);
+        c.backends[1].base_url = chats.url();
+    })
+    .await;
+    let body = json!({"model": "model-a", "input": "hi", "reasoning": {"effort": "low"}});
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+    let answer: Value = response.json().await.unwrap();
+    assert_eq!(answer["reasoning"]["effort"], "low");
+    let seen = native.requests().remove(0);
+    assert_eq!(
+        (seen.path.as_str(), &seen.body["input"]),
+        ("/v1/responses", &json!("hi"))
+    );
+    let seen = chats.requests().remove(0);
+    assert_eq!(seen.path, "/v1/chat/completions");
+    assert_eq!(seen.body["reasoning_effort"], "low");
+}
+
+#[tokio::test]
+async fn openrouter_gets_the_original_request_after_a_chat_failed() {
+    let (local, cloud) = (Mock::start().await, Mock::start().await);
+    local.status(503);
+    let (local_url, cloud_url) = (local.url(), cloud.url());
+    let server = TestServer::start(|c| {
+        for backend in &mut c.backends {
+            local_url.clone_into(&mut backend.base_url);
+        }
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await;
+    let response = server
+        .post("/v1/responses", &response_request("model-a", false))
+        .await;
+    assert_eq!(response.headers()["x-llama-lb-route"], "openrouter");
+    assert_eq!(local.requests()[0].path, "/v1/chat/completions");
+    let seen = cloud.requests().remove(0);
+    assert_eq!(
+        (seen.path.as_str(), &seen.body["input"]),
+        ("/v1/responses", &json!("hi"))
+    );
+}
+
+#[tokio::test]
+async fn what_a_chat_cannot_do_needs_another_target() {
+    let (chats, other) = (Mock::start().await, Mock::start().await);
+    let mut body = response_request("model-a", false);
+    body["tools"] = json!([{"type": "file_search", "vector_store_ids": []}]);
+
+    let chats_url = chats.url();
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        for backend in &mut c.backends {
+            backend.base_url.clone_from(&chats_url);
+        }
+    })
+    .await;
+    for background in [false, true] {
+        let mut body = body.clone();
+        body["background"] = background.into();
+        body["store"] = background.into();
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("tools[0]"), "{message}");
+    }
+
+    let other_url = other.url();
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url.clone_from(&chats_url);
+        c.backends[1].base_url.clone_from(&other_url);
+        c.backends[1].api.push(Api::Responses);
+    })
+    .await;
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+    assert!(chats.requests().is_empty());
+
+    // An engine that is down is not the client's mistake.
+    let dead = dead_url().await;
+    let server = TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.backends[1].base_url = dead;
+        c.backends[1].api.push(Api::Responses);
+    })
+    .await;
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn operations_need_a_backend_with_the_responses_api() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    for path in ["/v1/responses/input_tokens", "/v1/responses/compact"] {
+        let body = json!({"model": "model-a", "input": "hi"});
+        let response = server.post(path, &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_chat_is_tried_elsewhere() {
+    let path = "/v1/chat/completions";
+    let odd = RawUpstream::start_at(path, "application/json", vec![b"{}".to_vec()]).await;
+    let mock = Mock::start().await;
+    let server = TestServer::start(|c| {
+        c.backends[0].base_url.clone_from(&odd.url);
+        c.backends[1].base_url = mock.url();
+    })
+    .await;
+    let response = server
+        .post("/v1/responses", &response_request("model-a", false))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a2");
+}
+
+#[tokio::test]
+async fn a_translated_stream_can_break_or_lose_its_client() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    mock.break_off(true);
+    let mut body = json!({"model": "model-a", "input": "hi", "stream": true, "store": true});
+    let response = server.post("/v1/responses", &body).await;
+    assert!(response.text().await.is_err());
+    eventually(|| server.in_flight() == 0).await;
+
+    mock.break_off(false);
+    mock.hold(true);
+    body["store"] = false.into();
+    let mut response = server.post("/v1/responses", &body).await;
+    assert!(response.chunk().await.unwrap().is_some());
+    assert_eq!(server.in_flight(), 1);
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn an_error_of_a_chat_reaches_the_client() {
+    let mock = Mock::start().await;
+    let server = with_backends([&mock; 3]).await;
+    mock.status(400);
+    let response = server
+        .post("/v1/responses", &response_request("model-a", true))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.text().await.unwrap(), "mock error");
+}
+
+#[tokio::test]
+async fn a_translated_request_finds_an_effort_too() {
+    let mock = Mock::start().await;
+    mock.efforts(&["high"]);
+    let server = with_backends([&mock; 3]).await;
+    let body = json!({"model": "model-a", "input": "hi", "reasoning": {"effort": "medium"}});
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-effort"], "high");
 }

@@ -93,6 +93,39 @@ async fn calls_a_tool(server: &TestServer) {
     assert!(text.contains("17"), "{answer}");
 }
 
+/// A tool call and its result, streamed, with the reasoning before it.
+async fn calls_a_tool_in_responses(server: &TestServer) {
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "input": "What is the weather in Paris?", "temperature": 0,
+        "instructions": "Use the tools.", "max_output_tokens": 512, "store": true, "stream": true,
+        "chat_template_kwargs": {"enable_thinking": true},
+        "tools": [{
+            "type": "function", "name": "get_weather", "strict": false,
+            "description": "The current weather in a city",
+            "parameters": {
+                "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"],
+            },
+        }],
+    });
+    let first = events(server, path, &body).await;
+    let response = &first.last().unwrap()["response"];
+    let output = response["output"].as_array().unwrap();
+    assert_eq!(output[0]["type"], "reasoning", "{response}");
+    let call = output.last().unwrap();
+    assert_eq!(call["name"], "get_weather", "{response}");
+    let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments["city"], "Paris", "{response}");
+
+    body["previous_response_id"] = response["id"].clone();
+    body["input"] = json!([{
+        "type": "function_call_output", "call_id": call["call_id"], "output": "17 degrees",
+    }]);
+    let second = events(server, path, &body).await;
+    let text = joined(&second, "/delta");
+    assert!(text.contains("17"), "{second:?}");
+}
+
 /// The number of slots in which the engine is working.
 async fn busy_slots(engine: &TextEngine<'_>) -> u64 {
     let slots = json(engine.get("/slots").await, 200).await;
@@ -114,6 +147,7 @@ async fn llamacpp_e2e() {
         key: &key,
         model: MODEL,
         slots: SLOTS,
+        has_responses: true,
     };
     let server = engine.server().await;
     let mut last = None;
@@ -128,7 +162,10 @@ async fn llamacpp_e2e() {
         "messages",
         answers_messages(&server, &mut last, "Paris", true)
     );
-    step!("responses", answers_responses(&server, &mut last, "Zelda"));
+    step!(
+        "responses",
+        answers_responses(&server, &mut last, "Zelda", false)
+    );
     step!(
         "a client that leaves",
         stops_when_the_client_leaves(&server, &mut last, async || busy_slots(&engine).await)
@@ -138,5 +175,20 @@ async fn llamacpp_e2e() {
     step!("a tool call", calls_a_tool(&server));
     step!("prompt progress", reports_progress_if_asked(&server));
     step!("waiting for a slot", queues_for_a_slot(&server, SLOTS));
+    // The same engine as if it had no Responses API.
+    let emulated = TextEngine {
+        has_responses: false,
+        ..engine
+    };
+    let server = emulated.server().await;
+    let mut last = None;
+    step!(
+        "responses made of chats",
+        answers_responses(&server, &mut last, "Zelda", true)
+    );
+    step!(
+        "a tool call made of chats",
+        calls_a_tool_in_responses(&server)
+    );
     step!("a wrong key", hides_a_wrong_key(&engine));
 }

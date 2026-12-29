@@ -8,7 +8,7 @@ use std::{
 
 use tokio::time::{Instant, timeout_at};
 
-use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, usable};
+use super::{EndpointKind, Pool, RouteKind, Session, SlotGuard, candidates, pick, takes, usable};
 use crate::{
     config::{Api, ApiKey, Backend, Config, Modality, Model, Purpose},
     error::ApiError,
@@ -57,6 +57,8 @@ pub struct Plan<'a> {
     needs: Needs,
     /// Backends whose tags do not meet the needs.
     incapable: Vec<String>,
+    /// Why the request cannot be translated for backends without the Responses API.
+    untranslatable: Option<String>,
     /// When to stop waiting for a slot.
     pub deadline: Instant,
     session: Option<Session>,
@@ -99,6 +101,7 @@ impl<'a> Plan<'a> {
             tried: Vec::new(),
             needs: Needs::default(),
             incapable: Vec::new(),
+            untranslatable: None,
             deadline: now + routing.queue_wait(),
             session,
             pinned: None,
@@ -119,25 +122,53 @@ impl<'a> Plan<'a> {
         self
     }
 
+    /// Leaves out the backends that could only answer a translated request.
+    pub fn without_emulation(mut self, reason: String) -> Self {
+        let emulating = self
+            .snapshot
+            .backends()
+            .filter(|(backend, _)| backend.emulates_responses())
+            .map(|(backend, _)| backend.id.clone());
+        self.incapable.extend(emulating);
+        self.untranslatable = Some(reason);
+        self
+    }
+
     /// Leaves out a backend that cannot do what the request asks for.
     pub fn leave_out(&mut self, backend: &Backend) {
         self.incapable.push(backend.id.clone());
     }
 
-    /// Why no backend could ever serve the request, if its tags are the reason.
+    /// Why no backend could ever serve the request, if its tags or its formats are the reason.
     pub fn unsupported(&self) -> Option<ApiError> {
         let (config, models) = (self.snapshot.config(), self.models());
-        let serving: Vec<_> = self
+        let mut serving: Vec<_> = self
             .snapshot
             .backends()
             .map(|(backend, _)| backend)
             .filter(|backend| {
                 backend.enabled
-                    && backend.serves(self.api)
+                    && (backend.serves(self.api)
+                        || (self.api == Api::Responses && backend.emulates_responses()))
                     && models.iter().any(|(name, _)| *name == backend.model)
                     && self.pinned.as_deref().is_none_or(|id| backend.id == id)
             })
             .collect();
+        if self.api == Api::Responses
+            && !serving.is_empty()
+            && !serving.iter().any(|backend| backend.serves(self.api))
+        {
+            if self.endpoint != EndpointKind::Responses {
+                return Some(ApiError::no_responses_operation(&self.model.name));
+            }
+            if let Some(reason) = &self.untranslatable {
+                return Some(ApiError::BadRequest(format!(
+                    "the backends of {:?} have no Responses API of their own, and {reason}",
+                    self.model.name
+                )));
+            }
+        }
+        serving.retain(|backend| takes(backend, self.api, self.endpoint));
         if serving.is_empty() || serving.iter().any(|b| self.needs.met_by(config, b)) {
             return None;
         }

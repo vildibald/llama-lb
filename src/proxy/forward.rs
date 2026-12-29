@@ -22,7 +22,7 @@ use super::{
     effort::{self, Effort, Step},
     modality,
     relay::{self, Format},
-    responses, tool_names,
+    responses, responses_chat, tool_names,
 };
 use crate::{
     config::{Api, Backend, Engine, Model, Secret},
@@ -86,6 +86,14 @@ pub struct Endpoint {
     /// Whether the engine generates, which needs a slot.
     pub takes_slot: bool,
 }
+
+/// What a backend without the Responses API is asked instead.
+const CHAT: Endpoint = Endpoint {
+    path: "/v1/chat/completions",
+    api: Api::OpenAi,
+    kind: EndpointKind::ChatCompletions,
+    takes_slot: true,
+};
 
 pub async fn handle(
     app: &Arc<App>,
@@ -315,25 +323,10 @@ async fn generate(
         tool_names::fill_in(&mut body);
     }
     let max_attempts = caller.snapshot.config().routing.max_attempts as usize;
-    let session = session_id(headers, &body);
-    let mut plan = Plan::new(
-        &caller.snapshot,
-        &caller.key,
-        model,
-        endpoint.api,
-        endpoint.kind,
-        session,
-    )
-    .requiring(modality::of_text(&body));
-    if let Some(backend) = stateful.and_then(|state| state.backend_id.as_deref()) {
-        plan = plan.with_pinned_backend(backend.to_owned());
-        if Target::openrouter(caller, endpoint).is_some() {
-            plan = plan.waiting_like_a_session();
-        }
-    }
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
+    let (mut plan, mut chat) = plan_for(caller, model, endpoint, headers, &body, stateful);
     let mut failure = None;
     let mut admission = admission;
     while plan.tried.len() < max_attempts {
@@ -347,7 +340,10 @@ async fn generate(
             };
             (choice.backend.clone(), choice.slot, choice.route)
         };
-        let target = Target::local(&backend, endpoint);
+        let chat = chat.as_mut().filter(|_| !backend.serves(endpoint.api));
+        let is_emulated = chat.is_some();
+        let (asked, question) = chat.map_or((endpoint, &mut body), |chat| (CHAT, chat));
+        let target = Target::local(&backend, asked);
         recording.sent_to(&target.name, target.model, route);
         // `send` returns on headers alone, and the client gets those headers
         // as soon as `respond` returns — before any body chunk is read. When
@@ -360,7 +356,7 @@ async fn generate(
         // stay visible; the first visible chunk is not delayed, because
         // progress chunks would have been hidden anyway. When the client
         // asked for progress, it streams live and this hold is skipped.
-        let attempted = match send(app, &target, endpoint, headers, &mut body).await {
+        let mut attempted = match send(app, &target, asked, headers, question).await {
             Ok((response, hide_progress))
                 if hide_progress
                     && response.status().is_success()
@@ -374,6 +370,12 @@ async fn generate(
             Ok((response, hide_progress)) => Ok((response, hide_progress)),
             Err(error) => Err(error),
         };
+        if is_emulated && let Ok((response, _)) = attempted {
+            // Progress and usage chunks do not get through the translation.
+            attempted = responses_chat::from_chat(response, &body)
+                .await
+                .map(|response| (response, false));
+        }
         match attempted {
             Ok((response, hide_progress)) => {
                 return Ok((response, Some(slot), hide_usage, hide_progress));
@@ -411,6 +413,40 @@ async fn generate(
         None if plan.is_only_full() => ApiError::Busy,
         None => plan.unsupported().unwrap_or_else(|| unavailable(model)),
     })
+}
+
+/// Where a request for text may go, and what to ask the backends that have no Responses API.
+fn plan_for<'a>(
+    caller: &'a Caller,
+    model: &'a Model,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    body: &Map<String, Value>,
+    stateful: Option<&Stateful>,
+) -> (Plan<'a>, Option<Map<String, Value>>) {
+    let session = session_id(headers, body);
+    let mut plan = Plan::new(
+        &caller.snapshot,
+        &caller.key,
+        model,
+        endpoint.api,
+        endpoint.kind,
+        session,
+    )
+    .requiring(modality::of_text(body));
+    if let Some(backend) = stateful.and_then(|state| state.backend_id.as_deref()) {
+        plan = plan.with_pinned_backend(backend.to_owned());
+        if Target::openrouter(caller, endpoint).is_some() {
+            plan = plan.waiting_like_a_session();
+        }
+    }
+    if endpoint.kind != EndpointKind::Responses {
+        return (plan, None);
+    }
+    match responses_chat::to_chat(body) {
+        Ok(chat) => (plan, Some(chat)),
+        Err(error) => (plan.without_emulation(error.to_string()), None),
+    }
 }
 
 /// The client's id of the conversation.
@@ -465,6 +501,17 @@ fn ask_for_usage(body: &mut Map<String, Value>) -> bool {
     options.insert("include_usage".to_owned(), true.into()) != Some(Value::Bool(true))
 }
 
+/// Whether the backends in question answer Responses requests, but none by itself.
+fn has_only_emulation(caller: &Caller, model: &Model, pinned: Option<&str>) -> bool {
+    let backends = caller.snapshot.config().backends.iter();
+    let able: Vec<_> = backends
+        .filter(|backend| backend.enabled && backend.model == model.name)
+        .filter(|backend| pinned.is_none_or(|id| backend.id == id))
+        .filter(|backend| backend.serves(Api::Responses) || backend.emulates_responses())
+        .collect();
+    !able.is_empty() && !able.iter().any(|backend| backend.serves(Api::Responses))
+}
+
 /// Counts tokens on a backend of the requested model. This needs no slot, and no other model could
 /// stand in, because it may count differently.
 async fn count(
@@ -480,8 +527,11 @@ async fn count(
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
-    let mut result = Err(unavailable(model));
     let pinned = stateful.and_then(|state| state.backend_id.as_deref());
+    if endpoint.api == Api::Responses && has_only_emulation(caller, model, pinned) {
+        return Err(ApiError::no_responses_operation(&model.name));
+    }
+    let mut result = Err(unavailable(model));
     let candidates = router::candidates(
         &caller.snapshot,
         &model.name,
@@ -2441,23 +2491,8 @@ async fn admit_background(
 ) -> Result<Option<Admission>, ApiError> {
     let requested = requested_model(caller, body)?;
     let model = routing_model(caller, requested, Some(state))?;
-    let session = session_id(headers, body);
-    let mut plan = Plan::new(
-        &caller.snapshot,
-        &caller.key,
-        model,
-        endpoint.api,
-        endpoint.kind,
-        session,
-    )
-    .requiring(modality::of_text(body));
+    let (plan, _) = plan_for(caller, model, endpoint, headers, body, Some(state));
     let fallback = Target::openrouter(caller, endpoint).is_some();
-    if let Some(backend) = state.backend_id.as_deref() {
-        plan = plan.with_pinned_backend(backend.to_owned());
-        if fallback {
-            plan = plan.waiting_like_a_session();
-        }
-    }
     let Some(choice) = plan.next().await else {
         // Without a slot the task goes to OpenRouter, unless one is free by then.
         if fallback {
@@ -3064,7 +3099,7 @@ pub(super) async fn send_request(
     Ok(response)
 }
 
-fn send_error(error: reqwest::Error) -> SendError {
+pub(super) fn send_error(error: reqwest::Error) -> SendError {
     // With its causes, which say what actually went wrong.
     let reason = |error| format!("{:#}", anyhow::Error::from(error));
     if error.is_connect() {
@@ -3144,7 +3179,7 @@ pub(super) fn head(upstream: &reqwest::Response, target: &str, route: RouteKind)
     response
 }
 
-fn is_sse(headers: &HeaderMap) -> bool {
+pub(super) fn is_sse(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"))
