@@ -13,8 +13,8 @@ use super::{
     TestServer,
     e2e::{json, print_log, ready, step},
     text_e2e::{
-        TextEngine, answers_messages, answers_responses, chats, is_healthy, queues_for_a_slot,
-        searches_the_web, stops_when_the_client_leaves,
+        TextEngine, answers_messages, answers_responses, chats, is_healthy, makes_pictures,
+        queues_for_a_slot, searches_the_web, stops_when_the_client_leaves,
     },
 };
 use crate::config::Engine;
@@ -90,6 +90,7 @@ async fn qengine_e2e() {
     );
     // From here on, the steps do not look at the log.
     step!("a web search", searches_the_web(&engine, false));
+    step!("a picture", makes_pictures(&engine, false));
     step!("waiting for a slot", queues_for_a_slot(&server, SLOTS));
     step!("no completions", has_no_completions(&server));
 }

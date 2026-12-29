@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::request::{Result, text, unsupported};
+use super::{
+    images::{self, IMAGE_GENERATION},
+    request::{Result, text, unsupported},
+};
 
 /// The one argument of the function that stands for a custom tool.
 const INPUT: &str = "input";
@@ -27,13 +30,40 @@ pub fn is_web_search(tool: &Value) -> bool {
         .is_some_and(|kind| WEB_SEARCH_TYPES.contains(&kind))
 }
 
+/// The function that stands for a tool that runs here, by the tool or a choice of it.
+pub fn hosted(tool: &Value) -> Option<&'static str> {
+    if is_web_search(tool) {
+        Some(WEB_SEARCH)
+    } else if images::is_tool(tool) {
+        Some(IMAGE_GENERATION)
+    } else {
+        None
+    }
+}
+
+/// Which of its own tools the gateway can run, or why not.
+#[derive(Debug, Clone)]
+pub struct Hosted {
+    pub search: std::result::Result<(), String>,
+    pub image: std::result::Result<(), String>,
+}
+
+impl Hosted {
+    /// For a request that was accepted already.
+    pub const ALL: Self = Self {
+        search: Ok(()),
+        image: Ok(()),
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
     Function,
     /// Takes any text instead of arguments.
     Custom,
-    /// Runs here and not at the client.
+    /// Runs here and not at the client, as does the next one.
     WebSearch,
+    Image,
 }
 
 /// What the client calls a function of the chat.
@@ -71,10 +101,15 @@ pub fn search_arguments(query: &str) -> String {
 
 /// What to search for. It is empty if the model did not say.
 pub fn query(arguments: &str) -> String {
+    argument(arguments, QUERY)
+}
+
+/// The most important argument of a hosted tool.
+pub fn argument(arguments: &str, name: &str) -> String {
     match serde_json::from_str::<Value>(arguments) {
-        Ok(Value::String(query)) => query,
-        Ok(parsed) => parsed[QUERY].as_str().unwrap_or_default().to_owned(),
-        // The beginning of an object was cut off. Anything else is a query without the object.
+        Ok(Value::String(text)) => text,
+        Ok(parsed) => parsed[name].as_str().unwrap_or_default().to_owned(),
+        // The beginning of an object was cut off. Anything else is the text without the object.
         Err(_) if arguments.trim_start().starts_with('{') => String::new(),
         Err(_) => arguments.to_owned(),
     }
@@ -88,10 +123,10 @@ pub struct Functions {
     pub tools: HashMap<String, Tool>,
     /// The only domains to search, if there are any.
     pub domains: Vec<String>,
+    pub images: images::Options,
 }
 
-/// `search` tells why the web cannot be searched, if so.
-pub fn functions(tools: &[Value], search: std::result::Result<(), &str>) -> Result<Functions> {
+pub fn functions(tools: &[Value], hosted: &Hosted) -> Result<Functions> {
     let mut found = Functions::default();
     for (i, tool) in tools.iter().enumerate() {
         let at = format!("tools[{i}]");
@@ -104,10 +139,17 @@ pub fn functions(tools: &[Value], search: std::result::Result<(), &str>) -> Resu
                 found.add(tool, Some(namespace), &format!("{at}.tools[{i}]"))?;
             }
         } else if is_web_search(tool) {
-            if let Err(why) = search {
+            if let Err(why) = &hosted.search {
                 return unsupported(format!("`{at}`: {why}"));
             }
             found.add_search(tool, &at)?;
+        } else if images::is_tool(tool) {
+            if let Err(why) = &hosted.image {
+                return unsupported(format!("`{at}`: {why}"));
+            }
+            found.images = images::Options::read(tool, &at)?;
+            let function = found.images.function();
+            found.add_hosted(IMAGE_GENERATION, ToolKind::Image, function, &at)?;
         } else {
             found.add(tool, None, &at)?;
         }
@@ -143,15 +185,7 @@ impl Functions {
             description.push_str(&place.join(", "));
             description.push('.');
         }
-        let tool = Tool {
-            namespace: None,
-            name: WEB_SEARCH.to_owned(),
-            kind: ToolKind::WebSearch,
-        };
-        if self.tools.insert(WEB_SEARCH.to_owned(), tool).is_some() {
-            return unsupported(format!("`{at}`: there are two tools named {WEB_SEARCH:?}"));
-        }
-        self.list.push(json!({"type": "function", "function": {
+        let function = json!({"type": "function", "function": {
             "name": WEB_SEARCH,
             "description": description,
             "parameters": {
@@ -160,7 +194,20 @@ impl Functions {
                 "required": [QUERY],
                 "additionalProperties": false,
             },
-        }}));
+        }});
+        self.add_hosted(WEB_SEARCH, ToolKind::WebSearch, function, at)
+    }
+
+    fn add_hosted(&mut self, name: &str, kind: ToolKind, function: Value, at: &str) -> Result<()> {
+        let tool = Tool {
+            namespace: None,
+            name: name.to_owned(),
+            kind,
+        };
+        if self.tools.insert(name.to_owned(), tool).is_some() {
+            return unsupported(format!("`{at}`: there are two tools named {name:?}"));
+        }
+        self.list.push(function);
         Ok(())
     }
 

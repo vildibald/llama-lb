@@ -20,9 +20,11 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     effort::{self, Effort, Step},
-    modality,
+    modality, pictures,
     relay::{self, Format},
-    responses, responses_chat, tool_names, web_search,
+    responses,
+    responses_chat::{self, Drawn, Hosted, Order},
+    tool_names, web_search,
 };
 use crate::{
     config::{Api, Backend, Engine, Model, Secret, WebSearch},
@@ -326,8 +328,9 @@ async fn generate(
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
-    let searches = searches(caller, endpoint, &body);
-    let (mut plan, mut chat) = plan_for(caller, model, endpoint, headers, &body, stateful);
+    let hosted = hosted(caller, &body);
+    let runs_tools = runs_tools(caller, endpoint, &body, &hosted);
+    let (mut plan, mut chat) = plan_for(caller, model, endpoint, headers, &body, stateful, &hosted);
     let mut failure = None;
     let mut admission = admission;
     while plan.tried.len() < max_attempts {
@@ -342,7 +345,7 @@ async fn generate(
             (choice.backend.clone(), choice.slot, choice.route)
         };
         let is_translated =
-            !backend.serves(endpoint.api) || (searches && backend.serves(Api::OpenAi));
+            !backend.serves(endpoint.api) || (runs_tools && backend.serves(Api::OpenAi));
         let chat = chat.as_mut().filter(|_| is_translated);
         let is_emulated = chat.is_some();
         let (asked, question) = chat.map_or((endpoint, &mut body), |chat| (CHAT, chat));
@@ -375,11 +378,11 @@ async fn generate(
         };
         if is_emulated && let Ok((response, _)) = attempted {
             // Progress and usage chunks do not get through the translation.
-            let gateway = Searcher {
+            let gateway = Tools {
                 app: app.clone(),
+                caller: caller.clone(),
                 backend: backend.clone(),
                 headers: headers.clone(),
-                config: caller.snapshot.config().web_search.clone(),
             };
             attempted = responses_chat::from_chat(response, &body, gateway)
                 .await
@@ -424,16 +427,22 @@ async fn generate(
     })
 }
 
-/// Goes on with a response after a web search.
-struct Searcher {
+/// Runs the tools of a response, and goes on with it after that.
+struct Tools {
     app: Arc<App>,
+    caller: Caller,
     /// The one that has the slot.
     backend: Backend,
     headers: HeaderMap,
-    config: WebSearch,
 }
 
-impl responses_chat::Gateway for Searcher {
+impl Tools {
+    fn config(&self) -> &WebSearch {
+        &self.caller.snapshot.config().web_search
+    }
+}
+
+impl responses_chat::Gateway for Tools {
     async fn ask(&self, mut chat: Map<String, Value>) -> Result<reqwest::Response, SendError> {
         let target = Target::local(&self.backend, CHAT);
         let sent = send(&self.app, &target, CHAT, &self.headers, &mut chat).await;
@@ -441,31 +450,47 @@ impl responses_chat::Gateway for Searcher {
     }
 
     async fn search(&self, query: &str, domains: &[String]) -> Option<Vec<Value>> {
-        web_search::search(&self.app.http, &self.config, query, domains).await
+        web_search::search(&self.app.http, self.config(), query, domains).await
     }
 
     fn max_searches(&self) -> usize {
-        self.config.max_searches as usize
+        self.config().max_searches as usize
+    }
+
+    async fn draw(&self, order: Order) -> Result<Drawn, String> {
+        pictures::draw(&self.app, &self.caller, order).await
     }
 }
 
-/// Whether the caller may search the web, or else why not.
-fn may_search(caller: &Caller) -> Result<(), &'static str> {
-    if caller.snapshot.config().web_search.url.is_none() {
-        Err(responses_chat::NO_SEARCH_ENGINE)
+/// Which tools the gateway can run for the caller, or why not.
+fn hosted(caller: &Caller, body: &Map<String, Value>) -> Hosted {
+    let search = if caller.snapshot.config().web_search.url.is_none() {
+        Err(responses_chat::NO_SEARCH_ENGINE.to_owned())
     } else if !caller.key.may_search_web() {
-        Err(responses_chat::NO_SEARCH_ALLOWED)
+        Err(responses_chat::NO_SEARCH_ALLOWED.to_owned())
     } else {
         Ok(())
-    }
+    };
+    let image = if responses_chat::needs_images(body) {
+        pictures::may_draw(caller, responses_chat::image_model(body))
+    } else {
+        Ok(())
+    };
+    Hosted { search, image }
 }
 
-/// Whether the gateway takes care of the web searches of a request. Then even backends with a
+/// Whether the gateway takes care of tools in a request or its history. Then even backends with a
 /// Responses API of their own get a translated one.
-fn searches(caller: &Caller, endpoint: Endpoint, body: &Map<String, Value>) -> bool {
-    endpoint.kind == EndpointKind::Responses
-        && caller.snapshot.config().web_search.url.is_some()
-        && responses_chat::needs_search(body)
+fn runs_tools(
+    caller: &Caller,
+    endpoint: Endpoint,
+    body: &Map<String, Value>,
+    hosted: &Hosted,
+) -> bool {
+    let searches =
+        caller.snapshot.config().web_search.url.is_some() && responses_chat::needs_search(body);
+    let draws = hosted.image.is_ok() && responses_chat::needs_images(body);
+    endpoint.kind == EndpointKind::Responses && (searches || draws)
 }
 
 /// Where a request for text may go, and what to ask the backends that have no Responses API.
@@ -476,6 +501,7 @@ fn plan_for<'a>(
     headers: &HeaderMap,
     body: &Map<String, Value>,
     stateful: Option<&Stateful>,
+    hosted: &Hosted,
 ) -> (Plan<'a>, Option<Map<String, Value>>) {
     let session = session_id(headers, body);
     let mut plan = Plan::new(
@@ -496,7 +522,7 @@ fn plan_for<'a>(
     if endpoint.kind != EndpointKind::Responses {
         return (plan, None);
     }
-    match responses_chat::to_chat(body, may_search(caller)) {
+    match responses_chat::to_chat(body, hosted) {
         Ok(chat) => (plan, Some(chat)),
         Err(error) => (plan.without_emulation(error.to_string()), None),
     }
@@ -2544,7 +2570,8 @@ async fn admit_background(
 ) -> Result<Option<Admission>, ApiError> {
     let requested = requested_model(caller, body)?;
     let model = routing_model(caller, requested, Some(state))?;
-    let (plan, _) = plan_for(caller, model, endpoint, headers, body, Some(state));
+    let hosted = hosted(caller, body);
+    let (plan, _) = plan_for(caller, model, endpoint, headers, body, Some(state), &hosted);
     let fallback = Target::openrouter(caller, endpoint).is_some();
     let Some(choice) = plan.next().await else {
         // Without a slot the task goes to OpenRouter, unless one is free by then.

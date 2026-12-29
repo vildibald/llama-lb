@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 
 fn object(value: &Value) -> Map<String, Value> {
@@ -13,13 +14,17 @@ fn object(value: &Value) -> Map<String, Value> {
 }
 
 fn chat(request: &Value) -> Value {
-    to_chat(request.as_object().unwrap(), Ok(()))
+    to_chat(request.as_object().unwrap(), &Hosted::ALL)
         .unwrap()
         .into()
 }
 
 fn refusal(request: &Value) -> String {
-    to_chat(request.as_object().unwrap(), Err(NO_SEARCH_ENGINE))
+    let hosted = Hosted {
+        search: Err(NO_SEARCH_ENGINE.to_owned()),
+        image: Err("no image model".to_owned()),
+    };
+    to_chat(request.as_object().unwrap(), &hosted)
         .unwrap_err()
         .to_string()
 }
@@ -79,6 +84,7 @@ struct Scripted {
     /// The chats it was asked.
     asked: Arc<Mutex<Vec<Value>>>,
     searched: Arc<Mutex<Vec<Search>>>,
+    ordered: Arc<Mutex<Vec<Order>>>,
 }
 
 impl Scripted {
@@ -121,6 +127,24 @@ impl Gateway for Scripted {
 
     fn max_searches(&self) -> usize {
         3
+    }
+
+    /// Takes 40 seconds for each picture, whose content is the prompt.
+    async fn draw(&self, order: Order) -> Result<Drawn, String> {
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        let prompt = order.prompt.clone();
+        self.ordered.lock().unwrap().push(order);
+        match prompt.as_str() {
+            "broken" => Err("the paint is dry".to_owned()),
+            "huge" => Ok(Drawn {
+                data: "A".repeat(MAX_PICTURE_BYTES + 1),
+                format: None,
+            }),
+            _ => Ok(Drawn {
+                data: STANDARD.encode(prompt),
+                format: Some("webp"),
+            }),
+        }
     }
 }
 
@@ -787,7 +811,7 @@ fn refuses_searches_that_would_do_something_else() {
             "there is no tool",
         ),
     ] {
-        let error = to_chat(request.as_object().unwrap(), Ok(())).unwrap_err();
+        let error = to_chat(request.as_object().unwrap(), &Hosted::ALL).unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
@@ -1044,14 +1068,14 @@ async fn a_backend_that_fails_after_the_search_ends_the_stream() {
     let first = || stream_response(&searching(&["a"]), 11);
     let refusal = json!({"error": {"message": "the context is too small"}});
     for (gateway, expected) in [
-        (Scripted::default(), "the backend failed after a web search"),
+        (Scripted::default(), "the backend failed after a tool call"),
         (
             Scripted::new([whole_response(400, &refusal)]),
             "the context is too small",
         ),
         (
             Scripted::new([whole_response(500, &json!("?"))]),
-            "the backend answered 500 Internal Server Error after a web search",
+            "the backend answered 500 Internal Server Error after a tool call",
         ),
     ] {
         let events = events_of(&search_request(&json!({})), first(), gateway).await;
@@ -1096,4 +1120,354 @@ async fn searches_for_whole_answers() {
     assert_eq!(response.status(), 400);
     let error = from_chat(first(), &request, Scripted::default()).await;
     assert!(matches!(error, Err(SendError::TimedOut)));
+}
+
+/// The chunks of a round in which the model calls hosted tools.
+fn calling(calls: &[(&str, Value)]) -> Vec<u8> {
+    let calls = calls.iter().enumerate().map(|(i, (name, arguments))| {
+        let function = json!({"name": name, "arguments": arguments.to_string()});
+        json!({"index": i, "id": format!("c{i}"), "function": function})
+    });
+    let calls: Vec<_> = calls.collect();
+    rounded(&[chunk(&json!({"tool_calls": calls})), finish("tool_calls")])
+}
+
+fn drawing(prompts: &[&str]) -> Vec<u8> {
+    let calls = prompts.iter();
+    let calls = calls.map(|prompt| ("image_generation", json!({"prompt": prompt})));
+    calling(&calls.collect::<Vec<_>>())
+}
+
+fn image_request(tool: &Value, more: &Value) -> Map<String, Value> {
+    let mut tool = object(tool);
+    tool.insert("type".to_owned(), "image_generation".into());
+    let mut request = search_request(&json!({"tools": [tool]}));
+    request.extend(object(more));
+    request
+}
+
+/// The outputs of the response that the events end with.
+fn output(events: &[Value]) -> &Value {
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.completed", "{last}");
+    let output = &last["response"]["output"];
+    crate::proxy::responses::output_to_response_input_items(output.as_array().unwrap()).unwrap();
+    output
+}
+
+fn data_url(content: &str) -> String {
+    format!("data:image/png;base64,{}", STANDARD.encode(content))
+}
+
+#[test]
+fn offers_the_image_generation_as_a_function() {
+    for (action, has_images, required) in [
+        (json!(null), true, json!(["prompt"])),
+        (json!("auto"), true, json!(["prompt"])),
+        (json!("generate"), false, json!(["prompt"])),
+        (json!("edit"), true, json!(["prompt", "images"])),
+    ] {
+        let choice = json!({"tool_choice": {"type": "image_generation"}});
+        let request = image_request(&json!({"action": action, "partial_images": 2}), &choice);
+        let chat = chat(&request.into());
+        let function = &chat["tools"][0]["function"];
+        assert_eq!(function["name"], "image_generation");
+        let parameters = &function["parameters"];
+        assert_eq!(parameters["required"], required);
+        assert_eq!(parameters["properties"]["images"].is_object(), has_images);
+        assert_eq!(chat["tool_choice"]["function"]["name"], "image_generation");
+    }
+}
+
+#[test]
+fn refuses_image_options_that_would_get_lost() {
+    for (tool, expected) in [
+        (json!({"model": 1}), "tools[0].model"),
+        (json!({"action": "erase"}), "tools[0].action"),
+        (json!({"output_format": "gif"}), "tools[0].output_format"),
+        (json!({"n": 2}), "tools[0].n"),
+        (
+            json!({"input_image_mask": {"file_id": "file_1"}}),
+            "tools[0].input_image_mask",
+        ),
+        (
+            json!({"input_image_mask": {"image_url": "https://a.example/mask.png"}}),
+            "tools[0].input_image_mask",
+        ),
+    ] {
+        let request = image_request(&tool, &json!({}));
+        let error = to_chat(&request, &Hosted::ALL).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    let request = image_request(&json!({}), &json!({}));
+    assert!(refusal(&request.into()).contains("no image model"));
+    let function = json!({"type": "function", "name": "image_generation"});
+    let request = json!({"input": "hi", "tools": [{"type": "image_generation"}, function]});
+    let error = to_chat(request.as_object().unwrap(), &Hosted::ALL).unwrap_err();
+    assert!(error.to_string().contains("two tools"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn makes_a_picture_and_goes_on() {
+    let tool = json!({
+        "model": "painter", "size": "64x32", "quality": "auto", "output_format": "png",
+        "partial_images": 1, "seed": 7, "background": null,
+        "input_image_mask": {"image_url": data_url("mask")},
+    });
+    let request = image_request(&tool, &json!({"tool_choice": "required"}));
+    let rounds = [drawing(&["a cat"]), answering("Here it is.")];
+    let (events, gateway) = searched(&request, &rounds).await;
+    let of_picture: Vec<_> = events
+        .iter()
+        .filter(|event| event["output_index"] == 0)
+        .cloned()
+        .collect();
+    assert_eq!(
+        kinds(&of_picture),
+        [
+            "output_item.added",
+            "image_generation_call.in_progress",
+            "image_generation_call.generating",
+            "image_generation_call.completed",
+            "output_item.done",
+        ]
+    );
+    let data = STANDARD.encode("a cat");
+    let output = output(&events);
+    assert_eq!(
+        without_ids(output.clone())[0],
+        json!({
+            "type": "image_generation_call", "status": "completed", "action": "generate",
+            "revised_prompt": "a cat", "size": "64x32", "output_format": "webp", "result": data,
+        })
+    );
+    assert_eq!(output[1]["type"], "message");
+    // There is no picture to which the mask could belong.
+    let order = Order {
+        model: Some("painter".to_owned()),
+        prompt: "a cat".to_owned(),
+        fields: object(&json!({"size": "64x32", "output_format": "png", "seed": 7})),
+        pictures: Vec::new(),
+        mask: None,
+    };
+    assert_eq!(*gateway.ordered.lock().unwrap(), [order]);
+    let asked = gateway.asked().remove(0);
+    assert_eq!(asked["tool_choice"], "auto");
+    let told = asked["messages"][2]["content"].as_str().unwrap();
+    assert!(told.contains("Its name is image_1."), "{told}");
+    assert!(!asked.to_string().contains(&data));
+}
+
+#[test]
+fn a_transparent_picture_is_no_jpeg() {
+    let format = |tool: Value| {
+        let options = images::Options::read(&tool, "tool").unwrap();
+        let wish = images::Wish::read("{\"prompt\":\"a cat\"}");
+        options.order(&Map::new(), &wish).unwrap().fields["output_format"].take()
+    };
+    assert_eq!(format(json!({})), "jpeg");
+    assert_eq!(format(json!({"output_format": "auto"})), "jpeg");
+    assert_eq!(format(json!({"background": "transparent"})), "png");
+}
+
+#[tokio::test(start_paused = true)]
+async fn edits_the_pictures_of_the_conversation() {
+    let made = |status: &str, result: Value| {
+        json!({
+            "type": "image_generation_call", "id": "ig", "status": status, "result": result,
+            "revised_prompt": "a cat",
+        })
+    };
+    let picture = |url: &str| json!({"type": "input_image", "image_url": url});
+    let input = json!([
+        {"role": "user", "content": [picture(&data_url("one")), picture("https://a.example/2.png")]},
+        made("completed", STANDARD.encode("three").into()),
+        made("failed", Value::Null),
+        {"type": "function_call", "call_id": "f", "name": "read", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "f", "output": [picture(&data_url("four"))]},
+        {"role": "user", "content": "Edit them."},
+    ]);
+    let edit = |images: Value| {
+        (
+            "image_generation",
+            json!({"prompt": "blue", "images": images}),
+        )
+    };
+    let rounds = [
+        calling(&[
+            edit(json!(["image_1", "image_3", 4])),
+            edit(json!("image_2")),
+            edit(json!(["image_6"])),
+        ]),
+        // The picture of the first round.
+        calling(&[edit(json!("image_5"))]),
+        answering("Done."),
+    ];
+    let tool = json!({"input_image_mask": {"image_url": data_url("mask")}});
+    let request = image_request(&tool, &json!({"input": input}));
+    let (events, gateway) = searched(&request, &rounds).await;
+    let ordered = gateway.ordered.lock().unwrap().clone();
+    let pictures: Vec<_> = ordered.iter().map(|order| order.pictures.clone()).collect();
+    assert_eq!(pictures, [vec!["one", "three", "four"], vec!["blue"]]);
+    assert_eq!(ordered[0].mask.as_deref(), Some(&b"mask"[..]));
+
+    let output = output(&events);
+    assert_eq!(output[0]["action"], "edit");
+    let error = |i: usize| output[i]["error"]["message"].as_str().unwrap();
+    assert_eq!(output[1]["status"], "failed");
+    assert!(error(1).contains("only known by its address"));
+    assert!(error(2).contains("only image_1 to image_4"));
+
+    let asked = gateway.asked();
+    let told = |chat: &Value| -> Vec<String> {
+        let messages = chat["messages"].as_array().unwrap().iter();
+        let told = messages.filter(|message| message["role"] == "tool");
+        told.map(|message| message["content"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let told = told(&asked[1]);
+    assert!(told[0].contains("image_3"), "{told:?}");
+    assert_eq!(told[1], "The picture was not made: the image model failed");
+    assert!(told[3].contains("image_5"), "{told:?}");
+    assert!(told[4].contains("only known by its address"), "{told:?}");
+    assert!(told[6].contains("image_6"), "{told:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_edit_needs_a_picture() {
+    let edit = json!({"action": "edit"});
+    let (events, _) = searched(
+        &image_request(&edit, &json!({})),
+        &[drawing(&["a cat"]), answering("Sorry.")],
+    )
+    .await;
+    let error = &output(&events)[0]["error"];
+    assert_eq!(error["message"], "`images` must name the pictures to edit");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_response_has_a_limited_number_of_pictures() {
+    for (more, expected) in [
+        (json!({}), 4),
+        (json!({"max_tool_calls": 2}), 2),
+        (json!({"max_tool_calls": 9}), 4),
+    ] {
+        let rounds = [drawing(&["a", "b", "c", "d", "e"]), drawing(&["f"])];
+        let request = image_request(&json!({}), &more);
+        let (events, gateway) = searched(&request, &rounds).await;
+        assert_eq!(gateway.ordered.lock().unwrap().len(), expected);
+        assert_eq!(gateway.asked().len(), 1);
+        assert_eq!(gateway.asked()[0]["tool_choice"], "none");
+        let output = output(&events).as_array().unwrap();
+        assert_eq!(output.len(), 6);
+        for (i, item) in output.iter().enumerate() {
+            let status = if i < expected { "completed" } else { "failed" };
+            assert_eq!(item["status"], status);
+        }
+        let why = output[5]["error"]["message"].as_str().unwrap();
+        assert!(why.contains("limit"), "{why}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_picture_is_told_to_the_model() {
+    for (prompt, expected) in [
+        ("broken", "the paint is dry"),
+        ("huge", "too large"),
+        ("", "`prompt` is missing"),
+    ] {
+        let rounds = [drawing(&[prompt]), answering("Sorry.")];
+        let (events, gateway) = searched(&image_request(&json!({}), &json!({})), &rounds).await;
+        let told = gateway.asked()[0]["messages"][2]["content"].clone();
+        let told = told.as_str().unwrap();
+        assert!(told.starts_with("The picture was not made: "), "{told}");
+        assert!(told.contains(expected), "{told}");
+        assert!(!kinds(&events).contains(&"image_generation_call.completed"));
+        let item = &output(&events)[0];
+        assert_eq!(
+            (&item["status"], &item["result"]),
+            (&json!("failed"), &json!(null))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pictures_go_together_with_other_tools() {
+    let tools = json!([
+        {"type": "image_generation"}, {"type": "web_search"}, {"type": "function", "name": "read"},
+    ]);
+    let request = search_request(&json!({"tools": tools, "max_tool_calls": 2}));
+    let rounds = [calling(&[
+        ("image_generation", json!({"prompt": "a cat"})),
+        ("web_search", json!({"query": "a"})),
+        ("web_search", json!({"query": "b"})),
+        ("read", json!({})),
+    ])];
+    let (events, gateway) = searched(&request, &rounds).await;
+    assert_eq!(gateway.asked().len(), 0);
+    // Both tools count.
+    assert_eq!(gateway.queries(), ["a"]);
+    let calls: Vec<_> = statuses(output(&events))
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    assert_eq!(calls, ["completed", "completed", "incomplete", "completed"]);
+    // The search does not wait for the picture.
+    let kinds = kinds(&events);
+    let place = |kind| kinds.iter().position(|k| *k == kind).unwrap();
+    assert!(place("web_search_call.completed") < place("image_generation_call.completed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_pictures_have_failed() {
+    let call = json!({"index": 0, "function": {"name": "image_generation", "arguments": "{\"pro"}});
+    let begun = chunk(&json!({"tool_calls": [call]}));
+    let request = image_request(&json!({}), &json!({}));
+    for (chunks, kind) in [
+        (vec![begun.clone(), finish("length")], "response.incomplete"),
+        (vec![begun], "response.failed"),
+    ] {
+        let (events, gateway) = searched(&request, &[stream_of(&chunks)]).await;
+        assert_eq!(gateway.ordered.lock().unwrap().len(), 0);
+        let last = events.last().unwrap();
+        assert_eq!(last["type"], kind);
+        let item = &last["response"]["output"][0];
+        assert_eq!(
+            (&item["status"], &item["result"]),
+            (&json!("failed"), &json!(null))
+        );
+        assert!(item["error"]["message"].is_string());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_hears_something_while_it_waits() {
+    let request = image_request(&json!({}), &json!({}));
+    let first = stream_response(&drawing(&["a cat"]), 1000);
+    let rounds = Rounds::new(&request, streams(&[answering("Here.")]));
+    let out: Vec<_> = events(first, rounds).collect().await;
+    let comments = out.iter().filter(|bytes| {
+        let bytes = bytes.as_ref().unwrap();
+        bytes.as_ref() == b": keep-alive\n\n"
+    });
+    // The picture takes 40 seconds.
+    assert_eq!(comments.count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn makes_pictures_for_whole_answers() {
+    let completion = |message: Value| {
+        whole_response(
+            200,
+            &json!({"choices": [{"finish_reason": "stop", "message": message}]}),
+        )
+    };
+    let call = json!({"id": "c", "function": {"name": "image_generation", "arguments": {"prompt": "a cat"}}});
+    let first = completion(json!({"content": null, "tool_calls": [call]}));
+    let gateway = Scripted::new([completion(json!({"content": "Here."}))]);
+    let request = image_request(&json!({}), &json!({"stream": false}));
+    let response = from_chat(first, &request, gateway).await.unwrap();
+    let response: Value = response.json().await.unwrap();
+    assert_eq!(response["output"][0]["result"], STANDARD.encode("a cat"));
+    assert_eq!(response["output"][1]["type"], "message");
 }

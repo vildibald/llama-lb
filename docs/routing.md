@@ -18,7 +18,7 @@ A backend is only used for the formats in its `api` list. `/v1/messages/count_to
 
 In `/v1/chat/completions`, llama-lb adds the missing `name` of `tool` messages, taken from the call with the same `tool_call_id`. Many chat templates otherwise search the whole history for it, and long conversations with many tool calls fail with `template exceeded maximum execution step budget`.
 
-A request that [searches the web](web-search.md) through llama-lb is translated for all backends with `openai`, also for those with `responses`, and all its rounds use the same backend and slot.
+A request that [searches the web](web-search.md) or [makes pictures](responses.md#image-generation) through llama-lb is translated for all backends with `openai`, also for those with `responses`, and all its rounds use the same backend and slot. Each picture takes a slot of an image backend in addition.
 
 Stored Responses use OpenRouter like any other request, so **their saved history is sent there** for API keys with `openrouter_fallback`. A continuation waits up to `routing.affinity_wait_ms` for its own backend before it leaves it. After an answer of OpenRouter, the next turn is local again when there is a slot. Reasoning items of the saved history are not sent to OpenRouter, and encrypted ones are not sent to local engines.
 

@@ -6,7 +6,7 @@
 
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools that the provider runs, like `file_search`. The exception is the [web search](#web-search).
+- Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search) and the [image generation](#image-generation).
 - Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
@@ -19,6 +19,29 @@ A tool of a namespace is called `namespace__tool` in the chat. A `custom` tool b
 ## Web search
 
 llama-lb can run the `web_search` tool of Responses with a SearXNG of yours, also for engines without the tool. It is off by default. See [web-search.md](web-search.md).
+
+## Image generation
+
+llama-lb runs the `image_generation` tool with the [image models](media.md) of your backends, so that any text model with tool calls can make and edit pictures:
+
+```sh
+curl http://127.0.0.1:8080/v1/responses -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model": "default", "input": "Paint a lighthouse at night.", "tools": [{"type": "image_generation"}]}'
+```
+
+The output then has an item of the type `image_generation_call` with the picture as base64 in `result`. There is nothing to configure, but the API key needs the [scope](configuration.md) `images` besides `responses`, and an image model it may use.
+
+- **Backends:** all with `openai` in their `api` list, also those with an own Responses API. If the key cannot make pictures, such a backend gets the request unchanged, and others answer 400. A backend with `responses` but not `openai`, and OpenRouter, always get it unchanged.
+- **Image model:** the `model` of the tool, or else the first one that can do it. Add OpenAI's names, like `gpt-image-1`, as aliases if a client insists on them.
+- **Edits:** the text model names the pictures to edit, which are counted through the conversation: `image_1` is the first one, from the user or made before. Only pictures sent as `data:` URLs can be edited, because llama-lb opens no addresses. Pictures from the user go to the text model as well, so it has to accept them.
+- **The text model does not see** the pictures it has made, only that they were made. It writes the prompt, which is in `revised_prompt`.
+- **Options of the tool:** `action`, `model` and `input_image_mask` with a `data:` URL work. `output_format` is `jpeg` by default, or `png` with a transparent background. Others, like `size` or `seed`, go to the image model, and one that it does not support makes the picture fail. `partial_images` has no effect: only the finished picture is sent.
+- **Slots:** the text model keeps its slot, and the picture takes another one, with an entry of its own in the request log. So a key or user with `max_slots: 1` cannot make pictures this way.
+- **Limits:** the smaller of `max_tool_calls` and 4 pictures for one response, one after the other, with 24 MiB of base64 together. After that, the model is told to answer without more.
+- **Failures:** the item gets the status `failed` and an `error`, the model is told, and the response goes on.
+- **Storage:** a stored response contains its pictures, and so does the input of every later one that builds on it. They take that much space in the database until `retention.responses_days` is over.
+
+While a tool runs, streams get a comment every 15 seconds, so that proxies do not cut them off.
 
 ## Stateful emulation
 

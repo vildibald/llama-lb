@@ -2,7 +2,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::tools;
+use super::{
+    images::{self, Gallery, IMAGE_GENERATION},
+    tools::{self, Hosted},
+};
 use crate::proxy::tool_names;
 
 /// What a chat has no counterpart for, or a mistake of the client.
@@ -36,21 +39,18 @@ const OWN_FIELDS: [&str; 20] = [
     "service_tier",
     "safety_identifier",
     "prompt_cache_retention",
-    // Limits the web searches.
+    // Limits the tools that run here.
     "max_tool_calls",
     "context_management",
 ];
 
 /// Translates a request without state. Other fields, like `temperature` and those of single engines,
-/// are passed on. `search` tells why the web cannot be searched, if so.
+/// are passed on.
 ///
 /// # Errors
 ///
 /// For everything that would be lost otherwise.
-pub fn to_chat(
-    request: &Map<String, Value>,
-    search: std::result::Result<(), &str>,
-) -> Result<Map<String, Value>> {
+pub fn to_chat(request: &Map<String, Value>, hosted: &Hosted) -> Result<Map<String, Value>> {
     if present(request, "context_management").is_some() {
         return unsupported("`context_management` is not supported");
     }
@@ -80,7 +80,7 @@ pub fn to_chat(
         chat.insert("response_format".to_owned(), format);
     }
     logprobs(request, &mut chat);
-    tools(request, search, &mut chat)?;
+    tools(request, hosted, &mut chat)?;
     tool_names::fill_in(&mut chat);
     Ok(chat)
 }
@@ -126,18 +126,18 @@ fn logprobs(request: &Map<String, Value>, chat: &mut Map<String, Value>) {
 
 fn tools(
     request: &Map<String, Value>,
-    search: std::result::Result<(), &str>,
+    hosted: &Hosted,
     chat: &mut Map<String, Value>,
 ) -> Result<()> {
     let mut functions = match present(request, "tools") {
         None => Vec::new(),
-        Some(Value::Array(tools)) => tools::functions(tools, search)?.list,
+        Some(Value::Array(tools)) => tools::functions(tools, hosted)?.list,
         Some(_) => return unsupported("`tools` must be an array"),
     };
     let choice = match present(request, "tool_choice") {
         None => None,
         Some(choice @ Value::String(_)) => Some(choice.clone()),
-        Some(choice) if tools::is_web_search(choice) => {
+        Some(choice) if tools::hosted(choice).is_some() => {
             let allowed = json!({"tools": [choice]});
             let name = allowed_names(&allowed, &functions)?.pop();
             Some(json!({"type": "function", "function": {"name": name}}))
@@ -191,10 +191,9 @@ fn allowed_names(choice: &Value, functions: &[Value]) -> Result<Vec<Value>> {
     tools
         .iter()
         .map(|tool| {
-            let name = Value::from(if tools::is_web_search(tool) {
-                tools::WEB_SEARCH.to_owned()
-            } else {
-                named(tool, "tool_choice.tools")?
+            let name = Value::from(match tools::hosted(tool) {
+                Some(name) => name.to_owned(),
+                None => named(tool, "tool_choice.tools")?,
             });
             if !functions.iter().any(|f| f["function"]["name"] == name) {
                 return unsupported(format!("`tool_choice.tools`: there is no tool {name}"));
@@ -227,20 +226,32 @@ impl Turn {
 
     /// Adds the `i`th item, which is a search that did not go to the client.
     fn add_search(&mut self, item: &Value, i: usize) {
+        let arguments = tools::search_arguments(searched(&item["action"]));
+        let id = format!("ws_{i}");
+        self.add_hosted(
+            item,
+            id,
+            tools::WEB_SEARCH,
+            &arguments,
+            &search_results(item),
+        );
+    }
+
+    /// Adds the `i`th item, which is a picture that was made here.
+    fn add_picture(&mut self, item: &Value, i: usize, gallery: &Gallery<'_>) {
+        let (id, told) = (format!("ig_{i}"), gallery.told(item, i));
+        let arguments = images::arguments(item);
+        self.add_hosted(item, id, IMAGE_GENERATION, &arguments, &told);
+    }
+
+    fn add_hosted(&mut self, item: &Value, id: String, name: &str, arguments: &str, told: &str) {
         // Some clients leave the id out.
-        let id = item["id"].as_str();
-        let id = id.map_or_else(|| format!("ws_{i}"), str::to_owned);
+        let id = item["id"].as_str().map_or(id, str::to_owned);
         self.calls.push(json!({
-            "id": id,
-            "type": "function",
-            "function": {
-                "name": tools::WEB_SEARCH,
-                "arguments": tools::search_arguments(searched(&item["action"])),
-            },
+            "id": id, "type": "function", "function": {"name": name, "arguments": arguments},
         }));
-        self.results.push(json!({
-            "role": "tool", "tool_call_id": id, "content": search_results(item),
-        }));
+        self.results
+            .push(json!({"role": "tool", "tool_call_id": id, "content": told}));
     }
 
     fn finish(&mut self, messages: &mut Vec<Value>) {
@@ -281,6 +292,7 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
     }
     let mut messages = Vec::new();
     let mut turn = Turn::default();
+    let gallery = Gallery::new(request);
     let whole;
     let items = match present(request, "input") {
         None => &[][..],
@@ -346,9 +358,8 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                     "function": {"name": named(item, &at)?, "arguments": arguments},
                 }));
             }
-            "web_search_call" => {
-                turn.add_search(item, i);
-            }
+            "web_search_call" => turn.add_search(item, i),
+            "image_generation_call" => turn.add_picture(item, i, &gallery),
             "function_call_output" | "custom_tool_call_output" => {
                 turn.finish(&mut messages);
                 messages.push(json!({

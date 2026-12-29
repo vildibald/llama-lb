@@ -35,7 +35,7 @@ Set `api` to `[images]` or `[videos]`, or to both for a model that serves both, 
 | `DELETE /v1/videos/{id}` | cancels or deletes a video |
 | `GET /v1/loras?model=` | adapters of a model, Radiance only |
 
-Bodies are JSON or forms, and only `model` is changed. The other fields are described in OpenAI's documentation and in that of the engine. The Messages API of Anthropic has no image or video output, so Anthropic clients use the same endpoints, with their key as `x-api-key`, or the [MCP server](mcp.md).
+Bodies are JSON or forms, and only `model` is changed. The other fields are described in OpenAI's documentation and in that of the engine. The Messages API of Anthropic has no image or video output, so Anthropic clients use the same endpoints, with their key as `x-api-key`, or the [MCP server](mcp.md). Text models can make pictures with the [`image_generation` tool](responses.md#image-generation) of the Responses API.
 
 With `engine: radiance` or `wan2gp`, `/v1/models` lists the `capabilities` of these models, such as sizes and steps. They are read with the health checks, and are missing while the engine does not know them itself. For ComfyUI, they follow from the workflows.
 

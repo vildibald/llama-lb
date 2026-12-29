@@ -6,7 +6,7 @@ pub mod files;
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    body::{Body, Bytes, to_bytes},
+    body::{Body, Bytes},
     extract::{Request, State},
     http::{HeaderMap, header, request::Parts},
     response::{IntoResponse, Response},
@@ -37,18 +37,17 @@ use files::Purpose;
 use super::{
     forward::shutdown_error,
     media::{self, MediaBody, Part},
+    pictures::{choose, common, form, models, output_format, read},
     videos,
 };
 use crate::{
-    config::{Api, Backend, Modality, Model, Scope},
+    config::{Api, Scope},
     db::now_ms,
     error::ApiError,
     jobs,
     state::{App, Caller},
 };
 
-/// Pictures in an answer are base64.
-const MAX_ANSWER: usize = 512 << 20;
 const MAX_PICTURES: u32 = 4;
 /// Clients give up on a tool after a minute by default.
 const MAX_WAIT_SECS: u32 = 50;
@@ -427,11 +426,7 @@ impl Tools {
         fields: Map<String, Value>,
         pictures: &[(&'static str, &String)],
     ) -> Result<MediaBody, ApiError> {
-        let text = |(name, value): (String, Value)| match value {
-            Value::String(text) => Part::text(name, text),
-            other => Part::text(name, other.to_string()),
-        };
-        let mut parts: Vec<_> = fields.into_iter().map(text).collect();
+        let mut files = Vec::new();
         for (field, id) in pictures {
             let picture = self.app.pictures.get(id, &caller.key.id, now_ms());
             let picture = picture.ok_or_else(|| {
@@ -440,14 +435,14 @@ impl Tools {
                 ))
             })?;
             let extension = picture.content_type.trim_start_matches("image/");
-            parts.push(Part::file(
+            files.push(Part::file(
                 (*field).to_owned(),
                 format!("{id}.{extension}"),
                 picture.content_type.to_owned(),
                 picture.data,
             ));
         }
-        Ok(MediaBody::Form(parts))
+        Ok(form(fields, files))
     }
 
     /// Sends an image request, and keeps the pictures it is answered with.
@@ -532,84 +527,6 @@ fn address(parts: &Parts) -> String {
     format!("{}://{host}", if is_https { "https" } else { "http" })
 }
 
-/// The media models a caller may use, with what they make.
-fn models(caller: &Caller) -> impl Iterator<Item = (&Model, Vec<Api>)> {
-    let config = caller.snapshot.config();
-    config
-        .models
-        .iter()
-        .filter(|model| model.enabled && caller.key.allows(&model.name))
-        .filter_map(|model| {
-            let has = |api: &Api| {
-                let mut backends = config.backends.iter();
-                let made = match api {
-                    Api::Videos => Modality::Video,
-                    _ => Modality::Image,
-                };
-                backends.any(|b| {
-                    b.enabled
-                        && b.model == model.name
-                        && b.serves(*api)
-                        && config.outputs(b).contains(&made)
-                })
-            };
-            let apis: Vec<_> = [Api::Images, Api::Videos].into_iter().filter(has).collect();
-            (!apis.is_empty()).then_some((model, apis))
-        })
-}
-
-/// The named model, or the first one with a capability. Engines without a description count as
-/// capable.
-fn choose(
-    caller: &Caller,
-    name: Option<String>,
-    api: Api,
-    capability: &str,
-) -> Result<String, ApiError> {
-    if let Some(name) = name {
-        return Ok(name);
-    }
-    let backends = &caller.snapshot.config().backends;
-    let makes_stills = |model: &Model| {
-        let mut own = backends
-            .iter()
-            .filter(|b| b.enabled && b.model == model.name);
-        own.all(Backend::makes_stills)
-    };
-    let can = |model: &Model, capability: &str| {
-        media::capabilities(&caller.snapshot, model).is_none_or(|c| c[capability] == true)
-    };
-    let able = || models(caller).filter(|(_, apis)| apis.contains(&api));
-    able()
-        .find(|(model, _)| !(api == Api::Images && makes_stills(model)) && can(model, capability))
-        .or_else(|| {
-            // Frames of a video are better than no picture.
-            let mut able = able().filter(|_| capability == "image_generation");
-            able.find(|(model, _)| {
-                media::capabilities(&caller.snapshot, model).is_none_or(|c| {
-                    // WanGP says it itself.
-                    c.get("image_from_video").map_or_else(
-                        || makes_stills(model) && c["video_generation"] == true,
-                        |can| can == true,
-                    )
-                })
-            })
-        })
-        .map(|(model, _)| model.name.clone())
-        .ok_or_else(|| {
-            ApiError::BadRequest("no model for this is available to this API key".to_owned())
-        })
-}
-
-fn common(body: &mut Map<String, Value>, model: String, size: Option<String>) {
-    body.insert("model".to_owned(), model.into());
-    if let Some(size) = size {
-        body.insert("size".to_owned(), size.into());
-    }
-    // A tool has one answer.
-    body.shift_remove("stream");
-}
-
 fn pictures(
     body: &mut Map<String, Value>,
     n: Option<u32>,
@@ -627,42 +544,6 @@ fn pictures(
     let format = format.trim_start_matches("image/");
     body.insert("output_format".to_owned(), format.into());
     Ok(())
-}
-
-/// The content type of a format.
-fn output_format(name: Option<&str>) -> Result<&'static str, ApiError> {
-    match name {
-        // Much smaller than a PNG, which matters because the model reads the picture.
-        None | Some("jpeg" | "jpg") => Ok("image/jpeg"),
-        Some("png") => Ok("image/png"),
-        Some("webp") => Ok("image/webp"),
-        Some(_) => Err(ApiError::BadRequest(
-            "output_format must be png, jpeg or webp".to_owned(),
-        )),
-    }
-}
-
-/// The JSON of an answer. That of a failed request becomes an error.
-async fn read(response: Response) -> Result<Value, ApiError> {
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), MAX_ANSWER)
-        .await
-        .map_err(|_| ApiError::Unavailable("the answer of the backend was cut off".to_owned()))?;
-    let body = serde_json::from_slice::<Value>(&bytes);
-    if status.is_success() {
-        return body
-            .map_err(|_| ApiError::Unavailable("the backend did not answer with JSON".to_owned()));
-    }
-    let message = body
-        .ok()
-        .and_then(|body| Some(body["error"]["message"].as_str()?.to_owned()))
-        .unwrap_or_else(|| {
-            let text = String::from_utf8_lossy(&bytes);
-            text.chars().take(500).collect()
-        });
-    Err(ApiError::BadRequest(format!(
-        "the backend answered {status}: {message}"
-    )))
 }
 
 fn text(value: &Value) -> ContentBlock {

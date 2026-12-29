@@ -47,13 +47,13 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ### llama.cpp
 
-`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. It asks for responses twice: from llama.cpp's own Responses API, and made of chats. It also searches the web, with a stand-in for SearXNG. The model may word its answers differently after an update, so the test only looks for single words in them.
+`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. It asks for responses twice: from llama.cpp's own Responses API, and made of chats. It also searches the web, with a stand-in for SearXNG, and makes and edits a picture, with a stand-in for the image model. The model may word its answers differently after an update, so the test only looks for single words in them.
 
 The first run downloads about 3 GB. After that, it takes about half a minute on a laptop with 8 cores, and up to 4 GB of memory.
 
 - llama.cpp and the model are pinned in `e2e/llamacpp/Dockerfile`.
 - The model is in the image `llama-lb-e2e-llamacpp`. `docker rmi llama-lb-e2e-llamacpp` and `docker builder prune` delete it; the latter also deletes the build cache of other images.
-- llama.cpp has no `/v1/responses/compact`, so that is not tested. Pictures and audio are not tested either.
+- llama.cpp has no `/v1/responses/compact`, so that is not tested. Pictures as input and audio are not tested either.
 
 ### Radiance
 

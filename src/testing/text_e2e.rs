@@ -5,11 +5,12 @@
 
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    SearXng, TestServer,
+    Mock, SearXng, TestServer,
     e2e::{json, logged},
     eventually,
 };
@@ -288,6 +289,66 @@ pub async fn searches_the_web(engine: &TextEngine<'_>, can_decide: bool) {
     assert!(joined(&answer, "/delta").contains("17"), "{answer:?}");
     let (query, _) = web.searches().remove(0);
     assert!(query["q"].contains("Paris"), "{query:?}");
+}
+
+/// Goes on after a picture was made. If the model can decide on its own to make one, it has to do so,
+/// and to edit it after that.
+pub async fn makes_pictures(engine: &TextEngine<'_>, can_decide: bool) {
+    let painter = Mock::start().await;
+    let picture = STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
+    painter.picture(picture.clone());
+    let server = engine
+        .server_with(|c| {
+            let mut backend = c.backends[0].clone();
+            backend.id = "painter".into();
+            backend.model = "model-b".into();
+            backend.base_url = painter.url();
+            backend.api = vec![Api::Images];
+            c.backends.push(backend);
+        })
+        .await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "store": true, "tools": [{"type": "image_generation"}],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+        body["input"] = json!([
+            {"role": "user", "content": "Paint a cat."},
+            {
+                "type": "image_generation_call", "id": "ig_1", "status": "completed",
+                "revised_prompt": "a cat", "result": picture,
+            },
+        ]);
+        let answer = events(&server, path, &body).await;
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+        assert_ne!(
+            answer.last().unwrap()["type"],
+            "response.failed",
+            "{answer:?}"
+        );
+        return;
+    }
+    body["input"] = json!("Generate an image of a red cat.");
+    for (action, prompt) in [("generate", "cat"), ("edit", "hat")] {
+        let answer = events(&server, path, &body).await;
+        let last = answer.last().unwrap();
+        assert_eq!(last["type"], "response.completed", "{answer:?}");
+        let output = last["response"]["output"].as_array().unwrap();
+        let made = output.iter().find(|i| i["type"] == "image_generation_call");
+        let made = made.unwrap_or_else(|| panic!("no picture in {last}"));
+        assert_eq!(made["status"], "completed", "{last}");
+        assert_eq!(made["result"], *picture);
+        assert_eq!(made["action"], action, "{last}");
+        let written = made["revised_prompt"].as_str().unwrap().to_lowercase();
+        assert!(written.contains(prompt), "{written}");
+        body["previous_response_id"] = last["response"]["id"].clone();
+        body["input"] = json!("Now edit this image: put a blue hat on the cat.");
+    }
+    let paths: Vec<_> = painter.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["/v1/images/generations", "/v1/images/edits"]);
 }
 
 pub async fn counts_tokens_of_responses(server: &TestServer) {

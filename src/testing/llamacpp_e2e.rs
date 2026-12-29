@@ -15,8 +15,8 @@ use super::{
     e2e::{json, logged, print_log, ready, step},
     text_e2e::{
         TextEngine, answers_messages, answers_responses, chats, check_numbers, completes_texts,
-        counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined, question,
-        queues_for_a_slot, reports_progress_if_asked, searches_the_web,
+        counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined, makes_pictures,
+        question, queues_for_a_slot, reports_progress_if_asked, searches_the_web,
         stops_when_the_client_leaves,
     },
 };
@@ -212,5 +212,6 @@ async fn llamacpp_e2e() {
     );
     step!("a custom tool made of chats", calls_a_custom_tool(&server));
     step!("a web search", searches_the_web(&engine, true));
+    step!("a picture", makes_pictures(&engine, true));
     step!("a wrong key", hides_a_wrong_key(&engine));
 }

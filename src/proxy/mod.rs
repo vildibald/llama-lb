@@ -7,6 +7,7 @@ mod forward;
 mod mcp;
 mod media;
 mod modality;
+mod pictures;
 // The relay's Responses capture remains self-contained for its tests. Forwarding
 // uses the forward-local capture so terminal persistence can fail closed.
 #[allow(dead_code)]

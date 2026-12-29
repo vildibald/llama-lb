@@ -5,29 +5,42 @@
 
 mod answer;
 mod citations;
+mod images;
 mod request;
 mod tools;
 
-use std::future::Future;
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::body::Bytes;
-use futures::{Stream, StreamExt, future::join_all, stream, stream::BoxStream};
+use futures::{Stream, StreamExt, stream, stream::BoxStream};
 use reqwest::header;
 use serde_json::{Map, Value, json};
+use tokio::time::timeout;
 
-use self::answer::Answer;
-pub use self::request::to_chat;
+use self::answer::{Answer, HostedCall, Outcome};
+pub use self::{
+    images::{Drawn, Order, model as image_model},
+    request::to_chat,
+    tools::Hosted,
+};
 use super::forward::{SendError, is_sse, send_error};
 use crate::metrics::{Splitter, data};
 
 /// Whole answers are collected before they are translated.
 const MAX_WHOLE: usize = 32 << 20;
+/// More pictures are not made for one response.
+const MAX_PICTURES: usize = 4;
+/// The base64 of all of them. They are together in the last event, which must not be larger than
+/// what the relay and the storage take.
+const MAX_PICTURE_BYTES: usize = 24 << 20;
+/// How often clients hear something while a tool runs, so that proxies do not cut the connection.
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// Why the web cannot be searched when the gateway is not set up for it, or the key not allowed to.
 pub const NO_SEARCH_ENGINE: &str = "`web_search` needs a search engine in the gateway's settings";
 pub const NO_SEARCH_ALLOWED: &str = "the API key may not use `web_search`";
 
-/// What it takes to go on after the model has searched the web.
+/// What it takes to run tools and to go on after that.
 pub(super) trait Gateway: Send + Sync + 'static {
     /// Asks the engine that gave the first answer.
     fn ask(
@@ -44,16 +57,29 @@ pub(super) trait Gateway: Send + Sync + 'static {
 
     /// How many searches one response may take.
     fn max_searches(&self) -> usize;
+
+    /// Makes a picture, or tells the model why there is none.
+    fn draw(&self, order: Order) -> impl Future<Output = Result<Drawn, String>> + Send;
 }
 
 /// Whether only a translated request can search the web here: because it offers the tool, or
 /// because its history has searches, which engines do not know.
 pub fn needs_search(request: &Map<String, Value>) -> bool {
-    let has = |field: &str, test: fn(&Value) -> bool| {
-        let values = request.get(field).and_then(Value::as_array);
-        values.is_some_and(|values| values.iter().any(test))
-    };
-    has("tools", tools::is_web_search) || has("input", |item| item["type"] == "web_search_call")
+    has(request, "tools", tools::is_web_search)
+        || has(request, "input", |item| item["type"] == "web_search_call")
+}
+
+/// The same for making pictures.
+pub fn needs_images(request: &Map<String, Value>) -> bool {
+    has(request, "tools", images::is_tool)
+        || has(request, "input", |item| {
+            item["type"] == "image_generation_call"
+        })
+}
+
+fn has(request: &Map<String, Value>, field: &str, test: fn(&Value) -> bool) -> bool {
+    let values = request.get(field).and_then(Value::as_array);
+    values.is_some_and(|values| values.iter().any(test))
 }
 
 /// Turns the answer to a translated request into one to `request`. Errors stay as they are, because
@@ -96,15 +122,43 @@ pub(super) async fn from_chat(
     Ok(response.into())
 }
 
+/// How many more calls may be run.
+struct Left {
+    all: usize,
+    searches: usize,
+    pictures: usize,
+}
+
+impl Left {
+    const fn take(&mut self, call: &HostedCall) -> bool {
+        let kind = match call {
+            HostedCall::Search(_) => &mut self.searches,
+            HostedCall::Image(_) => &mut self.pictures,
+        };
+        let is_free = self.all > 0 && *kind > 0;
+        if is_free {
+            self.all -= 1;
+            *kind -= 1;
+        }
+        is_free
+    }
+}
+
+/// The outcomes of calls as they come, with the places of the calls in the output.
+type Work = BoxStream<'static, (usize, Outcome)>;
+
 /// The chat completions that make up one response.
 struct Rounds<G> {
     answer: Answer,
-    /// Grows by what the model did in each round. Empty if it cannot search.
+    /// Grows by what the model did in each round. Empty if no tool runs here.
     request: Map<String, Value>,
-    gateway: G,
-    /// How many more searches may be run.
-    left: usize,
-    /// Whether the model was told to stop searching.
+    gateway: Arc<G>,
+    left: Left,
+    /// How much base64 of pictures still fits into the response.
+    picture_bytes: usize,
+    /// Whether a call was not run in this round because of a limit.
+    is_over_limit: bool,
+    /// Whether the model was told to stop calling tools.
     is_last: bool,
 }
 
@@ -113,45 +167,94 @@ impl<G: Gateway> Rounds<G> {
         let answer = Answer::new(request);
         let limit = request.get("max_tool_calls").and_then(Value::as_u64);
         let limit = limit.and_then(|limit| usize::try_from(limit).ok());
-        let max = gateway.max_searches();
         Self {
-            request: if answer.may_search() {
+            request: if answer.has_hosted_tools() {
                 request.clone()
             } else {
                 Map::new()
             },
             answer,
-            gateway,
-            left: limit.map_or(max, |limit| limit.min(max)),
+            left: Left {
+                all: limit.unwrap_or(usize::MAX),
+                searches: gateway.max_searches(),
+                pictures: MAX_PICTURES,
+            },
+            gateway: Arc::new(gateway),
+            picture_bytes: MAX_PICTURE_BYTES,
+            is_over_limit: false,
             is_last: false,
         }
     }
 
-    /// Announces the searches of the completion that is over.
-    fn start_searches(&mut self) -> (Vec<Value>, Vec<String>) {
+    /// Starts the calls of the completion that is over, up to the limit. Searches run at the same
+    /// time, but pictures one after the other, because each takes a slot.
+    fn start(&mut self) -> (Vec<Value>, Work) {
+        let (mut searches, mut orders) = (Vec::new(), Vec::new());
+        let (mut started, mut skipped) = (Vec::new(), Vec::new());
+        for (index, call) in self.answer.pending() {
+            // If the model did not listen, it does not get another chance.
+            if self.is_last || !self.left.take(call) {
+                skipped.push((*index, Outcome::NotRun));
+                continue;
+            }
+            started.push(*index);
+            match call {
+                HostedCall::Search(query) => searches.push((*index, query.clone())),
+                HostedCall::Image(wish) => {
+                    let order = self.answer.images().order(&self.request, wish);
+                    orders.push((*index, order));
+                }
+            }
+        }
+        self.is_over_limit = !skipped.is_empty();
         let mut events = Vec::new();
-        // The model did not listen, so it does not get another chance.
-        let limit = if self.is_last { 0 } else { self.left };
-        let queries = self.answer.start_searches(limit, &mut events);
-        (events, queries)
+        for index in started {
+            events.extend(self.answer.start_call(index));
+        }
+
+        let count = searches.len().max(1);
+        let (gateway, domains) = (Arc::clone(&self.gateway), Arc::from(self.answer.domains()));
+        let searches = stream::iter(searches)
+            .map(move |(index, query)| {
+                let (gateway, domains) = (Arc::clone(&gateway), Arc::<[String]>::clone(&domains));
+                async move {
+                    let found = gateway.search(&query, &domains).await;
+                    let failed = || Outcome::Failed("the search failed".to_owned());
+                    (index, found.map_or_else(failed, Outcome::Found))
+                }
+            })
+            .buffered(count);
+        let gateway = Arc::clone(&self.gateway);
+        let pictures = stream::iter(orders).then(move |(index, order)| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let drawn = match order {
+                    Ok(order) => gateway.draw(order).await,
+                    Err(why) => Err(why),
+                };
+                (index, drawn.map_or_else(Outcome::Failed, Outcome::Drawn))
+            }
+        });
+        let run = stream::select(searches, pictures);
+        (events, run.chain(stream::iter(skipped)).boxed())
     }
 
-    async fn search(&mut self, queries: &[String]) -> Vec<Value> {
-        let domains = self.answer.domains();
-        let searches = queries
-            .iter()
-            .map(|query| self.gateway.search(query, domains));
-        let outcomes = join_all(searches).await;
-        self.left -= outcomes.len();
-        self.answer.finish_searches(outcomes, self.is_last)
+    fn finish(&mut self, index: usize, mut outcome: Outcome) -> Vec<Value> {
+        if let Outcome::Drawn(drawn) = &outcome {
+            if let Some(left) = self.picture_bytes.checked_sub(drawn.data.len()) {
+                self.picture_bytes = left;
+            } else {
+                let why = "the picture is too large for the response; a smaller size or jpeg as \
+                           `output_format` may help";
+                outcome = Outcome::Failed(why.to_owned());
+            }
+        }
+        self.answer.finish_hosted(index, outcome)
     }
 
     /// Asks the engine again, now that it can know the results.
     async fn ask(&mut self) -> Result<reqwest::Response, SendError> {
         let round = self.answer.take_round();
-        let is_over_limit = round
-            .iter()
-            .any(|item| item["type"] == "web_search_call" && item["status"] == "incomplete");
         let mut input = match self.request.get_mut("input").map(Value::take) {
             Some(Value::Array(items)) => items,
             Some(text @ Value::String(_)) => vec![json!({"role": "user", "content": text})],
@@ -159,7 +262,7 @@ impl<G: Gateway> Rounds<G> {
         };
         input.extend(round);
         self.request.insert("input".to_owned(), input.into());
-        if is_over_limit {
+        if self.is_over_limit {
             self.is_last = true;
             self.request.insert("tool_choice".to_owned(), "none".into());
         } else if let Some(choice) = self.request.get_mut("tool_choice") {
@@ -170,7 +273,7 @@ impl<G: Gateway> Rounds<G> {
                 *choice = "auto".into();
             }
         }
-        let chat = to_chat(&self.request, Ok(()));
+        let chat = to_chat(&self.request, &Hosted::ALL);
         let chat = chat.map_err(|error| SendError::Lost(error.to_string()))?;
         self.gateway.ask(chat).await
     }
@@ -193,8 +296,11 @@ async fn whole<G: Gateway>(
         let events = rounds.answer.whole(&completion);
         let events = events.ok_or_else(no_completion)?;
         let mut events = if rounds.answer.is_waiting() {
-            let (_, queries) = rounds.start_searches();
-            rounds.search(&queries).await
+            let (_, mut work) = rounds.start();
+            while let Some((index, outcome)) = work.next().await {
+                rounds.finish(index, outcome);
+            }
+            rounds.answer.finish_calls(rounds.is_last)
         } else {
             events
         };
@@ -232,7 +338,7 @@ async fn collected(upstream: reqwest::Response) -> Result<Vec<u8>, SendError> {
 /// What comes next in a stream.
 enum Step {
     Read(BoxStream<'static, reqwest::Result<Bytes>>, Splitter),
-    Search(Vec<String>),
+    Run(Work),
     Ask,
 }
 
@@ -270,17 +376,27 @@ fn events<G: Gateway>(
                         }
                     }
                     if rounds.answer.is_waiting() {
-                        let (events, queries) = rounds.start_searches();
+                        let (events, work) = rounds.start();
                         encode(&events, &mut out);
-                        Step::Search(queries)
+                        Step::Run(work)
                     } else {
                         Step::Read(upstream, splitter)
                     }
                 }
-                Step::Search(queries) => {
-                    encode(&rounds.search(&queries).await, &mut out);
-                    Step::Ask
-                }
+                Step::Run(mut work) => match timeout(KEEP_ALIVE, work.next()).await {
+                    Ok(Some((index, outcome))) => {
+                        encode(&rounds.finish(index, outcome), &mut out);
+                        Step::Run(work)
+                    }
+                    Ok(None) => {
+                        encode(&rounds.answer.finish_calls(rounds.is_last), &mut out);
+                        Step::Ask
+                    }
+                    Err(_) => {
+                        out.extend_from_slice(b": keep-alive\n\n");
+                        Step::Run(work)
+                    }
+                },
                 Step::Ask => match next_round(&mut rounds).await {
                     Ok(upstream) => Step::read(upstream),
                     Err(message) => {
@@ -301,7 +417,7 @@ fn events<G: Gateway>(
 /// The next stream, or why there is none. The client has got a part of the response already.
 async fn next_round<G: Gateway>(rounds: &mut Rounds<G>) -> Result<reqwest::Response, String> {
     let Ok(upstream) = rounds.ask().await else {
-        return Err("the backend failed after a web search".to_owned());
+        return Err("the backend failed after a tool call".to_owned());
     };
     let status = upstream.status();
     if status.is_success() {
@@ -310,7 +426,7 @@ async fn next_round<G: Gateway>(rounds: &mut Rounds<G>) -> Result<reqwest::Respo
     let error = collected(upstream).await.unwrap_or_default();
     let error: Value = serde_json::from_slice(&error).unwrap_or_default();
     let message = error["error"]["message"].as_str().map(str::to_owned);
-    Err(message.unwrap_or_else(|| format!("the backend answered {status} after a web search")))
+    Err(message.unwrap_or_else(|| format!("the backend answered {status} after a tool call")))
 }
 
 fn translate(answer: &mut Answer, event: &[u8], out: &mut Vec<u8>) {

@@ -41,6 +41,8 @@ struct Shared {
     clip: Mutex<Option<(Vec<u8>, Vec<u8>)>>,
     /// How many videos clients have removed.
     removed: Mutex<usize>,
+    /// What its pictures are, in base64.
+    picture: Mutex<String>,
     /// More capabilities of its models.
     capabilities: Mutex<Value>,
     /// While true, answers stop after the first token, and unstreamed ones do not come at all.
@@ -78,6 +80,7 @@ impl Mock {
             videos: Mutex::default(),
             clip: Mutex::default(),
             removed: Mutex::default(),
+            picture: Mutex::new(PICTURE.to_owned()),
             capabilities: Mutex::new(json!({})),
             hold: watch::Sender::new(false),
         });
@@ -133,6 +136,11 @@ impl Mock {
 
     pub fn delays(&self, first: Duration, each: Duration) {
         self.shared.behaviour.lock().unwrap().delays = (first, each);
+    }
+
+    /// Its pictures from now on, in base64.
+    pub fn picture(&self, picture: String) {
+        *self.shared.picture.lock().unwrap() = picture;
     }
 
     /// Any status but 200 is answered with a plain error.
@@ -255,7 +263,8 @@ async fn image(
         let event = format!("event: image_generation.completed\ndata: {event}\n\n");
         return ([(header::CONTENT_TYPE, "text/event-stream")], event).into_response();
     }
-    Json(json!({"created": 0, "data": [{"b64_json": PICTURE}]})).into_response()
+    let picture = shared.picture.lock().unwrap().clone();
+    Json(json!({"created": 0, "data": [{"b64_json": picture}]})).into_response()
 }
 
 async fn create_video(
