@@ -5,6 +5,7 @@ pub mod comfyui;
 pub mod effort;
 mod forward;
 mod mcp;
+pub mod mcp_client;
 mod media;
 mod modality;
 mod pictures;

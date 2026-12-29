@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use axum::{
@@ -13,28 +16,9 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+use tokio::sync::watch;
 
-/// Serves until it is dropped.
-struct Served {
-    url: String,
-    task: JoinHandle<()>,
-}
-
-impl Served {
-    async fn start(app: Router) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { url, task }
-    }
-}
-
-impl Drop for Served {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
+use super::Served;
 
 pub type Search = (HashMap<String, String>, HeaderMap);
 
@@ -102,23 +86,34 @@ async fn search(
 
 type Requests = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
-/// Calls `web_search` or `image_generation` if it can, and answers when it has the result. It edits
-/// `image_1` if the user says so. Its Responses API does not know the tools.
+#[derive(Clone)]
+struct Model {
+    requests: Requests,
+    /// After so many more chats, its answers are no completions.
+    good: Arc<AtomicUsize>,
+}
+
+/// Calls `web_search`, `image_generation` or the tool of an MCP server that the user names if it can,
+/// and answers when it has the result. It edits `image_1` if the user says so. Its Responses API does
+/// not know the tools.
 pub struct Searcher {
     served: Served,
-    requests: Requests,
+    model: Model,
 }
 
 impl Searcher {
     pub async fn start() -> Self {
-        let requests = Requests::default();
+        let model = Model {
+            requests: Requests::default(),
+            good: Arc::new(AtomicUsize::new(usize::MAX)),
+        };
         let app = Router::new()
             .route("/v1/chat/completions", post(complete))
             .route("/v1/responses", post(respond))
-            .with_state(Arc::clone(&requests));
+            .with_state(model.clone());
         Self {
             served: Served::start(app).await,
-            requests,
+            model,
         }
     }
 
@@ -128,17 +123,28 @@ impl Searcher {
 
     /// The paths and bodies.
     pub fn requests(&self) -> Vec<(&'static str, Value)> {
-        self.requests.lock().unwrap().clone()
+        self.model.requests.lock().unwrap().clone()
+    }
+
+    pub fn break_after(&self, chats: usize) {
+        self.model.good.store(chats, Ordering::Relaxed);
     }
 }
 
-async fn complete(State(requests): State<Requests>, Json(body): Json<Value>) -> Response {
+async fn complete(State(model): State<Model>, Json(body): Json<Value>) -> Response {
     let last = body["messages"].as_array().unwrap().last().unwrap();
     let tools = body["tools"].as_array().into_iter().flatten();
     let mut offered = tools.filter_map(|tool| tool["function"]["name"].as_str());
-    let tool = offered.find(|name| ["web_search", "image_generation"].contains(name));
+    let wanted = last["content"].as_str().unwrap_or_default();
+    let tool = offered.find(|name| {
+        let of_server = name.split_once("__").map(|(_, tool)| tool);
+        ["web_search", "image_generation"].contains(name)
+            || of_server.is_some_and(|tool| wanted.contains(tool))
+    });
     let arguments = if tool == Some("web_search") {
         json!({"query": "weather in Paris"})
+    } else if tool.is_some_and(|tool| tool.contains("__")) {
+        json!({"title": "Rust"})
     } else if last.to_string().contains("image_1") {
         json!({"prompt": "at night", "images": ["image_1"]})
     } else {
@@ -156,10 +162,14 @@ async fn complete(State(requests): State<Requests>, Json(body): Json<Value>) -> 
         (json!({"role": "assistant", "content": text}), "stop")
     };
     let is_streamed = body["stream"] == true;
-    requests
-        .lock()
-        .unwrap()
-        .push(("/v1/chat/completions", body));
+    let mut requests = model.requests.lock().unwrap();
+    requests.push(("/v1/chat/completions", body));
+    drop(requests);
+    let left = model.good.load(Ordering::Relaxed);
+    if left == 0 {
+        return Json(json!({})).into_response();
+    }
+    model.good.store(left - 1, Ordering::Relaxed);
     let part = if is_streamed { "delta" } else { "message" };
     let completion = json!({
         "object": "chat.completion", "model": "searcher",
@@ -174,8 +184,10 @@ async fn complete(State(requests): State<Requests>, Json(body): Json<Value>) -> 
     }
 }
 
-async fn respond(State(requests): State<Requests>, Json(body): Json<Value>) -> Json<Value> {
-    requests.lock().unwrap().push(("/v1/responses", body));
+async fn respond(State(model): State<Model>, Json(body): Json<Value>) -> Json<Value> {
+    let mut requests = model.requests.lock().unwrap();
+    requests.push(("/v1/responses", body));
+    drop(requests);
     Json(
         json!({"id": "resp_native", "object": "response", "status": "completed", "output": [], "usage": null}),
     )

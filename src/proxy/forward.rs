@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, header},
     response::{IntoResponse, Response},
 };
-use futures::{Stream, StreamExt, stream};
+use futures::{Stream, StreamExt, future::join_all, stream};
 use http_body_util::LengthLimitError;
 use rand::{RngExt, distr::Alphanumeric};
 use serde_json::{Map, Value, json};
@@ -20,10 +20,11 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     effort::{self, Effort, Step},
+    mcp_client::{self, Servers},
     modality, pictures,
     relay::{self, Format},
     responses,
-    responses_chat::{self, Drawn, Hosted, Order},
+    responses_chat::{self, Drawn, Hosted, McpCall, Order, Preparation},
     tool_names, web_search,
 };
 use crate::{
@@ -330,8 +331,14 @@ async fn generate(
     }
     let hosted = hosted(caller, &body);
     let runs_tools = runs_tools(caller, endpoint, &body, &hosted);
-    let (mut plan, mut chat) = plan_for(caller, model, endpoint, headers, &body, stateful, &hosted);
+    let (mut plan, chat) = plan_for(caller, model, endpoint, headers, &body, stateful, &hosted);
+    let mut translation = match chat {
+        Some(chat) => Some(Box::pin(Translation::new(caller, &body, chat)).await?),
+        None => None,
+    };
     let mut failure = None;
+    // Whether nothing else may be tried after the failure.
+    let mut is_final = false;
     let mut admission = admission;
     while plan.tried.len() < max_attempts {
         // Background admission already owns the first slot. Later attempts use
@@ -346,48 +353,25 @@ async fn generate(
         };
         let is_translated =
             !backend.serves(endpoint.api) || (runs_tools && backend.serves(Api::OpenAi));
-        let chat = chat.as_mut().filter(|_| is_translated);
-        let is_emulated = chat.is_some();
-        let (asked, question) = chat.map_or((endpoint, &mut body), |chat| (CHAT, chat));
-        let target = Target::local(&backend, asked);
-        recording.sent_to(&target.name, target.model, route);
-        // `send` returns on headers alone, and the client gets those headers
-        // as soon as `respond` returns — before any body chunk is read. When
-        // the gateway (not the client) asked for progress, a progress chunk
-        // during prefill would therefore commit a 200 before the first
-        // answer, and a backend dying mid-prefill would cut the stream
-        // instead of failing over. Hold the answer here, before headers
-        // reach the client, until the first answer-bearing chunk. Progress
-        // chunks are still measured while held, so the slot's prompt tokens
-        // stay visible; the first visible chunk is not delayed, because
-        // progress chunks would have been hidden anyway. When the client
-        // asked for progress, it streams live and this hold is skipped.
-        let mut attempted = match send(app, &target, asked, headers, question).await {
-            Ok((response, hide_progress))
-                if hide_progress
-                    && response.status().is_success()
-                    && is_sse(response.headers()) =>
-            {
-                recording.track_slot(&slot);
-                peek_before_first_answer(response, recording)
-                    .await
-                    .map(|response| (response, hide_progress))
-            }
-            Ok((response, hide_progress)) => Ok((response, hide_progress)),
-            Err(error) => Err(error),
-        };
-        if is_emulated && let Ok((response, _)) = attempted {
-            // Progress and usage chunks do not get through the translation.
-            let gateway = Tools {
-                app: app.clone(),
-                caller: caller.clone(),
-                backend: backend.clone(),
-                headers: headers.clone(),
-            };
-            attempted = responses_chat::from_chat(response, &body, gateway)
-                .await
-                .map(|response| (response, false));
+        if !is_translated && translation.as_ref().is_some_and(Translation::has_called) {
+            // It could not know the results.
+            plan.leave_out(&backend);
+            continue;
         }
+        let attempt = Attempt {
+            app,
+            caller,
+            backend: &backend,
+            slot: &slot,
+            route,
+            headers,
+        };
+        let (attempted, has_acted) = match translation.as_mut().filter(|_| is_translated) {
+            Some(translation) => translation.ask(&attempt, &body, recording).await?,
+            None => (attempt.ask(endpoint, &mut body, recording).await, false),
+        };
+        // Another backend would start again, and call the tools once more.
+        is_final = has_acted;
         match attempted {
             Ok((response, hide_progress)) => {
                 return Ok((response, Some(slot), hide_usage, hide_progress));
@@ -398,16 +382,18 @@ async fn generate(
                 {
                     health::report(app, slot.pool(), &Err(reason.clone())).await;
                 }
+                // The client has waited long enough, and another try could take as long again.
+                is_final |= matches!(error, SendError::TimedOut);
                 failure = Some(error);
-                if matches!(failure, Some(SendError::TimedOut)) {
-                    // The client has waited long enough, and another try could take as long again.
+                if is_final {
                     break;
                 }
                 plan.tried.push(backend.id.clone());
             }
         }
     }
-    if !matches!(failure, Some(SendError::TimedOut))
+    if !is_final
+        && !translation.as_ref().is_some_and(Translation::has_called)
         && let Some(target) = Target::openrouter(caller, endpoint)
     {
         // Reasoning of a local engine means nothing to the provider's model.
@@ -427,6 +413,170 @@ async fn generate(
     })
 }
 
+/// A request for backends that have no Responses API or not the tools.
+struct Translation {
+    chat: Map<String, Value>,
+    servers: Arc<Servers>,
+    /// Only if it has to do with MCP servers. The request itself stays as it is, for the other
+    /// backends.
+    preparation: Option<Preparation>,
+}
+
+impl Translation {
+    /// Lists the tools of MCP servers, unless the history has them.
+    async fn new(
+        caller: &Caller,
+        body: &Map<String, Value>,
+        chat: Map<String, Value>,
+    ) -> Result<Self, ApiError> {
+        let servers = Servers::find(caller, body).map_err(ApiError::BadRequest)?;
+        let mut translation = Self {
+            chat,
+            servers: Arc::new(servers),
+            preparation: responses_chat::needs_mcp(body).then(|| Preparation::new(body)),
+        };
+        let Some(preparation) = &mut translation.preparation else {
+            return Ok(translation);
+        };
+        let labels = preparation.unlisted();
+        let lists = labels.iter().map(|label| translation.servers.tools(label));
+        for (label, tools) in labels.iter().zip(join_all(lists).await) {
+            let tools = tools.map_err(|error| {
+                ApiError::Unavailable(format!(
+                    "the tools of the MCP server {label:?} could not be listed: {error}"
+                ))
+            })?;
+            preparation.list(label, &tools);
+        }
+        if !labels.is_empty() {
+            translation.translate()?;
+        }
+        Ok(translation)
+    }
+
+    /// Whether tools of MCP servers were called. This must not happen again.
+    fn has_called(&self) -> bool {
+        self.servers.called() > 0
+    }
+
+    /// Calls the tools that the user has approved, unless that was done for another backend.
+    async fn run_approved(&mut self) -> Result<(), ApiError> {
+        let Some(preparation) = &mut self.preparation else {
+            return Ok(());
+        };
+        let before = preparation.items.len();
+        let servers = &self.servers;
+        preparation
+            .run_approved(async |call| {
+                servers
+                    .call(&call.server, &call.tool, &call.arguments)
+                    .await
+            })
+            .await
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        if preparation.items.len() > before {
+            self.translate()?;
+        }
+        Ok(())
+    }
+
+    fn translate(&mut self) -> Result<(), ApiError> {
+        if let Some(preparation) = &self.preparation {
+            self.chat = responses_chat::to_chat(&preparation.request, &Hosted::ALL)
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Asks a backend, and turns its answer into one to the request. Also tells whether tools of MCP
+    /// servers were called after its first answer.
+    ///
+    /// # Errors
+    ///
+    /// If the history is wrong. Then no backend can help.
+    async fn ask(
+        &mut self,
+        attempt: &Attempt<'_>,
+        body: &Map<String, Value>,
+        recording: &mut Recording,
+    ) -> Result<(Asked, bool), ApiError> {
+        Box::pin(self.run_approved()).await?;
+        let asked = attempt.ask(CHAT, &mut self.chat, recording).await;
+        let response = match asked {
+            Ok((response, _)) => response,
+            Err(error) => return Ok((Err(error), false)),
+        };
+        let (request, items) = self
+            .preparation
+            .as_ref()
+            .map_or((body, Vec::new()), |p| (&p.request, p.items.clone()));
+        let before = self.servers.called();
+        let answer = responses_chat::from_chat(
+            response,
+            request,
+            items,
+            attempt.tools(Arc::clone(&self.servers)),
+        );
+        let answer = Box::pin(answer).await;
+        // Progress and usage chunks do not get through the translation.
+        let answer = answer.map(|response| (response, false));
+        Ok((answer, self.servers.called() > before))
+    }
+}
+
+/// What a backend answered, and whether to hide the progress events.
+type Asked = Result<(reqwest::Response, bool), SendError>;
+
+/// A backend that gave a slot.
+struct Attempt<'a> {
+    app: &'a Arc<App>,
+    caller: &'a Caller,
+    backend: &'a Backend,
+    slot: &'a SlotGuard,
+    route: RouteKind,
+    headers: &'a HeaderMap,
+}
+
+impl Attempt<'_> {
+    fn tools(&self, servers: Arc<Servers>) -> Tools {
+        Tools {
+            app: Arc::clone(self.app),
+            caller: self.caller.clone(),
+            backend: self.backend.clone(),
+            headers: self.headers.clone(),
+            servers,
+        }
+    }
+
+    /// Asks the backend.
+    ///
+    /// `send` returns on headers alone, and the client gets those headers as soon as `respond` returns —
+    /// before any body chunk is read. When the gateway (not the client) asked for progress, a progress
+    /// chunk during prefill would therefore commit a 200 before the first answer, and a backend dying
+    /// mid-prefill would cut the stream instead of failing over. Hold the answer here, before headers
+    /// reach the client, until the first answer-bearing chunk. Progress chunks are still measured while
+    /// held, so the slot's prompt tokens stay visible; the first visible chunk is not delayed, because
+    /// progress chunks would have been hidden anyway. When the client asked for progress, it streams
+    /// live and this hold is skipped.
+    async fn ask(
+        &self,
+        endpoint: Endpoint,
+        question: &mut Map<String, Value>,
+        recording: &mut Recording,
+    ) -> Asked {
+        let target = Target::local(self.backend, endpoint);
+        recording.sent_to(&target.name, target.model, self.route);
+        let (response, hide_progress) =
+            send(self.app, &target, endpoint, self.headers, question).await?;
+        if !hide_progress || !response.status().is_success() || !is_sse(response.headers()) {
+            return Ok((response, hide_progress));
+        }
+        recording.track_slot(self.slot);
+        let response = peek_before_first_answer(response, recording).await?;
+        Ok((response, hide_progress))
+    }
+}
+
 /// Runs the tools of a response, and goes on with it after that.
 struct Tools {
     app: Arc<App>,
@@ -434,6 +584,7 @@ struct Tools {
     /// The one that has the slot.
     backend: Backend,
     headers: HeaderMap,
+    servers: Arc<Servers>,
 }
 
 impl Tools {
@@ -460,6 +611,13 @@ impl responses_chat::Gateway for Tools {
     async fn draw(&self, order: Order) -> Result<Drawn, String> {
         pictures::draw(&self.app, &self.caller, order).await
     }
+
+    async fn call(&self, call: &McpCall) -> Result<String, mcp_client::Error> {
+        let servers = &self.servers;
+        servers
+            .call(&call.server, &call.tool, &call.arguments)
+            .await
+    }
 }
 
 /// Which tools the gateway can run for the caller, or why not.
@@ -476,7 +634,8 @@ fn hosted(caller: &Caller, body: &Map<String, Value>) -> Hosted {
     } else {
         Ok(())
     };
-    Hosted { search, image }
+    let mcp = Servers::find(caller, body).map(|_| ());
+    Hosted { search, image, mcp }
 }
 
 /// Whether the gateway takes care of tools in a request or its history. Then even backends with a
@@ -490,7 +649,10 @@ fn runs_tools(
     let searches =
         caller.snapshot.config().web_search.url.is_some() && responses_chat::needs_search(body);
     let draws = hosted.image.is_ok() && responses_chat::needs_images(body);
-    endpoint.kind == EndpointKind::Responses && (searches || draws)
+    let calls = !caller.snapshot.config().mcp_servers.is_empty()
+        && hosted.mcp.is_ok()
+        && responses_chat::needs_mcp(body);
+    endpoint.kind == EndpointKind::Responses && (searches || draws || calls)
 }
 
 /// Where a request for text may go, and what to ask the backends that have no Responses API.
@@ -1774,7 +1936,8 @@ async fn prepare_responses(
         return Ok(None);
     }
     let streaming = body.get("stream") == Some(&Value::Bool(true));
-    let original_request = Value::Object(body.clone());
+    let mut original_request = Value::Object(body.clone());
+    responses_chat::without_credentials(&mut original_request);
     let input = body
         .get("input")
         .cloned()
@@ -2134,6 +2297,8 @@ impl Stateful {
     fn normalize_response(&self, response: &Value) -> Result<Value, responses::Error> {
         let mut response =
             responses::rewrite_response(response, &self.id, self.conversation_id.as_deref())?;
+        // Backends repeat the tools of the request.
+        responses_chat::without_credentials(&mut response);
         let object = response
             .as_object_mut()
             .ok_or(responses::Error::InvalidResponse)?;

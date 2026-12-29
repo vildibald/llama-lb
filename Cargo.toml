@@ -74,7 +74,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Validation of configured URLs. serde: the addresses that an OIDC provider announces.
 url = { version = "2.5", features = ["serde"] }
-rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 
 [dev-dependencies]
 tempfile = "3"

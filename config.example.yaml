@@ -123,6 +123,14 @@ openrouter:
       default_model: anthropic/claude-sonnet-5.5
   default_account: personal        # used by API keys that name none
 
+# MCP servers whose tools models may call through the mcp tool of Responses, see docs/mcp-servers.md.
+# mcp_servers:
+#   - id: wiki
+#     url: http://10.0.0.5:8000/mcp
+#     api_key: ${WIKI_TOKEN}        # sent as bearer token; optional
+#     allowed_tools: [read_page]    # default: ["*"]
+#     timeout_secs: 60
+
 # Client keys are usually created with `llama-lb apikey create` or in the admin UI.
 # api_keys:
 #   - id: laptop
@@ -133,6 +141,7 @@ openrouter:
 #     openrouter_model: openai/gpt-5   # overrides the account's default
 #     openrouter_fallback: true
 #     web_search: false             # whether its queries may go to the search engine
+#     mcp_servers: [wiki]           # which MCP servers it may use; default: none
 #     allow_model_fallback: true   # may be served by another local model
 #     max_slots: 2                  # how many local slots the key may hold at once; unset: no limit
 #     scopes: [chat, responses]     # also: images, videos, comfyui, mcp; default: ["*"]

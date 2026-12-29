@@ -19,7 +19,7 @@ use crate::{
     api::{CreateUserResponse, Created, ListUsersResponse, SetUserPasswordBody, User},
     auth::password,
     db::{Change, NewUser, Patch, Role, Stored, UserRow, check_username},
-    keys::check_models,
+    keys::check_names,
     live::ChangeError,
     state::App,
 };
@@ -48,6 +48,7 @@ pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListUsersResponse>
                 openrouter_model: limits.openrouter_model,
                 openrouter_fallback: limits.openrouter_fallback,
                 web_search: limits.web_search,
+                mcp_servers: limits.mcp_servers,
                 allow_model_fallback: limits.allow_model_fallback,
                 max_slots: limits.max_slots.map(i64::from),
                 sso: user.is_sso(),
@@ -81,7 +82,7 @@ pub async fn create(
     let account = match email.filter(|email| !email.is_empty()) {
         Some(email) => {
             // Checked before there is an account that would have to be taken back.
-            check_models(&app.live.snapshot(), &new.limits)?;
+            check_names(&app.live.snapshot(), &new.limits)?;
             if app.db.user_by_name(&username).await?.is_some() {
                 return Err(ChangeError::Exists(username).into());
             }
@@ -106,7 +107,7 @@ pub async fn create(
         .live
         .change_with(|snapshot, stored| {
             check_admin(stored, &session)?;
-            check_models(snapshot, &user.limits)?;
+            check_names(snapshot, &user.limits)?;
             if stored.users.iter().any(|row| row.username == user.username) {
                 return Err(ChangeError::Exists(user.username));
             }
@@ -151,7 +152,7 @@ pub async fn update(
     app.live
         .change_with(|snapshot, stored| {
             check_admin(stored, &session)?;
-            check_models(snapshot, &update.limits)?;
+            check_names(snapshot, &update.limits)?;
             let mut user = find(stored, id)?;
             if user.sso && update.role.is_some_and(|role| role != user.role) {
                 return Err(ChangeError::BadRequest(SSO_ONLY.to_owned()));

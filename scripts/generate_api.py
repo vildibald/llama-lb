@@ -54,6 +54,8 @@ RUST_TYPES = {
     "NewUser": "crate::admin_api::NewUser",
     "OpenRouterAccountCreate": "crate::db::Patch",
     "OpenRouterAccountUpdate": "crate::db::Patch",
+    "McpServerCreate": "crate::db::Patch",
+    "McpServerUpdate": "crate::db::Patch",
     "Origin": "crate::config::Origin",
     "OwnApiKey": "crate::db::Patch",
     "Role": "crate::db::Role",

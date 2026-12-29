@@ -13,9 +13,9 @@ use super::{
     TestServer,
     e2e::{json, print_log, ready, step},
     text_e2e::{
-        TextEngine, answers_messages, answers_responses, chats, completes_texts, hides_a_wrong_key,
-        is_healthy, is_up, makes_pictures, queues_for_a_slot, reports_progress_if_asked,
-        searches_the_web, stops_when_the_client_leaves,
+        TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats, completes_texts,
+        hides_a_wrong_key, is_healthy, is_up, makes_pictures, queues_for_a_slot,
+        reports_progress_if_asked, searches_the_web, stops_when_the_client_leaves,
     },
 };
 use crate::{auth::api_key, config::Engine};
@@ -85,6 +85,7 @@ async fn basalt_e2e() {
     );
     // From here on, the steps do not look at the log.
     step!("a web search", searches_the_web(&engine, false));
+    step!("a tool of an MCP server", calls_mcp_servers(&engine, false));
     step!("a picture", makes_pictures(&engine, false));
     step!("prompt progress", reports_progress_if_asked(&server));
     step!("waiting for a slot", queues_for_a_slot(&server, SLOTS));

@@ -127,6 +127,8 @@ pub struct ListOwnKeysResponse {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
+    pub mcp_servers: Vec<String>,
 }
 
 /// One of one's own API keys.
@@ -140,6 +142,8 @@ pub struct OwnApiKeyEntry {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
+    pub mcp_servers: Vec<String>,
     /// The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys.
     pub scopes: Vec<crate::config::Scope>,
     /// Unix milliseconds from when on the key is refused with 401; null means never. Can only be set to a time in the future.
@@ -263,6 +267,42 @@ pub struct ResetOpenrouterAccountQuery {
 }
 
 #[derive(Serialize)]
+pub struct ListMcpServersResponse {
+    pub items: Vec<McpServer>,
+    pub deleted: Vec<String>,
+}
+
+/// A server whose tools models may call through the `mcp` tool of Responses.
+#[derive(Serialize)]
+pub struct McpServer {
+    pub id: String,
+    pub url: String,
+    /// Masked: at most the last four characters.
+    pub api_key: Option<String>,
+    /// Names of the tools that may be called; `*` means all.
+    pub allowed_tools: Vec<String>,
+    pub timeout_secs: i64,
+    pub enabled: bool,
+    pub origin: crate::config::Origin,
+}
+
+/// The query of [`Admin::reset_mcp_server`].
+#[derive(Deserialize)]
+pub struct ResetMcpServerQuery {
+    pub field: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct TestMcpServerResponse {
+    pub ok: bool,
+    /// What went wrong; empty if nothing did.
+    pub message: String,
+    /// Names of all tools of the server, also of those that `allowed_tools` leaves out.
+    pub tools: Vec<String>,
+    pub duration_ms: i64,
+}
+
+#[derive(Serialize)]
 pub struct ListKeysResponse {
     pub items: Vec<ApiKey>,
     pub deleted: Vec<String>,
@@ -281,6 +321,8 @@ pub struct ApiKey {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
+    pub mcp_servers: Vec<String>,
     pub allow_model_fallback: bool,
     /// How many local slots the key may hold at once; null means no limit.
     pub max_slots: Option<i64>,
@@ -327,6 +369,8 @@ pub struct User {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
+    pub mcp_servers: Vec<String>,
     pub allow_model_fallback: bool,
     /// How many local slots all keys of the user may hold together; null means no limit.
     pub max_slots: Option<i64>,
@@ -1283,6 +1327,61 @@ pub trait Admin: Send + Sync + 'static {
         id: Path<String>,
     ) -> impl Future<Output = Response> + Send;
 
+    /// List MCP servers
+    ///
+    /// `GET /admin/api/mcp-servers`
+    fn list_mcp_servers(
+        app: State<Arc<App>>,
+        context: Self::Context,
+    ) -> impl Future<Output = Result<Json<ListMcpServersResponse>, Self::Error>> + Send;
+
+    /// Create an MCP server
+    ///
+    /// `POST /admin/api/mcp-servers`
+    fn create_mcp_server(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Json<crate::db::Patch>,
+    ) -> impl Future<Output = Result<Created<NewEntry>, Self::Error>> + Send;
+
+    /// Change an MCP server
+    ///
+    /// `PATCH /admin/api/mcp-servers/{id}`
+    fn update_mcp_server(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Json<crate::db::Patch>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Delete an MCP server
+    ///
+    /// `DELETE /admin/api/mcp-servers/{id}`
+    fn delete_mcp_server(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Reset an MCP server to its YAML values
+    ///
+    /// `POST /admin/api/mcp-servers/{id}/reset`
+    fn reset_mcp_server(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        query: Query<ResetMcpServerQuery>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Connect to an MCP server and list its tools
+    ///
+    /// `POST /admin/api/mcp-servers/{id}/test`
+    fn test_mcp_server(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Result<Json<TestMcpServerResponse>, Self::Error>> + Send;
+
     /// List API keys
     ///
     /// `GET /admin/api/keys`
@@ -1481,6 +1580,22 @@ pub fn admin_routes<T: Admin>() -> Router<Arc<App>> {
         .route(
             "/admin/api/openrouter/{id}/test",
             routing::post(T::test_openrouter_account),
+        )
+        .route(
+            "/admin/api/mcp-servers",
+            routing::get(T::list_mcp_servers).post(T::create_mcp_server),
+        )
+        .route(
+            "/admin/api/mcp-servers/{id}",
+            routing::patch(T::update_mcp_server).delete(T::delete_mcp_server),
+        )
+        .route(
+            "/admin/api/mcp-servers/{id}/reset",
+            routing::post(T::reset_mcp_server),
+        )
+        .route(
+            "/admin/api/mcp-servers/{id}/test",
+            routing::post(T::test_mcp_server),
         )
         .route(
             "/admin/api/keys",

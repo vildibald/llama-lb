@@ -6,6 +6,7 @@ mod comfyui_e2e;
 mod e2e;
 mod llamacpp_e2e;
 mod load;
+mod mcp;
 mod mock;
 mod oidc;
 mod qengine_e2e;
@@ -18,6 +19,7 @@ mod wan2gp_e2e;
 
 use std::{fs, net::SocketAddr, sync::Arc, time::Duration};
 
+use axum::Router;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -32,6 +34,7 @@ use crate::{
 };
 
 pub use comfy::ComfyMock;
+pub use mcp::McpStandIn;
 pub use mock::{Mock, PICTURE};
 pub use oidc::OidcMock;
 pub use searxng::{SearXng, Searcher};
@@ -40,16 +43,45 @@ pub use wan2gp::Wan2gpMock;
 /// The API key of the test config.
 pub const KEY: &str = "test";
 
+/// Serves until it is dropped.
+struct Served {
+    url: String,
+    task: JoinHandle<()>,
+}
+
+impl Served {
+    async fn start(app: Router) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { url, task }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub struct TestServer {
     pub app: Arc<App>,
     pub http: reqwest::Client,
     addr: SocketAddr,
     task: JoinHandle<()>,
     _stop: oneshot::Sender<()>,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl TestServer {
+    /// The bytes of the whole database.
+    pub fn stored(&self) -> Vec<u8> {
+        let files = fs::read_dir(self.dir.path()).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let files = files.filter(|path| path.to_string_lossy().contains(".sqlite"));
+        files.flat_map(|path| fs::read(path).unwrap()).collect()
+    }
+
     pub async fn start(edit: impl FnOnce(&mut Config)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
@@ -78,7 +110,7 @@ impl TestServer {
             addr,
             task,
             _stop: stop,
-            _dir: dir,
+            dir,
         }
     }
 

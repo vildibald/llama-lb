@@ -15,6 +15,9 @@ openrouter:
   accounts:
     - {id: personal, api_key: sk-or-v1-0123456789abcdef, default_model: some/model}
   default_account: personal
+mcp_servers:
+  # Nothing listens there either.
+  - {id: wiki, url: "http://127.0.0.1:9/mcp", api_key: wiki-token-0123456789}
 api_keys:
   - id: laptop
     name: Laptop

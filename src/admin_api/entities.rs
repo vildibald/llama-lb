@@ -1,4 +1,4 @@
-//! Backends, models and OpenRouter accounts. They differ only in their fields.
+//! Backends, models, OpenRouter accounts and MCP servers. They differ only in their fields.
 
 use std::sync::Arc;
 
@@ -12,7 +12,9 @@ use serde_json::Value;
 use super::AdminError;
 use crate::{
     api::{self, Created, NewEntry},
-    config::{Backend, Config, Entity, Model, OpenRouterAccount, Origin, Secret, secret_owner},
+    config::{
+        Backend, Config, Entity, McpServer, Model, OpenRouterAccount, Origin, Secret, secret_owner,
+    },
     crypto::Keys,
     db::{Change, Kind, Override, Patch, Stored},
     live::{ChangeError, Snapshot},
@@ -80,6 +82,23 @@ impl Shown for OpenRouterAccount {
             id: self.id.clone(),
             api_key: self.api_key.as_ref().map(Secret::masked),
             default_model: self.default_model.clone(),
+            origin,
+        }
+    }
+}
+
+impl Shown for McpServer {
+    type View = api::McpServer;
+
+    fn view(&self, _: &Config, origin: Origin) -> api::McpServer {
+        let server = self.clone();
+        api::McpServer {
+            id: server.id,
+            url: server.url,
+            api_key: self.api_key.as_ref().map(Secret::masked),
+            allowed_tools: server.allowed_tools,
+            timeout_secs: i64::try_from(server.timeout_secs).unwrap_or(i64::MAX),
+            enabled: server.enabled,
             origin,
         }
     }

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use crate::{
     db::{MINUTE_MS, SlotMinute, minute_of, now_ms, testing::record},
-    testing::{Mock, TestServer, chat},
+    testing::{McpStandIn, Mock, TestServer, chat},
 };
 
 /// A logged-in admin.
@@ -309,6 +309,9 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/backends/nope", json!({"slots": 1}), 404),
         ("/models/model-a", json!({"fallback_order": ["nope"]}), 422),
         ("/openrouter/personal", json!({"api_key": null}), 422),
+        ("/mcp-servers/wiki", json!({"url": "ftp://10.0.0.5"}), 422),
+        ("/mcp-servers/wiki", json!({"timeout_secs": 0}), 422),
+        ("/keys/laptop", json!({"mcp_servers": ["nope"]}), 404),
         ("/settings", json!({"routing": {"max_attempts": 0}}), 422),
         ("/settings", json!({"routing": 1}), 400),
         ("/settings", json!({"web_search": {"url": "10.0.0.5"}}), 422),
@@ -332,6 +335,7 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/keys/nope/reset", 404),
         ("/backends/nope/check", 404),
         ("/openrouter/nope/test", 404),
+        ("/mcp-servers/nope/test", 404),
     ] {
         assert_eq!(admin.post(path, json!({})).await.0, status, "{path}");
     }
@@ -451,6 +455,55 @@ async fn the_web_search_can_be_set_up() {
 }
 
 #[tokio::test]
+async fn mcp_servers_can_be_set_up_and_tried_out() {
+    let mcp = McpStandIn::start().await;
+    let admin = Admin::start().await;
+    let new = json!({"id": "notes", "url": mcp.server().url, "api_key": "a-token-0123456789"});
+    assert_eq!(admin.post("/mcp-servers", new.clone()).await.0, 201);
+    assert_eq!(admin.post("/mcp-servers", new).await.0, 409);
+    let notes = admin.item("/mcp-servers", "notes").await;
+    assert_eq!(notes["api_key"], "****6789");
+    assert_eq!(
+        (&notes["allowed_tools"], &notes["timeout_secs"]),
+        (&json!(["*"]), &json!(60))
+    );
+
+    let (_, result) = admin.post("/mcp-servers/notes/test", Value::Null).await;
+    assert_eq!(
+        (&result["ok"], &result["message"]),
+        (&json!(true), &json!(""))
+    );
+    let tools = result["tools"].as_array().unwrap();
+    assert!(tools.contains(&json!("read_page")), "{result}");
+    for headers in mcp.headers() {
+        assert_eq!(headers["authorization"], "Bearer a-token-0123456789");
+    }
+    let (_, result) = admin.post("/mcp-servers/wiki/test", Value::Null).await;
+    assert_eq!(
+        (&result["ok"], &result["tools"]),
+        (&json!(false), &json!([]))
+    );
+    assert_ne!(result["message"], "");
+
+    let patch = json!({"api_key": null, "allowed_tools": ["read_page"]});
+    assert_eq!(admin.patch("/mcp-servers/wiki", patch).await, 204);
+    let wiki = admin.item("/mcp-servers", "wiki").await;
+    assert_eq!(wiki["api_key"], Value::Null);
+    let changes = admin.get("/config/diff").await["entries"].take();
+    let mut changes = changes.as_array().unwrap().iter();
+    assert!(changes.all(|entry| entry["kind"] == "mcp_server"));
+    let (status, _) = admin.post("/mcp-servers/wiki/reset", Value::Null).await;
+    assert_eq!(status, 204);
+    let wiki = admin.item("/mcp-servers", "wiki").await;
+    assert_eq!(wiki["api_key"], "****6789");
+    assert_eq!(admin.delete("/mcp-servers/notes").await, 204);
+    assert_eq!(
+        admin.post("/mcp-servers/notes/test", Value::Null).await.0,
+        404
+    );
+}
+
+#[tokio::test]
 async fn one_model_can_be_the_main_model() {
     let admin = Admin::start().await;
     let main = async || admin.get("/settings").await["clients"]["main_model"].take();
@@ -557,6 +610,7 @@ async fn nothing_is_readable_without_a_session() {
         "backends",
         "models",
         "openrouter",
+        "mcp-servers",
         "keys",
         "settings",
         "config/effective",
@@ -1216,6 +1270,7 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
         json!({"name": "a", "max_slots": 3}),
         json!({"name": "a", "openrouter_account": "personal"}),
         json!({"name": "a", "openrouter_model": "expensive"}),
+        json!({"name": "a", "mcp_servers": ["wiki"]}),
         json!({"name": "a", "user": 1}),
         json!({"models": ["*"]}),
     ] {
@@ -1266,6 +1321,15 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
     assert!(of_bob().may_search_web());
     let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
     assert_eq!(mine["web_search"], true);
+    // The same goes for MCP servers.
+    assert_eq!(mine["mcp_servers"], json!([]));
+    let servers = json!({"mcp_servers": ["*"]});
+    let own = as_user(&admin, &token, Method::PATCH, path, servers.clone()).await;
+    assert!(own.0 == 204 && !of_bob().may_use_mcp("wiki"));
+    assert_eq!(admin.patch(&users, servers).await, 204);
+    assert!(of_bob().may_use_mcp("wiki"));
+    let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(mine["mcp_servers"], json!(["wiki"]));
     let held = of_bob();
     assert!(!held.may_fall_back() && !held.may_use_openrouter());
     assert_eq!(held.openrouter_account().unwrap(), "personal");

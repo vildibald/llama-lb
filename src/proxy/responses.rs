@@ -2742,13 +2742,13 @@ fn structured_schema(item_type: &str) -> Option<ItemSchema> {
                 ("type", FieldKind::String),
                 ("id", FieldKind::NullableString),
                 ("approval_request_id", FieldKind::String),
-                // The YAML requires request_id but does not declare its property.
-                // Keep the required check conservative rather than guessing nullability.
-                ("request_id", FieldKind::String),
+                // The YAML requires request_id but does not declare its property, and clients
+                // do not send it.
+                ("request_id", FieldKind::NullableString),
                 ("approve", FieldKind::Boolean),
                 ("reason", FieldKind::NullableString),
             ],
-            required: &["approval_request_id", "request_id", "approve"],
+            required: &["approval_request_id", "approve"],
         },
         "custom_tool_call" => ItemSchema {
             fields: &[

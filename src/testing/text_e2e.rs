@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    Mock, SearXng, TestServer,
+    McpStandIn, Mock, SearXng, TestServer,
     e2e::{json, logged},
     eventually,
 };
@@ -289,6 +289,77 @@ pub async fn searches_the_web(engine: &TextEngine<'_>, can_decide: bool) {
     assert!(joined(&answer, "/delta").contains("17"), "{answer:?}");
     let (query, _) = web.searches().remove(0);
     assert!(query["q"].contains("Paris"), "{query:?}");
+}
+
+/// Goes on after a call of an MCP server. If the model can decide on its own to call a tool, it has to
+/// do so, with an approval and without one.
+pub async fn calls_mcp_servers(engine: &TextEngine<'_>, can_decide: bool) {
+    let wiki = McpStandIn::start().await;
+    let server = engine
+        .server_with(|c| {
+            c.mcp_servers = vec![wiki.server()];
+            c.api_keys[0].mcp_servers = vec!["wiki".to_owned()];
+        })
+        .await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "store": true,
+        "tools": [{
+            "type": "mcp", "server_label": "wiki", "allowed_tools": ["read_page"],
+            "require_approval": "never",
+        }],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+        body["input"] = json!([
+            {"role": "user", "content": "What is on the page Rust?"},
+            {
+                "type": "mcp_call", "id": "mcp_1", "status": "completed", "server_label": "wiki",
+                "name": "read_page", "arguments": "{\"title\": \"Rust\"}",
+                "output": "The page Rust.",
+            },
+        ]);
+        let answer = events(&server, path, &body).await;
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+        let last = answer.last().unwrap();
+        assert_ne!(last["type"], "response.failed", "{answer:?}");
+        assert_eq!(last["response"]["output"][0]["type"], "mcp_list_tools");
+        return;
+    }
+    for has_approval in [false, true] {
+        let question = "Use the tool to read the wiki page with the title Zebra.";
+        body["input"] = json!(question);
+        if has_approval {
+            body["tools"][0]["require_approval"] = json!("always");
+            let answer = events(&server, path, &body).await;
+            let last = &answer.last().unwrap()["response"];
+            let output = last["output"].as_array().unwrap();
+            let request = output.iter().find(|i| i["type"] == "mcp_approval_request");
+            let request = request.unwrap_or_else(|| panic!("no request in {last}"));
+            assert_eq!(wiki.calls().len(), 1);
+            body["previous_response_id"] = last["id"].clone();
+            body["input"] = json!([{
+                "type": "mcp_approval_response", "approve": true,
+                "approval_request_id": request["id"],
+            }]);
+        }
+        let answer = events(&server, path, &body).await;
+        let last = answer.last().unwrap();
+        assert_eq!(last["type"], "response.completed", "{answer:?}");
+        let output = last["response"]["output"].as_array().unwrap();
+        let call = output.iter().find(|i| i["type"] == "mcp_call");
+        let call = call.unwrap_or_else(|| panic!("no call in {last}"));
+        assert_eq!(call["status"], "completed", "{last}");
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+    }
+    let calls = wiki.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for (tool, arguments) in calls {
+        assert_eq!(tool, "read_page");
+        assert!(arguments["title"].as_str().unwrap().contains("Zebra"));
+    }
 }
 
 /// Goes on after a picture was made. If the model can decide on its own to make one, it has to do so,

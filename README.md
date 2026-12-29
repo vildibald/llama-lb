@@ -30,7 +30,7 @@ Or from source with `make release`, see [docs/building.md](docs/building.md).
 - [Deployment](docs/deployment.md): Docker Compose, reverse proxy, operation
 - [Configuration](docs/configuration.md): every setting
 - [Routing](docs/routing.md): how a backend is chosen
-- [Responses API](docs/responses.md): stateful Responses and Conversations
+- [Responses API](docs/responses.md): stateful Responses and Conversations, and [MCP servers as tools](docs/mcp-servers.md)
 - [Web search](docs/web-search.md): the `web_search` tool of Responses through SearXNG
 - [Images and videos](docs/media.md): media generation, and ComfyUI as a client and as a backend
 - [WanGP](docs/wan2gp.md): WanGP as a backend for images, videos and ComfyUI workflows

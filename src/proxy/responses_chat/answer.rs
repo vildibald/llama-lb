@@ -7,9 +7,13 @@ use serde_json::{Map, Value, json};
 use super::{
     citations::{Source, citations, sources},
     images::{self, Drawn, Options, Wish},
+    mcp::{self, McpCall},
     tools::{self, Functions, Hosted, Tool, ToolKind},
 };
-use crate::{db::now_ms, proxy::forward::new_id};
+use crate::{
+    db::now_ms,
+    proxy::{forward::new_id, mcp_client::Error},
+};
 
 /// Builds a response from the pieces of a chat completion. An unstreamed one is a single piece.
 ///
@@ -23,6 +27,8 @@ pub struct Answer {
     sequence: u64,
     is_started: bool,
     is_finished: bool,
+    /// Items from before the first completion, until they are announced.
+    before: Vec<Value>,
     /// Finished items, and running ones as they were announced.
     output: Vec<Value>,
     /// The text that is being written.
@@ -55,6 +61,7 @@ pub enum HostedCall {
     /// What to search for.
     Search(String),
     Image(Wish),
+    Mcp(McpCall),
 }
 
 /// What came out of a call.
@@ -62,6 +69,7 @@ pub enum HostedCall {
 pub enum Outcome {
     Found(Vec<Value>),
     Drawn(Drawn),
+    Called(Result<String, Error>),
     /// Why it failed, which the model gets to know about pictures.
     Failed(String),
     /// The limit was reached.
@@ -187,6 +195,14 @@ impl Kind {
 }
 
 impl Call {
+    fn for_server(&self, tool: Tool) -> McpCall {
+        McpCall {
+            server: tool.namespace.unwrap_or_default(),
+            tool: tool.name,
+            arguments: self.arguments.clone(),
+        }
+    }
+
     /// `written` is the arguments, or the input of a custom tool.
     fn item(&self, id: &Value, status: &str, tool: &Tool, written: &str) -> Value {
         let (kind, field) = if tool.kind == ToolKind::Custom {
@@ -207,13 +223,13 @@ impl Call {
 
 impl Answer {
     /// `request` is what the client asked for, since a response repeats most of it.
-    pub fn new(request: &Map<String, Value>) -> Self {
+    pub fn new(request: &Map<String, Value>, before: Vec<Value>) -> Self {
         let set = |name: &str| request.get(name).filter(|value| !value.is_null());
         let or = |name: &str, default: Value| set(name).cloned().unwrap_or(default);
         let reasoning = |name: &str| set("reasoning").map(|reasoning| reasoning[name].clone());
         let format = set("text").map(|text| &text["format"]);
         let format = format.filter(|format| !format.is_null());
-        let response = json!({
+        let mut response = json!({
             "id": new_id("resp_"),
             "object": "response",
             "created_at": now_ms() / 1000,
@@ -238,9 +254,9 @@ impl Answer {
             "truncation": or("truncation", "disabled".into()),
             "usage": null,
         });
-        let tools = set("tools").and_then(Value::as_array);
+        mcp::without_credentials(&mut response);
         // A request with others was not translated.
-        let tools = tools.and_then(|tools| tools::functions(tools, &Hosted::ALL).ok());
+        let tools = tools::functions(request, &Hosted::ALL).ok();
         let Functions {
             tools,
             domains,
@@ -257,6 +273,8 @@ impl Answer {
             sequence: 0,
             is_started: false,
             is_finished: false,
+            first_item: before.len(),
+            before,
             output: Vec::new(),
             writing: None,
             calls: Vec::new(),
@@ -266,7 +284,6 @@ impl Answer {
             sources: history.flat_map(sources).collect(),
             images,
             pending: Vec::new(),
-            first_item: 0,
             finish_reason: None,
             usage: Tally::default(),
             timings: Tally::default(),
@@ -285,7 +302,12 @@ impl Answer {
 
     pub fn has_hosted_tools(&self) -> bool {
         let mut tools = self.tools.values();
-        tools.any(|tool| matches!(tool.kind, ToolKind::WebSearch | ToolKind::Image))
+        tools.any(|tool| {
+            matches!(
+                tool.kind,
+                ToolKind::WebSearch | ToolKind::Image | ToolKind::Mcp { .. }
+            )
+        })
     }
 
     pub const fn images(&self) -> &Options {
@@ -366,7 +388,7 @@ impl Answer {
         if self.is_finished || self.is_waiting() {
             return Vec::new();
         }
-        if self.calls.iter().any(|call| call.index.is_none()) {
+        if self.calls.iter().any(|call| call.name.is_empty()) {
             return self.fail("the backend returned a tool call without a name");
         }
         let mut events = Vec::new();
@@ -391,6 +413,10 @@ impl Answer {
         let calls = std::mem::take(&mut self.calls);
         for (i, call) in calls.iter().enumerate() {
             let is_last = i + 1 == calls.len();
+            if call.index.is_none() {
+                self.ask_for_approval(call, reason.is_none(), &mut events);
+                continue;
+            }
             if reason.is_none()
                 && let Some(index) = call.index
                 && let Some(hosted) = self.hosted_call(call)
@@ -414,11 +440,25 @@ impl Answer {
 
     /// What the tool that runs here is to do, if it is one.
     fn hosted_call(&self, call: &Call) -> Option<HostedCall> {
-        match self.tool(&call.name).kind {
+        let tool = self.tool(&call.name);
+        match tool.kind {
             ToolKind::WebSearch => Some(HostedCall::Search(tools::query(&call.arguments))),
             ToolKind::Image => Some(HostedCall::Image(Wish::read(&call.arguments))),
+            ToolKind::Mcp { .. } => Some(HostedCall::Mcp(call.for_server(tool))),
             ToolKind::Function | ToolKind::Custom => None,
         }
+    }
+
+    /// Adds the request for an approval. A call that was cut off cannot be approved.
+    fn ask_for_approval(&mut self, call: &Call, is_whole: bool, events: &mut Vec<Value>) {
+        let call = call.for_server(self.tool(&call.name));
+        let item = if is_whole {
+            mcp::approval_request(&call)
+        } else {
+            mcp::finished(&new_id("mcp_").into(), &call, None)
+        };
+        let index = self.add_item(&item, events);
+        self.finish_item(index, &item, events);
     }
 
     /// The calls to be run, with their places in the output.
@@ -432,6 +472,13 @@ impl Answer {
         let state = match call {
             HostedCall::Search(_) => "web_search_call.searching",
             HostedCall::Image(_) => "image_generation_call.generating",
+            HostedCall::Mcp(call) => {
+                let fields = json!({
+                    "item_id": self.output[index]["id"], "output_index": index,
+                    "arguments": call.arguments,
+                });
+                return Some(self.event("response.mcp_call_arguments.done", fields));
+            }
         };
         Some(self.hosted_event(state, index))
     }
@@ -447,7 +494,7 @@ impl Answer {
                 let (status, results) = match outcome {
                     Outcome::Found(results) => ("completed", Some(results)),
                     Outcome::NotRun => ("incomplete", None),
-                    Outcome::Drawn(_) | Outcome::Failed(_) => ("failed", None),
+                    _ => ("failed", None),
                 };
                 if results.is_some() {
                     events.push(self.hosted_event("web_search_call.completed", index));
@@ -455,6 +502,7 @@ impl Answer {
                 self.finish_search(index, &query, status, results, &mut events);
             }
             HostedCall::Image(wish) => self.finish_image(index, &wish, outcome, &mut events),
+            HostedCall::Mcp(call) => self.finish_mcp(index, &call, outcome, &mut events),
         }
         events
     }
@@ -466,7 +514,7 @@ impl Answer {
         let is_for_client = round.any(|item| {
             matches!(
                 item["type"].as_str(),
-                Some("function_call" | "custom_tool_call")
+                Some("function_call" | "custom_tool_call" | "mcp_approval_request")
             )
         });
         if is_for_client || is_last {
@@ -515,11 +563,34 @@ impl Answer {
                 return;
             }
             Outcome::Failed(why) => why,
-            Outcome::Found(_) | Outcome::NotRun => {
+            Outcome::Found(_) | Outcome::Called(_) | Outcome::NotRun => {
                 "the limit of this response is reached; answer without it".to_owned()
             }
         };
         let item = images::failed(id, wish, &self.images, &why);
+        self.finish_item(index, &item, events);
+    }
+
+    fn finish_mcp(
+        &mut self,
+        index: usize,
+        call: &McpCall,
+        outcome: Outcome,
+        events: &mut Vec<Value>,
+    ) {
+        let result = match outcome {
+            Outcome::Called(result) => {
+                let state = if result.is_ok() {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                events.push(self.hosted_event(&format!("mcp_call.{state}"), index));
+                Some(result)
+            }
+            _ => None,
+        };
+        let item = mcp::finished(&self.output[index]["id"], call, result);
         self.finish_item(index, &item, events);
     }
 
@@ -590,6 +661,33 @@ impl Answer {
             let response = self.response.clone();
             events.push(self.event(kind, json!({"response": response})));
         }
+        for item in std::mem::take(&mut self.before) {
+            self.announce(&item, events);
+        }
+    }
+
+    /// Makes the events of an item that was made before the first completion.
+    fn announce(&mut self, item: &Value, events: &mut Vec<Value>) {
+        let mut started = item.clone();
+        let kind = if item["type"] == "mcp_list_tools" {
+            started["tools"] = json!([]);
+            "mcp_list_tools"
+        } else {
+            for (field, value) in [
+                ("status", json!("in_progress")),
+                ("output", Value::Null),
+                ("error", Value::Null),
+            ] {
+                started[field] = value;
+            }
+            "mcp_call"
+        };
+        let index = self.add_item(&started, events);
+        events.push(self.hosted_event(&format!("{kind}.in_progress"), index));
+        let is_good = item["error"].is_null();
+        let state = if is_good { "completed" } else { "failed" };
+        events.push(self.hosted_event(&format!("{kind}.{state}"), index));
+        self.finish_item(index, item, events);
     }
 
     fn terminal(&mut self, status: &str) -> Value {
@@ -744,6 +842,14 @@ impl Answer {
         let name = call.name.clone();
         let tool = self.tool(&name);
         let call = &mut self.calls[place];
+        if tool.kind
+            == (ToolKind::Mcp {
+                needs_approval: true,
+            })
+        {
+            // Its item has no state, so it is announced when it is complete.
+            return;
+        }
         let index = if let Some(index) = call.index {
             index
         } else {
@@ -756,23 +862,36 @@ impl Answer {
                 ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
                 ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
                 ToolKind::Image => images::started(&id("ig_")),
+                ToolKind::Mcp { .. } => {
+                    let call = McpCall {
+                        arguments: String::new(),
+                        ..call.for_server(tool.clone())
+                    };
+                    mcp::started(&id("mcp_"), &call)
+                }
             };
             let index = self.add_item(&item, events);
             self.calls[place].index = Some(index);
             let started = match tool.kind {
                 ToolKind::WebSearch => Some("web_search_call.in_progress"),
                 ToolKind::Image => Some("image_generation_call.in_progress"),
+                ToolKind::Mcp { .. } => Some("mcp_call.in_progress"),
                 ToolKind::Function | ToolKind::Custom => None,
             };
             events.extend(started.map(|state| self.hosted_event(state, index)));
             index
         };
         // The input of the others is inside of the arguments, so it is only known at the end.
-        if !delta.is_empty() && tool.kind == ToolKind::Function {
+        let kind = match tool.kind {
+            ToolKind::Function => "function_call",
+            ToolKind::Mcp { .. } => "mcp_call",
+            _ => return,
+        };
+        if !delta.is_empty() {
             let fields = json!({
                 "item_id": self.output[index]["id"], "output_index": index, "delta": delta,
             });
-            events.push(self.event("response.function_call_arguments.delta", fields));
+            events.push(self.event(&format!("response.{kind}_arguments.delta"), fields));
         }
     }
 
@@ -789,6 +908,10 @@ impl Answer {
             Some(HostedCall::Image(wish)) => {
                 let why = Outcome::Failed("the turn of the model was cut off".to_owned());
                 self.finish_image(index, &wish, why, events);
+                return;
+            }
+            Some(HostedCall::Mcp(call)) => {
+                self.finish_mcp(index, &call, Outcome::NotRun, events);
                 return;
             }
             None => {}

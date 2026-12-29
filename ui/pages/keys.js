@@ -4,12 +4,13 @@ import { entries } from "../entries.js";
 import { commandRow, installCommands, installPanel, plainHttpWarning } from "./key-install.js";
 
 /** What decides which requests a key, or all keys of a user, may make. */
-export const limitFields = ({ models, accounts }, { who, slots }) => [
+export const limitFields = ({ models, accounts, servers }, { who, slots }) => [
   { name: "models", label: "Models", type: "several", options: models, any: "All models, also new ones", initial: ["*"] },
   { name: "max_slots", label: "Maximum slots", type: "number", min: 1, required: false, hint: `${slots} Empty: no limit.` },
   { name: "allow_model_fallback", label: "Model fallback", type: "check", text: "Another local model may answer when the requested one is busy", initial: true },
   { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
   { name: "web_search", label: "Web search", type: "check", text: "The web_search tool of Responses may send queries to outside search engines" },
+  { name: "mcp_servers", label: "MCP servers", type: "several", options: servers, any: "All MCP servers, also new ones", initial: [], hint: "Whose tools the mcp tool of Responses may call." },
   { name: "openrouter_account", label: "OpenRouter account", type: "select", options: [["", "The default account"], ...accounts.map((id) => [id, id])], hint: who },
   { name: "openrouter_model", label: "OpenRouter model", type: "text", placeholder: "The default model of the account" },
 ];
@@ -21,8 +22,9 @@ export const keyFields = [
 ];
 
 export async function choices(signal) {
-  const [models, accounts] = await Promise.all([api("models", { signal }), api("openrouter", { signal })]);
-  return { models: models.items.map((m) => m.name), accounts: accounts.items.map((a) => a.id) };
+  const [models, accounts, servers] = await Promise.all(
+    ["models", "openrouter", "mcp-servers"].map((path) => api(path, { signal })));
+  return { models: models.items.map((m) => m.name), accounts: accounts.items.map((a) => a.id), servers: servers.items.map((s) => s.id) };
 }
 
 export const modelsCell = (item) => (item.models.includes("*") ? "all" : item.models.join(", ") || "none");

@@ -1,10 +1,13 @@
 //! Requests: from `/v1/responses` to `/v1/chat/completions`.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use super::{
     images::{self, Gallery, IMAGE_GENERATION},
-    tools::{self, Hosted},
+    mcp::{self, History, McpCall},
+    tools::{self, Functions, Hosted, Tool, ToolKind},
 };
 use crate::proxy::tool_names;
 
@@ -59,7 +62,10 @@ pub fn to_chat(request: &Map<String, Value>, hosted: &Hosted) -> Result<Map<Stri
         .filter(|(name, _)| !OWN_FIELDS.contains(&name.as_str()))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let messages = messages(request)?;
+    let functions = tools::functions(request, hosted)?;
+    // They can only be run with their servers.
+    mcp::approved(request)?;
+    let messages = messages(request, &functions.tools)?;
     chat.insert("messages".to_owned(), messages.into());
     if request.get("stream") == Some(&Value::Bool(true)) {
         let options = json!({"include_usage": true});
@@ -80,7 +86,7 @@ pub fn to_chat(request: &Map<String, Value>, hosted: &Hosted) -> Result<Map<Stri
         chat.insert("response_format".to_owned(), format);
     }
     logprobs(request, &mut chat);
-    tools(request, hosted, &mut chat)?;
+    tools(request, functions, &mut chat)?;
     tool_names::fill_in(&mut chat);
     Ok(chat)
 }
@@ -126,14 +132,9 @@ fn logprobs(request: &Map<String, Value>, chat: &mut Map<String, Value>) {
 
 fn tools(
     request: &Map<String, Value>,
-    hosted: &Hosted,
+    mut functions: Functions,
     chat: &mut Map<String, Value>,
 ) -> Result<()> {
-    let mut functions = match present(request, "tools") {
-        None => Vec::new(),
-        Some(Value::Array(tools)) => tools::functions(tools, hosted)?.list,
-        Some(_) => return unsupported("`tools` must be an array"),
-    };
     let choice = match present(request, "tool_choice") {
         None => None,
         Some(choice @ Value::String(_)) => Some(choice.clone()),
@@ -142,6 +143,18 @@ fn tools(
             let name = allowed_names(&allowed, &functions)?.pop();
             Some(json!({"type": "function", "function": {"name": name}}))
         }
+        Some(choice) if mcp::is_tool(choice) => {
+            let mut allowed = mcp_names(choice, "tool_choice", &functions)?;
+            functions
+                .list
+                .retain(|function| allowed.contains(&function["function"]["name"]));
+            Some(match (allowed.pop(), allowed.is_empty()) {
+                (Some(name), true) => json!({"type": "function", "function": {"name": name}}),
+                (Some(_), false) => "required".into(),
+                // They are listed after this check.
+                (None, _) => "auto".into(),
+            })
+        }
         Some(choice) => match choice["type"].as_str() {
             Some("function" | "custom") => {
                 let name = named(choice, "tool_choice")?;
@@ -149,7 +162,9 @@ fn tools(
             }
             Some("allowed_tools") => {
                 let allowed = allowed_names(choice, &functions)?;
-                functions.retain(|function| allowed.contains(&function["function"]["name"]));
+                functions
+                    .list
+                    .retain(|function| allowed.contains(&function["function"]["name"]));
                 Some(choice.get("mode").cloned().unwrap_or_else(|| "auto".into()))
             }
             _ => {
@@ -160,14 +175,14 @@ fn tools(
             }
         },
     };
-    if functions.is_empty() {
+    if functions.list.is_empty() {
         // Engines refuse these fields without tools, but clients send the defaults anyway.
         if let Some(choice) = choice.filter(|choice| *choice != "auto" && *choice != "none") {
             chat.insert("tool_choice".to_owned(), choice);
         }
         return Ok(());
     }
-    chat.insert("tools".to_owned(), functions.into());
+    chat.insert("tools".to_owned(), functions.list.into());
     if let Some(choice) = choice {
         chat.insert("tool_choice".to_owned(), choice);
     }
@@ -184,23 +199,59 @@ fn named(value: &Value, at: &str) -> Result<String> {
 }
 
 /// The names of the functions that the choice leaves to the model.
-fn allowed_names(choice: &Value, functions: &[Value]) -> Result<Vec<Value>> {
+fn allowed_names(choice: &Value, functions: &Functions) -> Result<Vec<Value>> {
     let Some(tools) = choice["tools"].as_array() else {
         return unsupported("`tool_choice.tools` must be an array");
     };
-    tools
-        .iter()
-        .map(|tool| {
-            let name = Value::from(match tools::hosted(tool) {
-                Some(name) => name.to_owned(),
-                None => named(tool, "tool_choice.tools")?,
-            });
-            if !functions.iter().any(|f| f["function"]["name"] == name) {
-                return unsupported(format!("`tool_choice.tools`: there is no tool {name}"));
-            }
-            Ok(name)
+    let mut names = Vec::new();
+    for tool in tools {
+        if mcp::is_tool(tool) {
+            names.extend(mcp_names(tool, "tool_choice.tools", functions)?);
+            continue;
+        }
+        let name = Value::from(match tools::hosted(tool) {
+            Some(name) => name.to_owned(),
+            None => named(tool, "tool_choice.tools")?,
+        });
+        let mut functions = functions.list.iter();
+        if !functions.any(|f| f["function"]["name"] == name) {
+            return unsupported(format!("`tool_choice.tools`: there is no tool {name}"));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// The names of the functions for one or all tools of an MCP server, or none if they have not been
+/// listed yet.
+fn mcp_names(choice: &Value, at: &str, functions: &Functions) -> Result<Vec<Value>> {
+    let label = text(choice, "server_label", at)?;
+    let is_chosen = |tool: &Tool| {
+        matches!(tool.kind, ToolKind::Mcp { .. })
+            && tool.namespace.as_deref() == Some(label)
+            && (choice["name"].is_null() || choice["name"] == *tool.name)
+    };
+    let names = functions.list.iter().map(|f| &f["function"]["name"]);
+    let names: Vec<_> = names
+        .filter(|name| {
+            let tool = name.as_str().and_then(|name| functions.tools.get(name));
+            tool.is_some_and(is_chosen)
         })
-        .collect()
+        .cloned()
+        .collect();
+    if names.is_empty() && !functions.unlisted.iter().any(|unlisted| unlisted == label) {
+        let tool = choice["name"].as_str().unwrap_or("any tool");
+        return unsupported(format!("`{at}`: the server {label:?} does not have {tool}"));
+    }
+    Ok(names)
+}
+
+/// What it takes to tell the model about the tools that run here.
+struct Known<'a> {
+    gallery: Gallery<'a>,
+    history: History<'a>,
+    /// By their name in the chat.
+    tools: &'a HashMap<String, Tool>,
 }
 
 /// The parts of one turn of the model, which are several items in Responses.
@@ -224,6 +275,31 @@ impl Turn {
         }
     }
 
+    /// Adds the `i`th item if it comes from a tool that runs here.
+    fn add_own(&mut self, kind: &str, item: &Value, i: usize, known: &Known<'_>) -> Result<()> {
+        let at = format!("input[{i}]");
+        match kind {
+            "web_search_call" => self.add_search(item, i),
+            "image_generation_call" => self.add_picture(item, i, &known.gallery),
+            "mcp_call" if !known.history.is_told(item) => {
+                let call = mcp::call(item, &at)?;
+                let name = mcp::name_of(&call, known.tools);
+                self.add_mcp(item, i, &name, &call, &mcp::told(item));
+            }
+            "mcp_approval_request" => {
+                if let Some((call, told)) = known.history.request(item) {
+                    self.add_mcp(item, i, &mcp::name_of(call, known.tools), call, &told);
+                }
+            }
+            // The functions come from the list, and the rest is told with the request.
+            "mcp_list_tools" | "mcp_approval_response" | "mcp_call" => {}
+            kind => {
+                return unsupported(format!("`{at}`: items of type {kind:?} are not supported"));
+            }
+        }
+        Ok(())
+    }
+
     /// Adds the `i`th item, which is a search that did not go to the client.
     fn add_search(&mut self, item: &Value, i: usize) {
         let arguments = tools::search_arguments(searched(&item["action"]));
@@ -242,6 +318,14 @@ impl Turn {
         let (id, told) = (format!("ig_{i}"), gallery.told(item, i));
         let arguments = images::arguments(item);
         self.add_hosted(item, id, IMAGE_GENERATION, &arguments, &told);
+    }
+
+    /// Adds the `i`th item, which is a call of an MCP server's tool.
+    fn add_mcp(&mut self, item: &Value, i: usize, name: &str, call: &McpCall, told: &str) {
+        // Templates may read them as an object.
+        let arguments = mcp::object(&call.arguments).unwrap_or_default();
+        let arguments = Value::from(arguments).to_string();
+        self.add_hosted(item, format!("mcp_{i}"), name, &arguments, told);
     }
 
     fn add_hosted(&mut self, item: &Value, id: String, name: &str, arguments: &str, told: &str) {
@@ -282,7 +366,7 @@ fn add_line(text: &mut String, more: &str) {
     text.push_str(more);
 }
 
-fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
+fn messages(request: &Map<String, Value>, tools: &HashMap<String, Tool>) -> Result<Vec<Value>> {
     // Many templates take one system message only, and only as the first.
     let mut system: Vec<String> = Vec::new();
     match present(request, "instructions") {
@@ -292,7 +376,6 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
     }
     let mut messages = Vec::new();
     let mut turn = Turn::default();
-    let gallery = Gallery::new(request);
     let whole;
     let items = match present(request, "input") {
         None => &[][..],
@@ -302,6 +385,11 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
         }
         Some(Value::Array(items)) => items,
         Some(_) => return unsupported("`input` must be a string or an array"),
+    };
+    let known = Known {
+        gallery: Gallery::new(request),
+        history: History::new(items)?,
+        tools,
     };
     for (i, item) in items.iter().enumerate() {
         let at = format!("input[{i}]");
@@ -358,8 +446,6 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                     "function": {"name": named(item, &at)?, "arguments": arguments},
                 }));
             }
-            "web_search_call" => turn.add_search(item, i),
-            "image_generation_call" => turn.add_picture(item, i, &gallery),
             "function_call_output" | "custom_tool_call_output" => {
                 turn.finish(&mut messages);
                 messages.push(json!({
@@ -368,9 +454,7 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                     "content": content(&item["output"], &format!("{at}.output"))?,
                 }));
             }
-            kind => {
-                return unsupported(format!("`{at}`: items of type {kind:?} are not supported"));
-            }
+            kind => turn.add_own(kind, item, i, &known)?,
         }
     }
     turn.finish(&mut messages);

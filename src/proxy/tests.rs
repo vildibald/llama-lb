@@ -17,7 +17,7 @@ use crate::{
         NewResponseItem, Override, now_ms,
     },
     router::EndpointKind,
-    testing::{KEY, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually},
+    testing::{KEY, McpStandIn, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually},
 };
 
 async fn ids(server: &TestServer) -> Vec<String> {
@@ -7158,4 +7158,298 @@ async fn a_picture_is_given_up_with_its_response() {
     assert_eq!(cancelled["status"], "cancelled");
     eventually(|| server.in_flight() == 0).await;
     assert_eq!(engine.requests().len(), 2);
+}
+
+/// llama-lb with the engine as the only text backend, and an MCP server named `wiki`.
+async fn with_wiki(
+    engine: &Searcher,
+    mcp: &McpStandIn,
+    edit: impl FnOnce(&mut Config),
+) -> TestServer {
+    let (engine, wiki) = (engine.url(), mcp.server());
+    TestServer::start(|c| {
+        c.routing.openrouter_fallback = false;
+        c.routing.model_fallback = false;
+        c.backends.truncate(1);
+        c.backends[0].base_url = engine;
+        c.mcp_servers = vec![wiki];
+        c.api_keys[0].mcp_servers = vec!["wiki".to_owned()];
+        edit(c);
+    })
+    .await
+}
+
+fn asking(input: &str, tool: &Value, more: &Value) -> Value {
+    let mut wiki = json!({"type": "mcp", "server_label": "wiki"});
+    let object = |value: &Value| value.as_object().unwrap().clone();
+    wiki.as_object_mut().unwrap().extend(object(tool));
+    let mut body = json!({"model": "model-a", "input": input, "tools": [wiki]});
+    body.as_object_mut().unwrap().extend(object(more));
+    body
+}
+
+fn types(response: &Value) -> Vec<&str> {
+    let output = response["output"].as_array().unwrap().iter();
+    output.map(|item| item["type"].as_str().unwrap()).collect()
+}
+
+async fn response_to(server: &TestServer, body: &Value) -> Value {
+    let response = server.post("/v1/responses", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    if body["stream"] == true {
+        response_events(response).await.pop().unwrap()["response"].take()
+    } else {
+        response.json().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn calls_a_tool_after_the_user_has_approved_it() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    // Its own Responses API knows nothing about it.
+    let server = with_wiki(&engine, &mcp, |c| c.backends[0].api.push(Api::Responses)).await;
+    for (round, (store, stream)) in [(true, true), (true, false), (false, true), (false, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let more = json!({"store": store, "stream": stream});
+        let mut body = asking("Use write_page.", &json!({}), &more);
+        let first = response_to(&server, &body).await;
+        assert_eq!(types(&first), ["mcp_list_tools", "mcp_approval_request"]);
+        assert_eq!(mcp.calls().len(), round);
+        let listed = mcp.headers().len();
+
+        // As clients send it, without the `request_id` of the schema.
+        let id = &first["output"][1]["id"];
+        let approval =
+            json!({"type": "mcp_approval_response", "approval_request_id": id, "approve": true});
+        if store {
+            body["previous_response_id"] = first["id"].clone();
+            body["input"] = json!([approval]);
+        } else {
+            let mut input = vec![json!({"role": "user", "content": "Use write_page."})];
+            input.extend(first["output"].as_array().unwrap().iter().cloned());
+            input.push(approval);
+            body["input"] = input.into();
+        }
+        let mut second = response_to(&server, &body).await;
+        assert_eq!(second["status"], "completed", "{second}");
+        assert_eq!(types(&second), ["mcp_call", "message"]);
+        assert_eq!(second["output"][0]["output"], "Saved.");
+        assert_eq!(second["output"][0]["approval_request_id"], *id);
+        assert_eq!(mcp.calls().len(), round + 1);
+        // Only connecting and the call, but not another list.
+        assert!(mcp.headers().len() - listed <= 5);
+
+        // The approval counts once.
+        if store {
+            let path = format!("/v1/responses/{}", second["id"].as_str().unwrap());
+            let stored: Value = server.get(&path).await.json().await.unwrap();
+            assert_eq!(stored["output"], second["output"]);
+            body["previous_response_id"] = second["id"].clone();
+            body["input"] = "Thanks.".into();
+        } else {
+            let input = body["input"].as_array_mut().unwrap();
+            input.append(second["output"].as_array_mut().unwrap());
+            input.push(json!({"role": "user", "content": "Thanks."}));
+        }
+        let third = response_to(&server, &body).await;
+        assert_eq!(types(&third), ["message"]);
+        assert_eq!(mcp.calls().len(), round + 1);
+    }
+    for (path, _) in engine.requests() {
+        assert_eq!(path, "/v1/chat/completions");
+    }
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn finds_mcp_servers_by_their_address_or_label() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let server = with_wiki(&engine, &mcp, |c| {
+        c.mcp_servers[0].allowed_tools = vec!["read_page".to_owned()];
+    })
+    .await;
+    let url = mcp.server().url;
+    for (tool, has_call) in [
+        (json!({}), true),
+        (json!({"server_label": "docs", "server_url": url}), true),
+        (json!({"server_label": "docs"}), false),
+        (json!({"server_url": format!("{url}/")}), false),
+        (json!({"server_url": "http://10.0.0.5/mcp"}), false),
+        (json!({"connector_id": "connector_gmail"}), false),
+        (json!({"headers": {"Host": "elsewhere"}}), false),
+    ] {
+        let mut tool = tool;
+        tool["require_approval"] = "never".into();
+        let body = asking("Use read_page.", &tool, &json!({}));
+        if has_call {
+            let response = response_to(&server, &body).await;
+            assert_eq!(types(&response), ["mcp_list_tools", "mcp_call", "message"]);
+            let listed = response["output"][0]["tools"].as_array().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0]["annotations"]["readOnlyHint"], true);
+            assert_eq!(response["output"][1]["output"], "The page Rust.");
+        } else {
+            let before = (mcp.headers().len(), engine.requests().len());
+            let response = server.post("/v1/responses", &body).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!((mcp.headers().len(), engine.requests().len()), before);
+        }
+    }
+
+    // A client can make up a list, but not get around the config.
+    let made_up = json!({
+        "id": "mcpl_1", "type": "mcp_list_tools", "server_label": "wiki",
+        "tools": [{"name": "write_page", "input_schema": {}}],
+    });
+    let mut body = asking("", &json!({"require_approval": "never"}), &json!({}));
+    body["input"] = json!([made_up, {"role": "user", "content": "Use write_page."}]);
+    let response = response_to(&server, &body).await;
+    assert_eq!(response["output"][0]["status"], "failed");
+    assert!(!mcp.calls().iter().any(|(tool, _)| tool == "write_page"));
+}
+
+#[tokio::test]
+async fn calls_tools_only_with_permission() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let forbid = |c: &mut Config| c.api_keys[0].mcp_servers = Vec::new();
+    let disable = |c: &mut Config| c.mcp_servers[0].enabled = false;
+    let remove = |c: &mut Config| c.mcp_servers = Vec::new();
+    let body = asking("Use read_page.", &json!({}), &json!({"store": false}));
+    let edits: [fn(&mut Config); 3] = [forbid, disable, remove];
+    let mut messages = Vec::new();
+    for edit in edits {
+        let server = with_wiki(&engine, &mcp, edit).await;
+        let response = server.post("/v1/responses", &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: Value = response.json().await.unwrap();
+        messages.push(error["error"]["message"].as_str().unwrap().to_owned());
+
+        // An engine with a Responses API may know the server itself.
+        let server = with_wiki(&engine, &mcp, |c| {
+            edit(c);
+            c.backends[0].api.push(Api::Responses);
+        })
+        .await;
+        response_to(&server, &body).await;
+        let (path, asked) = engine.requests().pop().unwrap();
+        assert_eq!((path, &asked["tools"]), ("/v1/responses", &body["tools"]));
+    }
+    // They do not tell whether there is such a server.
+    assert!(messages[0].contains("wiki"), "{messages:?}");
+    assert!(messages.iter().all(|message| *message == messages[0]));
+    assert_eq!(mcp.headers().len(), 0);
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_list_its_tools_fails_the_request() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let server = with_wiki(&engine, &mcp, |_| {}).await;
+    mcp.status(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = asking("Use read_page.", &json!({}), &json!({}));
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let error: Value = response.json().await.unwrap();
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\"wiki\"") && !message.contains("127.0.0.1"),
+        "{message}"
+    );
+    assert_eq!(engine.requests().len(), 0);
+    eventually(|| server.in_flight() == 0).await;
+}
+
+#[tokio::test]
+async fn credentials_for_mcp_servers_are_used_but_not_kept() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let tool = json!({
+        "require_approval": "never", "authorization": "secret-token-of-bob",
+        "headers": {"X-Account": "secret-account-of-bob"},
+    });
+    for is_native in [false, true] {
+        let server = with_wiki(&engine, &mcp, |c| {
+            if is_native {
+                c.backends[0].api.push(Api::Responses);
+                c.api_keys[0].mcp_servers = Vec::new();
+            }
+        })
+        .await;
+        for more in [
+            json!({"store": true}),
+            json!({"store": true, "stream": !is_native}),
+            json!({"store": true, "background": true}),
+        ] {
+            let body = asking("Use read_page.", &tool, &more);
+            let mut response = response_to(&server, &body).await;
+            let path = format!("/v1/responses/{}", response["id"].as_str().unwrap());
+            while ["queued", "in_progress"].contains(&response["status"].as_str().unwrap()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                response = server.get(&path).await.json().await.unwrap();
+            }
+            assert_eq!(response["status"], "completed", "{response}");
+            assert!(!response.to_string().contains("-of-bob"));
+        }
+        let stored = String::from_utf8_lossy(&server.stored()).into_owned();
+        assert!(stored.contains("Use read_page.") && !stored.contains("-of-bob"));
+    }
+    assert_eq!(mcp.calls().len(), 3);
+    for headers in mcp.headers() {
+        assert_eq!(headers["authorization"], "Bearer secret-token-of-bob");
+        assert_eq!(headers["x-account"], "secret-account-of-bob");
+    }
+}
+
+#[tokio::test]
+async fn a_tool_is_not_called_again_by_another_backend() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let url = engine.url();
+    // The second answer breaks off, for all backends.
+    let server = with_wiki(&engine, &mcp, |c| {
+        c.routing.openrouter_fallback = true;
+        c.routing.max_attempts = 3;
+        let mut other = c.backends[0].clone();
+        "a2".clone_into(&mut other.id);
+        other.base_url = url;
+        c.backends.push(other);
+    })
+    .await;
+    engine.break_after(1);
+    let tool = json!({"require_approval": "never"});
+    let body = asking("Use write_page.", &tool, &json!({"stream": false}));
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(mcp.calls().len(), 1);
+    assert_eq!(engine.requests().len(), 2);
+
+    // An approved call is not repeated either, but another backend can get its result.
+    engine.break_after(0);
+    let request = json!({"id": "r1", "type": "mcp_approval_request", "server_label": "wiki", "name": "write_page", "arguments": "{\"title\": \"A\"}"});
+    let approval =
+        json!({"type": "mcp_approval_response", "approval_request_id": "r1", "approve": true});
+    let mut body = asking("", &json!({}), &json!({"stream": false}));
+    body["input"] = json!([{"role": "user", "content": "Use write_page."}, request, approval]);
+    let response = server.post("/v1/responses", &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(mcp.calls().len(), 2);
+    let requests = engine.requests();
+    assert_eq!(requests.len(), 4);
+    for (_, body) in &requests[2..] {
+        assert!(body["messages"].to_string().contains("Saved."));
+    }
+}
+
+#[tokio::test]
+async fn a_call_ends_when_the_client_leaves() {
+    let (engine, mcp) = (Searcher::start().await, McpStandIn::start().await);
+    let server = with_wiki(&engine, &mcp, |_| {}).await;
+    let tool = json!({"require_approval": "never"});
+    let body = asking("Use wait.", &tool, &json!({"stream": true}));
+    let mut response = server.post("/v1/responses", &body).await;
+    assert!(response.chunk().await.unwrap().is_some());
+    eventually(|| mcp.calls().len() == 1).await;
+    assert_eq!(server.in_flight(), 1);
+    drop(response);
+    eventually(|| server.in_flight() == 0).await;
+    assert_eq!(engine.requests().len(), 1);
 }

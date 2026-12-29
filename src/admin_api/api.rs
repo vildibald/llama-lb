@@ -18,15 +18,16 @@ use crate::{
     api::{
         Account, AccountPublic, Admin, BackendEventsQuery, ChangePasswordBody, CreateUserResponse,
         Created, ExchangeOidcTokenBody, ImportUserBody, ImportUserResponse, ListBackendsResponse,
-        ListKeysResponse, ListModelEntriesResponse, ListOpenrouterAccountsResponse,
-        ListOwnKeysResponse, ListUsersResponse, LogStreamQuery, LoginBody, LoginOptionsResponse,
-        LoginResponse, LogsQuery, LogsResponse, MeResponse, Monitoring, MoveToSsoBody, NewEntry,
-        NewKey, OidcCallbackQuery, OidcLoginQuery, OwnPerformanceQuery, ResetBackendQuery,
-        ResetKeyQuery, ResetModelQuery, ResetOpenrouterAccountQuery, ResetSettingsQuery, Server,
+        ListKeysResponse, ListMcpServersResponse, ListModelEntriesResponse,
+        ListOpenrouterAccountsResponse, ListOwnKeysResponse, ListUsersResponse, LogStreamQuery,
+        LoginBody, LoginOptionsResponse, LoginResponse, LogsQuery, LogsResponse, MeResponse,
+        Monitoring, MoveToSsoBody, NewEntry, NewKey, OidcCallbackQuery, OidcLoginQuery,
+        OwnPerformanceQuery, ResetBackendQuery, ResetKeyQuery, ResetMcpServerQuery,
+        ResetModelQuery, ResetOpenrouterAccountQuery, ResetSettingsQuery, Server,
         SetUserPasswordBody, SignedIn, SlotUsageQuery, StatsQuery, SyncUsersResponse,
-        ThroughputQuery,
+        TestMcpServerResponse, ThroughputQuery,
     },
-    config::{Backend, Model, OpenRouterAccount},
+    config::{Backend, McpServer, Model, OpenRouterAccount},
     db::Patch,
     state::App,
 };
@@ -303,6 +304,60 @@ impl Admin for Server {
         id: Path<String>,
     ) -> Response {
         probe::test_openrouter(app, id).await.into_response()
+    }
+
+    async fn list_mcp_servers(
+        app: State<Arc<App>>,
+        _: Self::Context,
+    ) -> Result<Json<ListMcpServersResponse>, AdminError> {
+        let (items, deleted) = entities::list::<McpServer>(&app);
+        Ok(Json(ListMcpServersResponse { items, deleted }))
+    }
+
+    async fn create_mcp_server(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        body: Json<Patch>,
+    ) -> Result<Created<NewEntry>, AdminError> {
+        entities::create::<McpServer>(app, body).await
+    }
+
+    async fn update_mcp_server(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        id: Path<String>,
+        body: Json<Patch>,
+    ) -> Response {
+        entities::update::<McpServer>(app, id, body)
+            .await
+            .into_response()
+    }
+
+    async fn delete_mcp_server(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        id: Path<String>,
+    ) -> Response {
+        entities::delete::<McpServer>(app, id).await.into_response()
+    }
+
+    async fn reset_mcp_server(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        id: Path<String>,
+        query: Query<ResetMcpServerQuery>,
+    ) -> Response {
+        entities::reset::<McpServer>(app, id, query.0.field)
+            .await
+            .into_response()
+    }
+
+    async fn test_mcp_server(
+        app: State<Arc<App>>,
+        _: Self::Context,
+        id: Path<String>,
+    ) -> Result<Json<TestMcpServerResponse>, AdminError> {
+        probe::test_mcp_server(app, id).await
     }
 
     async fn list_keys(

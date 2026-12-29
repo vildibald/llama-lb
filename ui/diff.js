@@ -7,6 +7,7 @@ const KINDS = {
   model: "Model",
   backend: "Backend",
   openrouter_account: "OpenRouter account",
+  mcp_server: "MCP server",
   api_key: "API key",
   settings: "Settings",
 };
