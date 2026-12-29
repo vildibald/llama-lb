@@ -20,12 +20,74 @@ use super::{
         stops_when_the_client_leaves, uses_a_computer,
     },
 };
-use crate::{auth::api_key, config::Engine};
+use crate::{
+    auth::api_key,
+    config::{Api, Engine},
+};
 
 const IMAGE: &str = "llama-lb-e2e-llamacpp";
 const PORT: u16 = 8080;
 const MODEL: &str = "gemma-4-e2b";
 const SLOTS: u32 = 2;
+const EMBEDDING_MODEL: &str = "embeddinggemma-300m";
+
+/// The size of its vectors.
+const EMBEDDING_SIZE: usize = 768;
+
+/// A second engine, only for vectors.
+async fn start_embeddings(key: &str) -> ContainerAsync<GenericImage> {
+    let container = GenericImage::new(IMAGE, "latest")
+        .with_exposed_port(PORT.tcp())
+        .with_wait_for(WaitFor::Nothing)
+        .with_cmd([
+            "--model",
+            "/models/embeddinggemma-300m.gguf",
+            "--alias",
+            EMBEDDING_MODEL,
+            "--host",
+            "0.0.0.0",
+            "--api-key",
+            key,
+            "--embeddings",
+            "--ubatch-size",
+            "2048",
+        ])
+        .with_log_consumer(print_log);
+    container
+        .start()
+        .await
+        .expect("run `make test-e2e-llamacpp`")
+}
+
+/// Texts of the same meaning are closer to each other, also in different languages.
+async fn makes_embeddings(server: &TestServer, last: &mut Option<i64>) {
+    let body = json!({"model": "model-a", "input": [
+        "The cat sleeps on the sofa.",
+        "Mačka spí na gauči.",
+        "Interest rates rose again last year.",
+    ]});
+    let answer = json(server.post("/v1/embeddings", &body).await, 200).await;
+    let vectors: Vec<Vec<f64>> = answer["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| serde_json::from_value(item["embedding"].clone()).unwrap())
+        .collect();
+    assert_eq!(vectors.len(), 3);
+    assert!(vectors.iter().all(|vector| vector.len() == EMBEDDING_SIZE));
+    // They are of length one.
+    let likeness = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let same = likeness(&vectors[0], &vectors[1]);
+    let other = likeness(&vectors[0], &vectors[2]);
+    assert!(same > other + 0.2, "{same} and {other}");
+
+    let entry = logged(server, last).await;
+    assert_eq!(
+        (entry.status, entry.client_api.as_str()),
+        (200, "embeddings")
+    );
+    assert!(entry.prompt_tokens.is_some_and(|n| n > 10), "{entry:?}");
+}
 
 async fn start(key: &str) -> ContainerAsync<GenericImage> {
     let slots = SLOTS.to_string();
@@ -159,7 +221,7 @@ async fn busy_slots(engine: &TextEngine<'_>) -> u64 {
 #[ignore = "needs Docker and gigabytes for a model: make test-e2e-llamacpp"]
 async fn llamacpp_e2e() {
     let key = api_key::generate();
-    let container = start(&key).await;
+    let (container, embeddings) = tokio::join!(start(&key), start_embeddings(&key));
     let url = ready(&container, PORT, "/health", &key).await;
     let engine = TextEngine {
         engine: Engine::LlamaCpp,
@@ -216,4 +278,15 @@ async fn llamacpp_e2e() {
     step!("a computer", uses_a_computer(&engine, true));
     step!("a picture", makes_pictures(&engine, true));
     step!("a wrong key", hides_a_wrong_key(&engine));
+
+    let url = ready(&embeddings, PORT, "/health", &key).await;
+    let engine = TextEngine {
+        url: &url,
+        model: EMBEDDING_MODEL,
+        ..engine
+    };
+    let server = engine
+        .server_with(|c| c.backends[0].api = vec![Api::Embeddings])
+        .await;
+    step!("embeddings", makes_embeddings(&server, &mut None));
 }

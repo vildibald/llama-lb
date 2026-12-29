@@ -29,6 +29,7 @@ pub enum EndpointKind {
     ResponsesCompact,
     Messages,
     CountTokens,
+    Embeddings,
     Images,
     Videos,
     ComfyUi,
@@ -44,6 +45,7 @@ impl EndpointKind {
             Self::Responses | Self::ResponsesInputTokens | Self::ResponsesCompact => {
                 Scope::Responses
             }
+            Self::Embeddings => Scope::Embeddings,
             Self::Images => Scope::Images,
             Self::Videos => Scope::Videos,
             Self::ComfyUi => Scope::ComfyUi,

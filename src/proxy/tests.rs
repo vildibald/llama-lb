@@ -116,6 +116,7 @@ const SCOPED: &[(&str, &str, &[Scope])] = &[
     ("GET", "/v1/models", &[]),
     ("POST", "/v1/chat/completions", &[Scope::Chat]),
     ("POST", "/v1/completions", &[Scope::Chat]),
+    ("POST", "/v1/embeddings", &[Scope::Embeddings]),
     ("POST", "/v1/messages", &[Scope::Chat]),
     ("POST", "/v1/messages/count_tokens", &[Scope::Chat]),
     ("POST", "/v1/responses", &[Scope::Responses]),
@@ -160,6 +161,7 @@ async fn a_key_opens_only_the_routes_of_its_scopes() {
         vec![Scope::Any],
         vec![Scope::Chat],
         vec![Scope::Responses],
+        vec![Scope::Embeddings],
         vec![Scope::Images],
         vec![Scope::Videos],
         vec![Scope::ComfyUi],
@@ -6264,6 +6266,106 @@ async fn records_an_answer_that_is_not_streamed() {
         assert_eq!((record.status, record.error), (200, None), "{path}");
         assert!(record.sample.completion_tokens.is_some(), "{path}");
     }
+}
+
+/// The mock as a1 and b1, which make vectors, and as a2 if model A also `chats`. It has one slot for
+/// vectors, and `cloud` is OpenRouter.
+async fn with_embeddings(mock: &Mock, cloud: &Mock, chats: bool) -> TestServer {
+    let (url, cloud_url) = (mock.url(), cloud.url());
+    TestServer::start(|c| {
+        for (backend, api) in c.backends.iter_mut().zip([
+            vec![Api::Embeddings],
+            vec![Api::OpenAi],
+            vec![Api::OpenAi, Api::Embeddings],
+        ]) {
+            backend.base_url.clone_from(&url);
+            backend.api = api;
+        }
+        c.backends[0].slots = 1;
+        c.backends[1].enabled = chats;
+        // Not even a model that is named for it stands in.
+        c.models[0].fallback_order = vec!["model-b".into()];
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+    })
+    .await
+}
+
+fn texts(model: &str) -> Value {
+    json!({"model": model, "input": ["one", "two"], "dimensions": 2, "encoding_format": "float"})
+}
+
+#[tokio::test]
+async fn embeddings_are_passed_on_and_measured() {
+    let (mock, cloud) = (Mock::start().await, Mock::start().await);
+    let server = with_embeddings(&mock, &cloud, true).await;
+    let response = server.post("/v1/embeddings", &texts("model-a")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-llama-lb-target"], "a1");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["data"][0]["embedding"], json!([0.6, 0.8]));
+
+    let seen = mock.requests().pop().unwrap();
+    assert_eq!(seen.path, "/v1/embeddings");
+    assert_eq!(seen.body["input"], json!(["one", "two"]));
+    assert_eq!(seen.body["dimensions"], 2);
+    assert!(seen.body.get("stream_options").is_none(), "{:?}", seen.body);
+
+    eventually(|| server.in_flight() == 0).await;
+    let record = server.app.metrics.recent("a1").pop().unwrap();
+    assert_eq!((record.api, record.status), (Api::Embeddings, 200));
+    assert_eq!(record.sample.prompt_tokens, Some(7));
+    assert_eq!(record.sample.completion_tokens, None);
+}
+
+#[tokio::test]
+async fn embeddings_never_come_from_another_model() {
+    let (mock, cloud) = (Mock::start().await, Mock::start().await);
+    let server = with_embeddings(&mock, &cloud, true).await;
+    mock.hold(true);
+    let url = server.url("/v1/embeddings");
+    let request = server.http.post(url).bearer_auth(KEY);
+    let first = tokio::spawn(request.json(&texts("model-a")).send());
+    eventually(|| server.in_flight() == 1).await;
+
+    let second = server.post("/v1/embeddings", &texts("model-a")).await;
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    mock.hold(false);
+    assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+
+    // A failure is no reason either.
+    mock.fail_after(0);
+    let failed = server.post("/v1/embeddings", &texts("model-a")).await;
+    assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+    let body: Value = failed.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "server_error");
+    let models = mock
+        .requests()
+        .into_iter()
+        .map(|seen| seen.body["model"].clone());
+    let models: Vec<_> = models.collect();
+    assert_eq!(models, vec![models[0].clone(); 2]);
+    assert_eq!(cloud.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn models_that_only_make_embeddings_are_listed_as_such() {
+    let (mock, cloud) = (Mock::start().await, Mock::start().await);
+    let server = with_embeddings(&mock, &cloud, true).await;
+    let list: Value = server.get("/v1/models").await.json().await.unwrap();
+    assert_eq!(
+        list["data"][0]["api"],
+        json!(["openai", "responses", "embeddings"])
+    );
+
+    let server = with_embeddings(&mock, &cloud, false).await;
+    let list: Value = server.get("/v1/models").await.json().await.unwrap();
+    assert_eq!(list["data"][0]["api"], json!(["embeddings"]));
+    assert_eq!(list["data"][0]["output_modalities"], json!([]));
+    // Chats go elsewhere.
+    let response = server
+        .post("/v1/chat/completions", &chat("model-a", false))
+        .await;
+    assert_eq!(response.headers()["x-llama-lb-target"], "b1");
 }
 
 /// Sends a request of a session and returns the backend that served it.

@@ -388,7 +388,7 @@
                   "description": "The formats that the enabled backends of the model take, named as in the config. `responses` is also listed when llama-lb makes them of chat completions.",
                   "items": {
                     "type": "string",
-                    "enum": ["openai", "anthropic", "responses", "images", "videos"]
+                    "enum": ["openai", "anthropic", "responses", "embeddings", "images", "videos"]
                   }
                 },
                 "capabilities": {
@@ -2399,6 +2399,93 @@
           "prompt": "The capital of France is"
         }
       },
+      "EmbeddingRequest": {
+        "type": "object",
+        "description": "OpenAI embeddings request, passed through to the backend.",
+        "required": [
+          "model",
+          "input"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "input": {
+            "description": "A string, an array of strings, or tokens of the model."
+          },
+          "encoding_format": {
+            "type": "string",
+            "enum": [
+              "float",
+              "base64"
+            ]
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Shorter vectors, if the engine and the model can make them."
+          }
+        },
+        "example": {
+          "model": "qwen3-embedding",
+          "input": [
+            "The capital of France is Paris."
+          ]
+        }
+      },
+      "EmbeddingResponse": {
+        "type": "object",
+        "description": "OpenAI embeddings response, as returned by the backend.",
+        "required": [
+          "object",
+          "data"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "model": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "embedding"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "object": {
+                  "type": "string",
+                  "example": "embedding"
+                },
+                "index": {
+                  "type": "integer"
+                },
+                "embedding": {
+                  "description": "An array of numbers, or a string with `encoding_format: base64`."
+                }
+              }
+            }
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
       "CompletionResponse": {
         "type": "object",
         "description": "Legacy OpenAI completion response, as returned by the backend.",
@@ -3445,6 +3532,7 @@
           "*",
           "chat",
           "responses",
+          "embeddings",
           "images",
           "videos",
           "comfyui",
@@ -3458,6 +3546,7 @@
           "openai",
           "anthropic",
           "responses",
+          "embeddings",
           "images",
           "videos",
           "comfyui"
@@ -3853,6 +3942,74 @@
               "text/event-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/CompletionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/ClientBusy"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "504": {
+            "description": "Forwarded from the backend: llama-lb does not generate 504 itself (its own timeouts are reported as 502). The body is the backend's, not a llama-lb error."
+          }
+        }
+      }
+    },
+    "/v1/embeddings": {
+      "post": {
+        "tags": [
+          "Client"
+        ],
+        "operationId": "createEmbedding",
+        "summary": "Vectors of texts (OpenAI)",
+        "description": "Needs a backend of the model with `embeddings` in its `api`. Never falls back to another model or OpenRouter, because vectors of different models cannot be compared.",
+        "externalDocs": {
+          "description": "OpenAI Embeddings",
+          "url": "https://platform.openai.com/docs/api-reference/embeddings"
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The vectors, in the order of the texts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingResponse"
                 }
               }
             }

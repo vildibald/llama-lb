@@ -36,7 +36,7 @@ export function backends(main, context) {
       { title: "Backend", cell: (b) => b.id },
       { title: "Model", cell: (b) => b.model },
       { title: "State", cell: (b) => h("span", { "data-live": b.id }, "–") },
-      { title: "Takes → makes", cell: (b) => `${b.input.join(", ")} → ${b.output.join(", ")}` },
+      { title: "Takes → makes", cell: (b) => `${b.input.join(", ")} → ${[...b.output, ...b.api.filter((name) => name === "embeddings")].join(", ")}` },
       { title: "Address", cell: (b) => b.base_url },
     ],
     fields: ({ models }, item) => [
@@ -45,7 +45,7 @@ export function backends(main, context) {
       { name: "base_url", label: "Address", type: "text", required: true, placeholder: "http://192.168.1.10:8080" },
       { name: "slots", label: "Slots", type: "number", min: 1, initial: 1, hint: "How many requests it handles at the same time." },
       { name: "engine", label: "Engine", type: "select", options: ENGINES, initial: "generic" },
-      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "images", "videos"], initial: ["openai", "anthropic"], hint: "Only what the backend knows itself: with openai but without responses, llama-lb makes responses of chats. ComfyUI servers need none: their workflows below decide. ComfyUI and WanGP serve ComfyUI's API by themselves." },
+      { name: "api", label: "Formats", type: "several", options: ["openai", "anthropic", "responses", "embeddings", "images", "videos"], initial: ["openai", "anthropic"], hint: "Only what the backend knows itself: with openai but without responses, llama-lb makes responses of chats. ComfyUI servers need none: their workflows below decide. ComfyUI and WanGP serve ComfyUI's API by themselves." },
       { name: "workflows", label: "Workflows of ComfyUI", type: "objects", options: [["generations", "Pictures"], ["edits", "Edited pictures"], ["videos", "Videos"]], placeholder: "JSON of “Export (API)”", hint: "Only for ComfyUI, to answer image and video requests of other clients. Placeholders such as {{prompt}}, {{seed}} or {{num_inference_steps=20}} take the fields of a request, see docs/media.md." },
       { name: "input", label: "Input", type: "several", options: MODALITIES, hint: "What requests may contain. Nothing checked: what the model says, or else the preset of the engine, text and image." },
       { name: "output", label: "Output", type: "several", options: MODALITIES, hint: "What answers may contain. Nothing checked: what the model says, or else the preset of the engine. ComfyUI without workflows makes image and video, the others what their formats say. Video models of Radiance and WanGP make images too, as frames." },

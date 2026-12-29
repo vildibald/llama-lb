@@ -666,7 +666,12 @@ fn plan_for<'a>(
     stateful: Option<&Stateful>,
     hosted: &Hosted,
 ) -> (Plan<'a>, Option<Map<String, Value>>) {
-    let session = session_id(headers, body);
+    let (session, needs) = if endpoint.kind == EndpointKind::Embeddings {
+        // No engine gets faster by seeing a text again.
+        (None, modality::of_embeddings(body))
+    } else {
+        (session_id(headers, body), modality::of_text(body))
+    };
     let mut plan = Plan::new(
         &caller.snapshot,
         &caller.key,
@@ -675,7 +680,7 @@ fn plan_for<'a>(
         endpoint.kind,
         session,
     )
-    .requiring(modality::of_text(body));
+    .requiring(needs);
     if let Some(backend) = stateful.and_then(|state| state.backend_id.as_deref()) {
         plan = plan.with_pinned_backend(backend.to_owned());
         if Target::openrouter(caller, endpoint).is_some() {
@@ -3097,6 +3102,10 @@ impl<'a> Target<'a> {
     ///
     /// OpenRouter accepts these wire formats, so requests need no translation.
     fn openrouter(caller: &'a Caller, endpoint: Endpoint) -> Option<Self> {
+        // Its model would make vectors that cannot be compared with those of the local one.
+        if endpoint.api == Api::Embeddings {
+            return None;
+        }
         // It offers no token counting or compaction for Responses.
         if endpoint.api == Api::Responses && endpoint.kind != EndpointKind::Responses {
             return None;

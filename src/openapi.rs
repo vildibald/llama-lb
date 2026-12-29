@@ -152,6 +152,7 @@ mod tests {
         for path in [
             "/v1/chat/completions",
             "/v1/completions",
+            "/v1/embeddings",
             "/v1/images/generations",
             "/v1/images/edits",
             "/v1/images/mask",
@@ -467,6 +468,7 @@ mod tests {
                 "ChatCompletionResponse",
             ),
             ("/v1/completions", "CompletionRequest", "CompletionResponse"),
+            ("/v1/embeddings", "EmbeddingRequest", "EmbeddingResponse"),
             (
                 "/v1/images/generations",
                 "ImageGenerationRequest",

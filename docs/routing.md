@@ -9,7 +9,7 @@ Every backend has a fixed number of slots. A request takes one slot from the mom
 A request of a known session goes to the session's own backend, see [Sessions](#sessions). All others:
 
 1. **Requested model.** Among its backends with a free slot, the one with the lowest share of slots in use. If the shares are equal, the one with more free slots, then in turns. For image and video requests, [ComfyUI](media.md#openai-requests-on-comfyui) comes after all other engines. For Responses, so do backends [without an own Responses API](responses.md#engines-without-it).
-2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model. Image and video requests only fall back to models named in `fallback_order`, and never to OpenRouter.
+2. **Another local model** (`route: model_fallback`). Used when every backend of the requested model is full or down. The order is the model's `fallback_order`, or else the model with the most free slots. This needs `routing.model_fallback`, the API key's `allow_model_fallback`, and permission for that model. Image and video requests only fall back to models named in `fallback_order`, and never to OpenRouter. [Embeddings](configuration.md#embeddings) use neither, because vectors of different models cannot be compared.
 3. **Waiting.** With `routing.queue_wait_ms` set, llama-lb waits up to that long for a slot and tries steps 1 and 2 again on every slot that becomes free.
 4. **OpenRouter** (`route: openrouter`). Needs `routing.openrouter_fallback` and the API key's `openrouter_fallback`. The account is the key's `openrouter_account`, or else `openrouter.default_account`. The model is the key's `openrouter_model`, or else the account's `default_model`. Requests are passed on in the format of the client. This includes `POST /v1/responses`; see below for stored ones.
 5. **429** with `Retry-After: 1` when all slots are taken, or when the key is at its `max_slots` limit (after the queue wait and any OpenRouter fallback above), or **502** when no backend can be reached.
@@ -30,7 +30,7 @@ Every backend is tagged with what requests to it may contain (`input`) and what 
 
 | `engine` | `input` | `output` |
 |---|---|---|
-| `strata`, `qengine`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
+| `strata`, `qengine`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, image for `images`, video for `videos`, and nothing for `embeddings` |
 | `radiance`, `wan2gp` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
 | `comfyui` | text, image | image, video; with `workflows`, what they make |
 
@@ -44,7 +44,7 @@ When no backend of the model fits, the request goes to OpenRouter if the key may
 
 An engine keeps the processed prompt of a conversation, so the next request is much faster on the same backend. With `routing.session_affinity`, all requests of a session go to the backend that served its first one.
 
-The session is recognized by the first of these that the client sends: the headers `x-session-affinity`, `x-claude-code-session-id`, `x-session-id`, `session-id` and `session_id`, or `prompt_cache_key` in the body. Ids longer than 256 bytes are ignored. Sessions are kept apart by API key and requested model. Requests without an id are not tied to a backend.
+The session is recognized by the first of these that the client sends: the headers `x-session-affinity`, `x-claude-code-session-id`, `x-session-id`, `session-id` and `session_id`, or `prompt_cache_key` in the body. Ids longer than 256 bytes are ignored. Sessions are kept apart by API key and requested model. Requests without an id are not tied to a backend, and neither are embeddings.
 
 - **New session:** the order above, but among equally loaded backends the one with the fewest sessions for its size comes first.
 - **All slots of its backend in use:** the request waits up to `routing.affinity_wait_ms` for one, also when the model has no other backend. After that, during the general wait (`routing.queue_wait_ms`, which starts at the same time and is not added), the home backend is still tried first on every wake, before the order above; if it has no slot, the order above applies. The session stays where it is.

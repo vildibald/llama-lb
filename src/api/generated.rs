@@ -567,6 +567,15 @@ pub trait Client: Send + Sync + 'static {
         body: Body,
     ) -> impl Future<Output = Response> + Send;
 
+    /// Vectors of texts (OpenAI)
+    ///
+    /// `POST /v1/embeddings`
+    fn create_embedding(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
     /// Generate images (OpenAI)
     ///
     /// `POST /v1/images/generations`
@@ -742,6 +751,7 @@ pub fn client_routes<T: Client>() -> Router<Arc<App>> {
             routing::post(T::create_chat_completion),
         )
         .route("/v1/completions", routing::post(T::create_completion))
+        .route("/v1/embeddings", routing::post(T::create_embedding))
         .route("/v1/images/generations", routing::post(T::generate_image))
         .route("/v1/images/edits", routing::post(T::edit_image))
         .route("/v1/images/mask", routing::post(T::mask_image))
