@@ -4,13 +4,15 @@
 
 `POST /v1/responses` also works with backends that have `openai` but not `responses` in their `api` list: llama-lb asks them on `/v1/chat/completions` and translates the answer, streamed or not. There is nothing to configure. Storage, conversations and background work are the same as for other backends. Backends with an own Responses API are used first, and requests for OpenRouter are not translated.
 
-Text, pictures, audio, function tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
+Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools other than functions, like `web_search`, `file_search` or custom tools.
+- Tools that the provider runs, like `web_search` or `file_search`.
 - Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
 A request with one of them goes to a backend with an own Responses API or, except for the last ones, to OpenRouter. If there is none, it gets a 400 that names the field. `truncation`, `service_tier`, `max_tool_calls`, `text.verbosity`, reasoning summaries and encrypted reasoning have no effect.
+
+A tool of a namespace is called `namespace__tool` in the chat. A `custom` tool becomes a function with the argument `input`, and its grammar is only a part of the description, so the model may break it. Its input is not streamed piece by piece. The descriptions of namespaces have no effect.
 
 `instructions` and the system messages at the start become one system message. Later ones stay where they are, which the chat templates of some models refuse.
 

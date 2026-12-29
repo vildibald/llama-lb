@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::tools;
 use crate::proxy::tool_names;
 
 /// What a chat has no counterpart for, or a mistake of the client.
@@ -9,9 +10,9 @@ use crate::proxy::tool_names;
 #[error("{0}")]
 pub struct Unsupported(String);
 
-type Result<T> = std::result::Result<T, Unsupported>;
+pub(super) type Result<T> = std::result::Result<T, Unsupported>;
 
-fn unsupported<T>(what: impl Into<String>) -> Result<T> {
+pub(super) fn unsupported<T>(what: impl Into<String>) -> Result<T> {
     Err(Unsupported(what.into()))
 }
 
@@ -86,7 +87,7 @@ fn present<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a Value> 
     object.get(name).filter(|value| !value.is_null())
 }
 
-fn text<'a>(value: &'a Value, name: &str, at: &str) -> Result<&'a str> {
+pub(super) fn text<'a>(value: &'a Value, name: &str, at: &str) -> Result<&'a str> {
     value[name]
         .as_str()
         .ok_or_else(|| Unsupported(format!("`{at}.{name}` must be a string")))
@@ -121,31 +122,22 @@ fn logprobs(request: &Map<String, Value>, chat: &mut Map<String, Value>) {
 }
 
 fn tools(request: &Map<String, Value>, chat: &mut Map<String, Value>) -> Result<()> {
-    let mut functions = Vec::new();
-    match present(request, "tools") {
-        None => {}
-        Some(Value::Array(tools)) => {
-            for (i, tool) in tools.iter().enumerate() {
-                functions.push(function(tool, &format!("tools[{i}]"))?);
-            }
-        }
+    let mut functions = match present(request, "tools") {
+        None => Vec::new(),
+        Some(Value::Array(tools)) => tools::functions(tools)?.0,
         Some(_) => return unsupported("`tools` must be an array"),
-    }
+    };
     let choice = match present(request, "tool_choice") {
         None => None,
         Some(choice @ Value::String(_)) => Some(choice.clone()),
         Some(choice) => match choice["type"].as_str() {
-            Some("function") => {
-                let name = text(choice, "name", "tool_choice")?;
+            Some("function" | "custom") => {
+                let name = named(choice, "tool_choice")?;
                 Some(json!({"type": "function", "function": {"name": name}}))
             }
             Some("allowed_tools") => {
-                let allowed = allowed(choice)?;
-                functions.retain(|f| {
-                    f["function"]["name"]
-                        .as_str()
-                        .is_some_and(|name| allowed.contains(&name))
-                });
+                let allowed = allowed(choice, &functions)?;
+                functions.retain(|function| allowed.contains(&function["function"]["name"]));
                 Some(choice.get("mode").cloned().unwrap_or_else(|| "auto".into()))
             }
             _ => {
@@ -173,32 +165,27 @@ fn tools(request: &Map<String, Value>, chat: &mut Map<String, Value>) -> Result<
     Ok(())
 }
 
+/// The name that a call or a choice has in the chat.
+fn named(value: &Value, at: &str) -> Result<String> {
+    let name = text(value, "name", at)?;
+    Ok(tools::chat_name(value["namespace"].as_str(), name))
+}
+
 /// The names of the functions that the choice leaves to the model.
-fn allowed(choice: &Value) -> Result<Vec<&str>> {
+fn allowed(choice: &Value, functions: &[Value]) -> Result<Vec<Value>> {
     let Some(tools) = choice["tools"].as_array() else {
         return unsupported("`tool_choice.tools` must be an array");
     };
     tools
         .iter()
-        .map(|tool| text(tool, "name", "tool_choice.tools"))
+        .map(|tool| {
+            let name = Value::from(named(tool, "tool_choice.tools")?);
+            if !functions.iter().any(|f| f["function"]["name"] == name) {
+                return unsupported(format!("`tool_choice.tools`: there is no tool {name}"));
+            }
+            Ok(name)
+        })
         .collect()
-}
-
-fn function(tool: &Value, at: &str) -> Result<Value> {
-    if tool["type"] != "function" {
-        return unsupported(format!(
-            "`{at}`: tools of type {} are not supported",
-            tool["type"]
-        ));
-    }
-    let mut function = Map::new();
-    function.insert("name".to_owned(), text(tool, "name", at)?.into());
-    for name in ["description", "parameters", "strict"] {
-        if let Some(value) = tool.get(name).filter(|value| !value.is_null()) {
-            function.insert(name.to_owned(), value.clone());
-        }
-    }
-    Ok(json!({"type": "function", "function": function}))
 }
 
 /// The parts of one turn of the model, which are several items in Responses.
@@ -300,20 +287,19 @@ fn messages(request: &Map<String, Value>) -> Result<Vec<Value>> {
                 }
                 add_line(&mut turn.reasoning, &reasoning(item));
             }
-            "function_call" => {
-                if !item["namespace"].is_null() {
-                    return unsupported(format!("`{at}.namespace` is not supported"));
-                }
+            "function_call" | "custom_tool_call" => {
+                let arguments = if kind == "custom_tool_call" {
+                    tools::arguments(text(item, "input", &at)?)
+                } else {
+                    text(item, "arguments", &at)?.to_owned()
+                };
                 turn.calls.push(json!({
                     "id": text(item, "call_id", &at)?,
                     "type": "function",
-                    "function": {
-                        "name": text(item, "name", &at)?,
-                        "arguments": text(item, "arguments", &at)?,
-                    },
+                    "function": {"name": named(item, &at)?, "arguments": arguments},
                 }));
             }
-            "function_call_output" => {
+            "function_call_output" | "custom_tool_call_output" => {
                 turn.finish(&mut messages);
                 messages.push(json!({
                     "role": "tool",

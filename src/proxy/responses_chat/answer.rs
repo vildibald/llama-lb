@@ -1,7 +1,10 @@
 //! Answers: from `/v1/chat/completions` to `/v1/responses`.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
+use super::tools::{self, Tool};
 use crate::{db::now_ms, proxy::forward::new_id};
 
 /// Builds a response from the pieces of a chat completion. An unstreamed one is a single piece.
@@ -18,6 +21,8 @@ pub struct Answer {
     writing: Option<Writing>,
     /// Calls can take turns, so they are all open until the end.
     calls: Vec<Call>,
+    /// What the functions of the chat stand for.
+    tools: HashMap<String, Tool>,
     finish_reason: Option<String>,
     usage: Value,
     /// The engine's own measurements, for the metrics.
@@ -79,11 +84,21 @@ impl Kind {
 }
 
 impl Call {
-    fn item(&self, id: &Value, status: &str, arguments: &str) -> Value {
-        json!({
-            "id": id, "type": "function_call", "status": status, "call_id": self.id,
-            "name": self.name, "arguments": arguments,
-        })
+    /// `written` is the arguments, or the input of a custom tool.
+    fn item(&self, id: &Value, status: &str, tool: &Tool, written: &str) -> Value {
+        let (kind, field) = if tool.is_custom {
+            ("custom_tool_call", "input")
+        } else {
+            ("function_call", "arguments")
+        };
+        let mut item = json!({
+            "id": id, "type": kind, "status": status, "call_id": self.id, "name": tool.name,
+            field: written,
+        });
+        if let Some(namespace) = &tool.namespace {
+            item["namespace"] = namespace.as_str().into();
+        }
+        item
     }
 }
 
@@ -120,6 +135,10 @@ impl Answer {
             "truncation": or("truncation", "disabled".into()),
             "usage": null,
         });
+        let tools = set("tools").and_then(Value::as_array);
+        // A request with others was not translated.
+        let tools = tools.and_then(|tools| tools::functions(tools).ok());
+        let tools = tools.map(|(_, tools)| tools).unwrap_or_default();
         Self {
             response,
             sequence: 0,
@@ -128,6 +147,7 @@ impl Answer {
             output: Vec::new(),
             writing: None,
             calls: Vec::new(),
+            tools,
             finish_reason: None,
             usage: Value::Null,
             timings: Value::Null,
@@ -321,6 +341,15 @@ impl Answer {
         events.push(self.event("response.output_item.done", fields));
     }
 
+    /// The tool behind a function. Models sometimes make up others, which the client has to refuse.
+    fn tool(&self, name: &str) -> Tool {
+        self.tools.get(name).cloned().unwrap_or_else(|| Tool {
+            namespace: None,
+            name: name.to_owned(),
+            is_custom: false,
+        })
+    }
+
     fn write(&mut self, kind: Kind, text: Option<&str>, logprobs: &Value, events: &mut Vec<Value>) {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return;
@@ -422,18 +451,23 @@ impl Answer {
         if call.name.is_empty() {
             return;
         }
+        let name = call.name.clone();
+        let tool = self.tool(&name);
+        let call = &mut self.calls[place];
         let index = if let Some(index) = call.index {
             index
         } else {
             call.id.get_or_insert_with(|| new_id("call_"));
             // What came before the name has not been sent yet.
             delta.clone_from(&call.arguments);
-            let item = call.item(&new_id("fc_").into(), "in_progress", "");
+            let prefix = if tool.is_custom { "ctc_" } else { "fc_" };
+            let item = call.item(&new_id(prefix).into(), "in_progress", &tool, "");
             let index = self.add_item(&item, events);
             self.calls[place].index = Some(index);
             index
         };
-        if !delta.is_empty() {
+        // The input of a custom tool is inside of the arguments, so it is only known at the end.
+        if !delta.is_empty() && !tool.is_custom {
             let fields = json!({
                 "item_id": self.output[index]["id"], "output_index": index, "delta": delta,
             });
@@ -444,11 +478,25 @@ impl Answer {
     fn finish_call(&mut self, call: &Call, status: &str, events: &mut Vec<Value>) {
         let Some(index) = call.index else { return };
         let id = self.output[index]["id"].clone();
+        let tool = self.tool(&call.name);
+        if tool.is_custom {
+            let input = tools::input(&call.arguments);
+            for (kind, field) in [("delta", "delta"), ("done", "input")] {
+                let fields = json!({"item_id": id, "output_index": index, field: input});
+                events.push(self.event(&format!("response.custom_tool_call_input.{kind}"), fields));
+            }
+            self.finish_item(index, &call.item(&id, status, &tool, &input), events);
+            return;
+        }
         let fields = json!({
-            "item_id": id, "output_index": index, "name": call.name, "arguments": call.arguments,
+            "item_id": id, "output_index": index, "name": tool.name, "arguments": call.arguments,
         });
         events.push(self.event("response.function_call_arguments.done", fields));
-        self.finish_item(index, &call.item(&id, status, &call.arguments), events);
+        self.finish_item(
+            index,
+            &call.item(&id, status, &tool, &call.arguments),
+            events,
+        );
     }
 }
 

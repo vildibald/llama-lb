@@ -126,6 +126,25 @@ async fn calls_a_tool_in_responses(server: &TestServer) {
     assert!(text.contains("17"), "{second:?}");
 }
 
+/// A custom tool, which the engine sees as a function.
+async fn calls_a_custom_tool(server: &TestServer) {
+    let body = json!({
+        "model": "model-a", "input": "Run the command: ls", "temperature": 0, "stream": true,
+        "instructions": "Use the tools.", "max_output_tokens": 128,
+        "tools": [{"type": "namespace", "name": "system", "description": "System", "tools": [
+            {"type": "custom", "name": "shell", "description": "Runs a shell command"},
+        ]}],
+    });
+    let events = events(server, "/v1/responses", &body).await;
+    let response = &events.last().unwrap()["response"];
+    let output = response["output"].as_array().unwrap();
+    let call = output.last().unwrap();
+    assert_eq!(call["type"], "custom_tool_call", "{response}");
+    assert_eq!(call["namespace"], "system", "{response}");
+    assert_eq!(call["name"], "shell", "{response}");
+    assert_eq!(call["input"], "ls", "{response}");
+}
+
 /// The number of slots in which the engine is working.
 async fn busy_slots(engine: &TextEngine<'_>) -> u64 {
     let slots = json(engine.get("/slots").await, 200).await;
@@ -190,5 +209,6 @@ async fn llamacpp_e2e() {
         "a tool call made of chats",
         calls_a_tool_in_responses(&server)
     );
+    step!("a custom tool made of chats", calls_a_custom_tool(&server));
     step!("a wrong key", hides_a_wrong_key(&engine));
 }
