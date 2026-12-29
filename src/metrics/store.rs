@@ -97,6 +97,11 @@ pub async fn maintain(app: Arc<App>) {
                 if let Err(error) = app.db.prune(timestamp, log, stats).await {
                     tracing::error!("{error:#}");
                 }
+                match app.db.prune_files(timestamp).await {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!("deleted {count} old files"),
+                    Err(error) => tracing::error!("{error:#}"),
+                }
                 match app.db.prune_expired_responses(timestamp, responses).await {
                     Ok(pruned)
                         if pruned.responses > 0 || pruned.conversations > 0 || pruned.items > 0 =>

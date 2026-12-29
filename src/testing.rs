@@ -4,6 +4,7 @@ mod basalt_e2e;
 mod comfy;
 mod comfyui_e2e;
 mod e2e;
+pub mod files;
 mod llamacpp_e2e;
 mod load;
 mod mcp;

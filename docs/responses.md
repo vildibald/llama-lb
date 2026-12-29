@@ -7,7 +7,8 @@
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
 - Tools that the provider runs, like `file_search`. The exceptions are the [web search](#web-search), [MCP servers](#mcp-servers) and the [image generation](#image-generation). [Computer use](#computer-use), which the client runs, is translated too.
-- Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
+- Compacted histories and `context_management`.
+- Files by address (`file_url`). [Other files](#files) work.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
 A request with one of them goes to a backend with an own Responses API or, except for the last ones, to OpenRouter. If there is none, it gets a 400 that names the field. `truncation`, `service_tier`, `text.verbosity`, reasoning summaries and encrypted reasoning have no effect.
@@ -23,6 +24,10 @@ llama-lb can run the `web_search` tool of Responses with a SearXNG of yours, als
 ## MCP servers
 
 llama-lb can run the `mcp` tool of Responses with MCP servers that an admin has set up, also with approvals. See [mcp-servers.md](mcp-servers.md).
+
+## Files
+
+Clients can upload files and use them in messages, or send files inside of a request. The model gets the text of PDF, Word, PowerPoint, HTML and text files. See [files.md](files.md).
 
 ## Image generation
 
@@ -94,6 +99,7 @@ Checked management appends, item deletion, and metadata updates return a conflic
 - `GET|POST|DELETE /v1/conversations/{conversation_id}`
 - `POST|GET /v1/conversations/{conversation_id}/items`
 - `GET|DELETE /v1/conversations/{conversation_id}/items/{item_id}`
+- `GET|POST /v1/files`, `GET|DELETE /v1/files/{file_id}` and `GET /v1/files/{file_id}/content`, see [files.md](files.md)
 
 ## Conversation contracts
 

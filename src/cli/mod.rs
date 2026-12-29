@@ -19,6 +19,7 @@ use tokio::{
 use crate::{
     config::{self, Config},
     db::Db,
+    files::{Kind, extract},
     health, healthcheck, jobs,
     live::Live,
     logging,
@@ -63,6 +64,9 @@ enum Command {
         #[arg(long)]
         confirm_offline: bool,
     },
+    /// Write the text of the file on standard input; llama-lb starts this for itself
+    #[command(hide = true, name = extract::SUBCOMMAND)]
+    Extract { kind: Kind },
 }
 
 #[derive(Subcommand)]
@@ -72,6 +76,14 @@ enum ConfigCommand {
 }
 
 impl Cli {
+    /// The kind of the file if this process is only there to read one.
+    pub const fn extracts(&self) -> Option<Kind> {
+        match self.command {
+            Command::Extract { kind } => Some(kind),
+            _ => None,
+        }
+    }
+
     pub async fn run(self) -> Result<()> {
         let config = config::load(&self.config)?;
         let mut out = stdout();
@@ -92,6 +104,8 @@ impl Cli {
                 db.close().await;
                 result
             }
+            // Done before, without a config.
+            Command::Extract { .. } => Ok(()),
             Command::RecoverResponses { confirm_offline } => {
                 if !confirm_offline {
                     bail!(

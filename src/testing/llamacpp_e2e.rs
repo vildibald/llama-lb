@@ -16,8 +16,8 @@ use super::{
     text_e2e::{
         TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats, check_numbers,
         completes_texts, counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined,
-        makes_pictures, question, queues_for_a_slot, reports_progress_if_asked, searches_the_web,
-        stops_when_the_client_leaves, uses_a_computer,
+        makes_pictures, question, queues_for_a_slot, reads_files, reports_progress_if_asked,
+        searches_the_web, stops_when_the_client_leaves, uses_a_computer,
     },
 };
 use crate::{
@@ -274,6 +274,7 @@ async fn llamacpp_e2e() {
     );
     step!("a custom tool made of chats", calls_a_custom_tool(&server));
     step!("a web search", searches_the_web(&engine, true));
+    step!("a file", reads_files(&engine, "marmalade"));
     step!("a tool of an MCP server", calls_mcp_servers(&engine, true));
     step!("a computer", uses_a_computer(&engine, true));
     step!("a picture", makes_pictures(&engine, true));

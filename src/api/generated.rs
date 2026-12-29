@@ -127,6 +127,10 @@ pub struct ListOwnKeysResponse {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Whether the key may upload files, and use them in Responses.
+    pub files: bool,
+    /// How many MiB the files of all own keys may take together; null for an admin, whose keys count alone.
+    pub max_storage_mb: Option<i64>,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
     pub mcp_servers: Vec<String>,
 }
@@ -142,6 +146,8 @@ pub struct OwnApiKeyEntry {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Whether the key may upload files, and use them in Responses.
+    pub files: bool,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
     pub mcp_servers: Vec<String>,
     /// The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys.
@@ -152,6 +158,8 @@ pub struct OwnApiKeyEntry {
     pub id: String,
     pub key_prefix: Option<String>,
     pub last_used_at: Option<i64>,
+    /// Bytes that the files of the key take.
+    pub file_bytes: i64,
 }
 
 /// A new API key.
@@ -321,6 +329,12 @@ pub struct ApiKey {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Whether the key may upload files, and use them in Responses.
+    pub files: bool,
+    /// How many MiB the files of the key may take; null means the limit in the settings.
+    pub max_storage_mb: Option<i64>,
+    /// Bytes that the files of the key take.
+    pub file_bytes: i64,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
     pub mcp_servers: Vec<String>,
     pub allow_model_fallback: bool,
@@ -369,6 +383,10 @@ pub struct User {
     pub openrouter_fallback: bool,
     /// Whether `web_search` of Responses may send queries to the search engine of the gateway.
     pub web_search: bool,
+    /// Whether keys of the user may upload files, and use them in Responses.
+    pub files: bool,
+    /// How many MiB the files of all keys of the user may take; null means the limit in the settings.
+    pub max_storage_mb: Option<i64>,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
     pub mcp_servers: Vec<String>,
     pub allow_model_fallback: bool,
@@ -987,6 +1005,70 @@ pub fn conversations_routes<T: Conversations>() -> Router<Arc<App>> {
             "/v1/conversations/{id}/items/{item_id}",
             routing::get(T::get_conversation_item).delete(T::delete_conversation_item),
         )
+}
+
+/// Operations of the tag Files with authentication.
+pub trait Files: Send + Sync + 'static {
+    /// What the operations need to know of a request besides its parameters.
+    type Context: FromRequestParts<Arc<App>> + Send + 'static;
+
+    /// List files
+    ///
+    /// `GET /v1/files`
+    fn list_files(
+        app: State<Arc<App>>,
+        context: Self::Context,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Upload a file
+    ///
+    /// `POST /v1/files`
+    fn upload_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Retrieve a file
+    ///
+    /// `GET /v1/files/{id}`
+    fn get_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Delete a file
+    ///
+    /// `DELETE /v1/files/{id}`
+    fn delete_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Download a file
+    ///
+    /// `GET /v1/files/{id}/content`
+    fn download_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+}
+
+/// The routes of [`Files`].
+pub fn files_routes<T: Files>() -> Router<Arc<App>> {
+    Router::new()
+        .route(
+            "/v1/files",
+            routing::get(T::list_files).post(T::upload_file),
+        )
+        .route(
+            "/v1/files/{id}",
+            routing::get(T::get_file).delete(T::delete_file),
+        )
+        .route("/v1/files/{id}/content", routing::get(T::download_file))
 }
 
 /// Operations of the tag Account without authentication.

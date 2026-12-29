@@ -20,6 +20,7 @@ use crate::{
     crypto::Keys,
     db::now_ms,
     error::ApiError,
+    files::picture_type,
     proxy::{media, videos},
     state::{App, Caller},
 };
@@ -99,15 +100,8 @@ pub fn new_id() -> String {
 
 /// What a file is, as far as models take it.
 pub fn content_type(data: &[u8]) -> Option<&'static str> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if data.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
-    }
+    // Image models do not take the last one.
+    picture_type(data).filter(|found| *found != "image/gif")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

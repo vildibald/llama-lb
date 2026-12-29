@@ -8,6 +8,9 @@ use crate::proxy::comfyui::template;
 
 const MIN_SECRET_BYTES: usize = 32;
 
+/// A file is in memory as a whole while it is sent, and in one row of the database.
+const MAX_FILE_MB: u32 = 512;
+
 impl Config {
     /// Every problem found, as messages for the operator. Empty when the config is usable.
     pub fn problems(&self) -> Vec<String> {
@@ -20,6 +23,9 @@ impl Config {
         self.check_api_keys(&mut out);
         if let Some(url) = &self.web_search.url {
             check_url("web_search.url", url, &mut out);
+        }
+        if self.files.max_file_mb > MAX_FILE_MB {
+            out.push(format!("files.max_file_mb: must be at most {MAX_FILE_MB}"));
         }
         self.check_mcp_servers(&mut out);
         self.check_users(&mut out);
@@ -87,6 +93,8 @@ impl Config {
                 "web_search.max_searches",
                 u64::from(self.web_search.max_searches),
             ),
+            ("files.max_file_mb", u64::from(self.files.max_file_mb)),
+            ("files.max_storage_mb", u64::from(self.files.max_storage_mb)),
         ];
         for (field, value) in positive {
             if value == 0 {
@@ -275,6 +283,9 @@ impl Config {
             if key.max_slots.is_some_and(|limit| limit == 0) {
                 out.push(format!("{at}.max_slots: must be at least 1"));
             }
+            if key.max_storage_mb.is_some_and(|limit| limit == 0) {
+                out.push(format!("{at}.max_storage_mb: must be at least 1"));
+            }
             // A time in the past is fine: the server has to start with expired keys too.
             if key.expires_at.is_some_and(|end| end <= 0) {
                 out.push(format!(
@@ -293,6 +304,9 @@ impl Config {
             }
             if user.limits.max_slots.is_some_and(|limit| limit == 0) {
                 out.push(format!("{at}.max_slots: must be at least 1"));
+            }
+            if user.limits.max_storage_mb.is_some_and(|limit| limit == 0) {
+                out.push(format!("{at}.max_storage_mb: must be at least 1"));
             }
         }
     }
@@ -574,6 +588,14 @@ mod tests {
             => "api_keys.laptop.key_sha256: must be 64 hex digits";
         everything_allowed: |c| c.comfyui.allowed_paths = vec!["/".into()]
             => "comfyui.allowed_paths: \"/\" must start with / and name a path";
+        no_files: |c| c.files.max_file_mb = 0
+            => "files.max_file_mb: must be at least 1";
+        too_large_files: |c| c.files.max_file_mb = 513
+            => "files.max_file_mb: must be at most 512";
+        no_storage: |c| c.files.max_storage_mb = 0
+            => "files.max_storage_mb: must be at least 1";
+        no_storage_for_a_key: |c| c.api_keys[0].max_storage_mb = Some(0)
+            => "api_keys.laptop.max_storage_mb: must be at least 1";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)
             => "api_keys.laptop.max_slots: must be at least 1";
         negative_expiry: |c| c.api_keys[0].expires_at = Some(-1)

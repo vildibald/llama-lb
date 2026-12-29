@@ -49,6 +49,8 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `web_search.max_results` | 5 | results of one search that the model gets |
 | `web_search.timeout_secs` | 10 | time for one search |
 | `web_search.max_searches` | 10 | searches for one response |
+| `files.max_file_mb` | 32 | largest [file](files.md) that can be uploaded, at most 512 |
+| `files.max_storage_mb` | 1024 | space for the files of an API key, or of all keys of a standard user, unless they have a limit of their own |
 | `comfyui.allowed_paths` | none | more paths of ComfyUI servers that clients may use, see [media.md](media.md#comfyui-servers); only in the YAML file |
 | `oidc.issuer` | none | address of an OpenID Connect provider for [single sign-on](oidc.md); without `oidc`, users log in with passwords only |
 | `oidc.client_id`, `oidc.client_secret` | required | of the client at the provider |
@@ -87,14 +89,14 @@ backends:
 
 **MCP servers** (`mcp_servers`) have an `id` and a `url`, and optional `api_key`, `allowed_tools`, `timeout_secs` and `enabled`. Models can call their tools, see [mcp-servers.md](mcp-servers.md).
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `mcp_servers` (ids of the servers it may use, default none, `["*"]` for all), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `files` (default `false`) and `max_storage_mb` (see [files.md](files.md)), `mcp_servers` (ids of the servers it may use, default none, `["*"]` for all), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
 
 `expires_at` is a time in Unix milliseconds from when on the key is refused with 401; unset means never. Requests that are already running are not cut off. `scopes` lists the routes the key may use, and other routes answer 403. The default `["*"]` allows all, an empty list none:
 
 | Scope | Routes |
 |---|---|
 | `chat` | `/v1/chat/completions`, `/v1/completions`, `/v1/messages` and its `count_tokens` |
-| `responses` | `/v1/responses` and `/v1/conversations`, with everything below them |
+| `responses` | `/v1/responses`, `/v1/conversations` and, with `files: true`, `/v1/files`, with everything below them |
 | `embeddings` | `/v1/embeddings` |
 | `images` | `/v1/images/…` and `/v1/loras`; together with `responses` also the [`image_generation` tool](responses.md#image-generation) |
 | `videos` | `/v1/videos…` and `/v1/loras` |

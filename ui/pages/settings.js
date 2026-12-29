@@ -53,6 +53,14 @@ const sections = (accounts, models) => [
     ],
   },
   {
+    id: "files",
+    title: "Files",
+    fields: [
+      { name: "max_file_mb", label: "Largest file in MiB", type: "number", min: 1, hint: "At most 512." },
+      { name: "max_storage_mb", label: "Space in MiB", type: "number", min: 1, hint: "For the files of an API key, or of all keys of a standard user, unless they have a limit of their own. Files are in the database." },
+    ],
+  },
+  {
     id: "openrouter",
     title: "OpenRouter",
     fields: [

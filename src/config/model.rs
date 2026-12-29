@@ -35,6 +35,8 @@ pub struct Config {
     pub clients: Clients,
     #[serde(default)]
     pub web_search: WebSearch,
+    #[serde(default)]
+    pub files: Files,
     /// Servers whose tools the `mcp` tool of Responses may call.
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
@@ -311,6 +313,33 @@ impl Default for WebSearch {
             max_searches: 10,
         }
     }
+}
+
+/// Files that clients upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    pub max_file_mb: u32,
+    /// For all files of an API key, or of a user, unless they have a limit of their own.
+    pub max_storage_mb: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            max_file_mb: 32,
+            max_storage_mb: 1024,
+        }
+    }
+}
+
+/// How much space there is for files, in MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Storage {
+    /// For the files of the key alone.
+    pub key: Option<u32>,
+    /// The id of a user, and the space for the files of all their keys together.
+    pub user: Option<(i64, u32)>,
 }
 
 /// What the client setup scripts choose.
@@ -761,6 +790,12 @@ pub struct ApiKey {
     /// Whether the key's queries may go to a search engine.
     #[serde(default)]
     pub web_search: bool,
+    /// Whether the key may upload files.
+    #[serde(default)]
+    pub files: bool,
+    /// How much space its files may take; unset means the global limit.
+    #[serde(default)]
+    pub max_storage_mb: Option<u32>,
     /// Ids of the MCP servers that the key may use; `*` allows all.
     #[serde(default)]
     pub mcp_servers: Vec<String>,
@@ -831,6 +866,22 @@ impl ApiKey {
         self.web_search && self.limits().is_none_or(|limits| limits.web_search)
     }
 
+    pub fn may_use_files(&self) -> bool {
+        self.files && self.limits().is_none_or(|limits| limits.files)
+    }
+
+    /// A standard user would get more space with every new key otherwise.
+    pub fn storage(&self, files: &Files) -> Storage {
+        let user = self.user.as_ref();
+        let user = user.and_then(|user| Some((user.id, user.limits()?.max_storage_mb)));
+        let user = user.map(|(id, limit)| (id, limit.unwrap_or(files.max_storage_mb)));
+        let own = self.max_storage_mb;
+        Storage {
+            key: own.or_else(|| user.is_none().then_some(files.max_storage_mb)),
+            user,
+        }
+    }
+
     pub fn may_use_mcp(&self, server: &str) -> bool {
         any_or_named(&self.mcp_servers, server)
             && self
@@ -891,6 +942,8 @@ impl TryFrom<&UserRow> for User {
 /// What the keys of a standard user may do at most.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+// Every one is a switch of its own.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Limits {
     /// Names of models; `*` allows all.
     #[serde(default = "any")]
@@ -904,6 +957,11 @@ pub struct Limits {
     pub openrouter_fallback: bool,
     #[serde(default)]
     pub web_search: bool,
+    #[serde(default)]
+    pub files: bool,
+    /// How much space the files of all keys of the user may take; unset means the global limit.
+    #[serde(default)]
+    pub max_storage_mb: Option<u32>,
     /// Ids of MCP servers; `*` allows all.
     #[serde(default)]
     pub mcp_servers: Vec<String>,
@@ -921,6 +979,8 @@ impl Default for Limits {
             allow_model_fallback: true,
             openrouter_fallback: true,
             web_search: false,
+            files: false,
+            max_storage_mb: None,
             mcp_servers: Vec::new(),
             openrouter_account: None,
             openrouter_model: None,
@@ -1043,6 +1103,35 @@ mod tests {
         assert!(key.allows_all());
         key.models = vec!["model-a".into()];
         assert!(!key.allows_all());
+    }
+
+    #[test]
+    fn keys_of_a_user_share_their_space_for_files() {
+        let files = Files::default();
+        let mut key = config().api_keys.remove(0);
+        let storage = |key, user| Storage { key, user };
+        assert_eq!(key.storage(&files), storage(Some(1024), None));
+        key.max_storage_mb = Some(5);
+        assert_eq!(key.storage(&files), storage(Some(5), None));
+        let owner = |role, max_storage_mb| {
+            Some(Arc::new(User {
+                id: 7,
+                username: "someone".into(),
+                role,
+                enabled: true,
+                limits: Limits {
+                    max_storage_mb,
+                    ..Limits::default()
+                },
+            }))
+        };
+        key.user = owner(Role::Standard, None);
+        assert_eq!(key.storage(&files), storage(Some(5), Some((7, 1024))));
+        key.max_storage_mb = None;
+        key.user = owner(Role::Standard, Some(9));
+        assert_eq!(key.storage(&files), storage(None, Some((7, 9))));
+        key.user = owner(Role::Admin, Some(9));
+        assert_eq!(key.storage(&files), storage(Some(1024), None));
     }
 
     #[test]

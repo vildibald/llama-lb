@@ -8,6 +8,7 @@ mod config;
 mod crypto;
 mod db;
 mod error;
+mod files;
 mod health;
 mod healthcheck;
 mod install;
@@ -26,9 +27,21 @@ mod testing;
 mod ui;
 mod usage_page;
 
+use std::process::ExitCode;
+
 use clap::Parser;
 
+fn main() -> anyhow::Result<ExitCode> {
+    let cli = cli::Cli::parse();
+    // Without threads and the config, as it only reads a file that nobody trusts.
+    if let Some(kind) = cli.extracts() {
+        return Ok(files::extract::main(kind));
+    }
+    run(cli)
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    cli::Cli::parse().run().await
+async fn run(cli: cli::Cli) -> anyhow::Result<ExitCode> {
+    cli.run().await?;
+    Ok(ExitCode::SUCCESS)
 }

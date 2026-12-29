@@ -1,3 +1,5 @@
+mod files;
+
 use std::{sync::Arc, time::Duration};
 
 use axum::{
@@ -135,6 +137,11 @@ const SCOPED: &[(&str, &str, &[Scope])] = &[
     ("POST", "/v1/conversations/x/items", &[Scope::Responses]),
     ("GET", "/v1/conversations/x/items/y", &[Scope::Responses]),
     ("DELETE", "/v1/conversations/x/items/y", &[Scope::Responses]),
+    ("GET", "/v1/files", &[Scope::Responses]),
+    ("POST", "/v1/files", &[Scope::Responses]),
+    ("GET", "/v1/files/x", &[Scope::Responses]),
+    ("DELETE", "/v1/files/x", &[Scope::Responses]),
+    ("GET", "/v1/files/x/content", &[Scope::Responses]),
     ("POST", "/v1/images/generations", &[Scope::Images]),
     ("POST", "/v1/images/edits", &[Scope::Images]),
     ("POST", "/v1/images/mask", &[Scope::Images]),
@@ -168,7 +175,11 @@ async fn a_key_opens_only_the_routes_of_its_scopes() {
         vec![Scope::Mcp],
         vec![Scope::Chat, Scope::Images],
     ] {
-        let server = TestServer::start(|c| c.api_keys[0].scopes.clone_from(&scopes)).await;
+        let server = TestServer::start(|c| {
+            c.api_keys[0].scopes.clone_from(&scopes);
+            c.api_keys[0].files = true;
+        })
+        .await;
         for (method, path, needs) in SCOPED {
             let method = method.parse().unwrap();
             let request = server.http.request(method, server.url(path));

@@ -36,6 +36,7 @@ pub async fn list(
     Extension(session): Extension<Session>,
 ) -> Result<Json<ListOwnKeysResponse>, AdminError> {
     let stored = app.db.stored_config().await?;
+    let file_bytes = app.db.file_bytes().await?;
     let rows: HashMap<_, _> = stored.api_keys.iter().map(|row| (&row.id, row)).collect();
     let snapshot = app.live.snapshot();
     let items: Vec<_> = snapshot
@@ -58,6 +59,8 @@ pub async fn list(
                 allow_model_fallback: key.allow_model_fallback,
                 openrouter_fallback: key.openrouter_fallback,
                 web_search: key.web_search,
+                files: key.files,
+                file_bytes: file_bytes.get(&key.id).copied().unwrap_or(0),
                 mcp_servers: key.mcp_servers,
                 scopes: key.scopes,
                 expires_at: key.expires_at,
@@ -87,6 +90,11 @@ pub async fn list(
         allow_model_fallback: limits.is_none_or(|limits| limits.allow_model_fallback),
         openrouter_fallback: limits.is_none_or(|limits| limits.openrouter_fallback),
         web_search: limits.is_none_or(|limits| limits.web_search),
+        files: limits.is_none_or(|limits| limits.files),
+        max_storage_mb: limits.map(|limits| {
+            let default = snapshot.config().files.max_storage_mb;
+            i64::from(limits.max_storage_mb.unwrap_or(default))
+        }),
         mcp_servers,
     }))
 }
