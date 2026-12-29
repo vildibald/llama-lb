@@ -62,8 +62,8 @@ pub fn capabilities<'a>(backends: impl Iterator<Item = &'a Backend>) -> Option<V
             .filter_map(move |b| b.workflows.get(purpose))
     };
     let has = |purpose| workflows(purpose).next().is_some();
-    let takes = |name: &str| {
-        workflows(Purpose::Videos).any(|workflow| {
+    let takes = |purpose, name: &str| {
+        workflows(purpose).any(|workflow| {
             template::placeholders(workflow)
                 .iter()
                 .any(|p| p.name == name)
@@ -72,9 +72,10 @@ pub fn capabilities<'a>(backends: impl Iterator<Item = &'a Backend>) -> Option<V
     Some(json!({
         "image_generation": has(Purpose::Generations),
         "image_edit": has(Purpose::Edits),
+        "mask": takes(Purpose::Edits, "mask"),
         "video_generation": has(Purpose::Videos),
-        "first_frame": takes("first_frame"),
-        "last_frame": takes("last_frame"),
+        "first_frame": takes(Purpose::Videos, "first_frame"),
+        "last_frame": takes(Purpose::Videos, "last_frame"),
     }))
 }
 
@@ -1120,5 +1121,20 @@ mod tests {
         assert_eq!(model["output_modalities"], json!(["image"]));
         assert_eq!(model["capabilities"]["image_generation"], true);
         assert_eq!(model["capabilities"]["image_edit"], false);
+        assert_eq!(model["capabilities"]["mask"], false);
+    }
+
+    #[tokio::test]
+    async fn models_tell_whether_they_take_a_mask() {
+        let without = workflow(&json!({"a": "{{image}}", "text": "{{prompt}}"}));
+        for (edits, takes_one) in [(workflows().edits, true), (without, false)] {
+            let comfy = ComfyMock::start().await;
+            let server = server(comfy.url(), |c| c.backends[0].workflows.edits = edits).await;
+            let models = json(server.get("/v1/models").await, 200).await;
+            let mut models = models["data"].as_array().unwrap().iter();
+            let model = models.find(|m| m["id"] == "model-a").unwrap();
+            assert_eq!(model["capabilities"]["image_edit"], true);
+            assert_eq!(model["capabilities"]["mask"], takes_one);
+        }
     }
 }

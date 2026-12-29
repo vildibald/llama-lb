@@ -393,7 +393,7 @@
                 },
                 "capabilities": {
                   "type": "object",
-                  "description": "What an image or video model can do, as reported by Radiance or WanGP. Absent for text models, and until the engine has reported it."
+                  "description": "What an image or video model can do, as reported by Radiance or WanGP, or as it follows from the workflows for ComfyUI. Absent for text models, and until the engine has reported it."
                 }
               }
             }
