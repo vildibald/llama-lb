@@ -158,6 +158,8 @@ function order(value, { options, empty }, id) {
 /**
  * A form for `item`, or for a new one without it. `fields` have `name`, `label`, `type`, an
  * optional `hint` and the options of their type. `reset(field)` brings back the value of the file.
+ * With `shownIf: {name, value, otherwise}`, a field is only there while the field `name` has this
+ * value, and else counts as `otherwise`.
  */
 export function form({ fields, item, submit, save, cancel, reset }) {
   const general = h("div", {});
@@ -180,6 +182,20 @@ export function form({ fields, item, submit, save, cancel, reset }) {
       field.hint && h("div", { class: "hint" }, field.hint), problem);
     return { field, control, problem, element };
   });
+
+  for (const row of rows.filter(({ field }) => field.shownIf)) {
+    const { name, value, otherwise } = row.field.shownIf;
+    const source = rows.find((other) => other.field.name === name).control;
+    const { get } = row.control;
+    row.control.get = () => (source.get() === value ? get() : otherwise);
+    const sync = () => {
+      row.element.hidden = source.get() !== value;
+      // What nobody sees must not stop the form either.
+      for (const input of row.element.querySelectorAll("input, select, textarea")) input.disabled = row.element.hidden;
+    };
+    source.element.addEventListener("change", sync);
+    sync();
+  }
 
   // A control with `dependsOn` only offers the values of the named control.
   for (const row of rows) {
