@@ -1643,6 +1643,13 @@
                   "null"
                 ],
                 "description": "Id of the account for API keys that name none."
+              },
+              "embedding_model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Makes the embeddings for models that no backend makes them for. Null: requests for those are refused."
               }
             }
           }
@@ -3980,7 +3987,7 @@
         ],
         "operationId": "createEmbedding",
         "summary": "Vectors of texts (OpenAI)",
-        "description": "Needs a backend of the model with `embeddings` in its `api`. Never falls back to another model or OpenRouter, because vectors of different models cannot be compared.",
+        "description": "Goes to a backend of the model with `embeddings` in its `api`. When it is full or down, nothing stands in for it, because vectors of different models cannot be compared. If no backend makes embeddings for the model, or if the model is unknown and the key may use all models, the request goes to `openrouter.embedding_model`, if the key may use OpenRouter.",
         "externalDocs": {
           "description": "OpenAI Embeddings",
           "url": "https://platform.openai.com/docs/api-reference/embeddings"

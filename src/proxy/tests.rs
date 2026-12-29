@@ -6347,6 +6347,133 @@ async fn embeddings_never_come_from_another_model() {
     assert_eq!(cloud.requests().len(), 0);
 }
 
+/// Asks for embeddings, and returns the status and the model that OpenRouter was asked for.
+async fn embeddings_from_openrouter(
+    model: &str,
+    edit: impl FnOnce(&mut Config),
+) -> (u16, Option<Value>) {
+    let (mock, cloud) = (Mock::start().await, Mock::start().await);
+    let (url, cloud_url) = (mock.url(), cloud.url());
+    let server = TestServer::start(|c| {
+        for backend in &mut c.backends {
+            backend.base_url.clone_from(&url);
+        }
+        // Model A has a backend for them, and model B has none.
+        c.backends[0].api = vec![Api::Embeddings];
+        c.openrouter.base_url = format!("{cloud_url}/v1");
+        // It is for chats.
+        c.api_keys[0].openrouter_model = Some("some/chat".into());
+        edit(c);
+    })
+    .await;
+    let response = server.post("/v1/embeddings", &texts(model)).await;
+    let status = response.status().as_u16();
+    let route = response.headers().get("x-llama-lb-route").cloned();
+    response.bytes().await.unwrap();
+    assert_eq!(server.in_flight(), 0);
+    let mut seen = cloud.requests();
+    assert!(seen.len() < 2);
+    let seen = seen.pop();
+    if let Some(seen) = &seen {
+        assert_eq!(route.unwrap(), "openrouter");
+        assert_eq!(seen.path, "/v1/embeddings");
+        assert_eq!(seen.body["input"], json!(["one", "two"]));
+        assert_eq!(mock.requests().len(), 0);
+        let record = server.app.metrics.recent("openrouter:personal").pop();
+        let record = record.unwrap();
+        assert_eq!(record.requested_model, model);
+        assert_eq!(record.sample.prompt_tokens, Some(7));
+    }
+    (status, seen.map(|seen| seen.body["model"].clone()))
+}
+
+#[tokio::test]
+async fn openrouter_makes_embeddings_only_for_models_without_an_own_backend() {
+    let bge = Some(json!("baai/bge-m3"));
+    for model in ["model-b", "text-embedding-3-small"] {
+        let answer = embeddings_from_openrouter(model, |_| {}).await;
+        assert_eq!(answer, (200, bge.clone()), "{model}");
+    }
+    let named = |c: &mut Config| c.openrouter.embedding_model = Some("qwen/other".into());
+    let answer = embeddings_from_openrouter("model-b", named).await;
+    assert_eq!(answer, (200, Some(json!("qwen/other"))));
+
+    // An own backend, also by an alias of the model, and also when it is disabled or down.
+    for model in ["model-a", "default"] {
+        assert_eq!(embeddings_from_openrouter(model, |_| {}).await, (200, None));
+    }
+    let disabled = |c: &mut Config| c.backends[0].enabled = false;
+    let answer = embeddings_from_openrouter("model-a", disabled).await;
+    assert_eq!(answer, (502, None));
+    let dead = dead_url().await;
+    let down = |c: &mut Config| c.backends[0].base_url = dead;
+    let answer = embeddings_from_openrouter("model-a", down).await;
+    assert_eq!(answer, (502, None));
+}
+
+type Edit = fn(&mut Config);
+
+#[tokio::test]
+async fn embeddings_go_to_openrouter_only_if_the_key_may_use_it() {
+    // With the answers for a model without a backend for them, and for an unknown one.
+    let cases: [(&str, Edit, u16, u16); 7] = [
+        (
+            "no model set",
+            |c| c.openrouter.embedding_model = None,
+            502,
+            404,
+        ),
+        ("off", |c| c.routing.openrouter_fallback = false, 502, 404),
+        (
+            "off for the key",
+            |c| c.api_keys[0].openrouter_fallback = false,
+            502,
+            404,
+        ),
+        (
+            "no account",
+            |c| c.openrouter.default_account = None,
+            502,
+            404,
+        ),
+        (
+            "limited key",
+            |c| c.api_keys[0].models = vec!["model-b".into()],
+            200,
+            404,
+        ),
+        (
+            "other key",
+            |c| c.api_keys[0].models = vec!["model-a".into()],
+            404,
+            404,
+        ),
+        ("disabled model", |c| c.models[1].enabled = false, 404, 200),
+    ];
+    for (case, edit, known, unknown) in cases {
+        for (model, expected) in [("model-b", known), ("nope", unknown)] {
+            let (status, asked) = embeddings_from_openrouter(model, edit).await;
+            assert_eq!(status, expected, "{case}, {model}");
+            assert_eq!(asked.is_some(), expected == 200, "{case}, {model}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_error_of_openrouter_for_embeddings_names_the_requested_model() {
+    let (mock, cloud) = (Mock::start().await, Mock::start().await);
+    cloud.status(503);
+    let server = with_embeddings(&mock, &cloud, true).await;
+    let response = server.post("/v1/embeddings", &texts("nope")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["message"], "no backend for nope is available");
+
+    // Requests without a model are still wrong.
+    let response = server.post("/v1/embeddings", &json!({"input": "x"})).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn models_that_only_make_embeddings_are_listed_as_such() {
     let (mock, cloud) = (Mock::start().await, Mock::start().await);

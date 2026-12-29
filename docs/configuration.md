@@ -67,7 +67,7 @@ For Strata, use the canonical Python server and set `base_url` to its root, for 
 
 For llama.cpp, vLLM and SGLang, set `base_url` to the server's root and `engine` to `llamacpp`, `vllm` or `sglang`. Set `slots` to the value of `--parallel` for llama.cpp, and to the number of requests you want at once for vLLM and SGLang. `upstream_model` is the name the server serves the model under. llama-lb asks llama.cpp for the progress of the prompt in OpenAI streams. A model that takes audio or video needs `input`, see [routing.md](routing.md#input-and-output).
 
-<a id="embeddings"></a>**Embeddings** come from a backend with `embeddings` in its `api`, usually an engine of its own with a model for that purpose. `/v1/embeddings` takes a slot and is passed on as it is. A full or broken backend is never replaced by another model or OpenRouter, because vectors of different models cannot be compared; several backends of the same model share the load. For llama.cpp, start `llama-server` with `--embeddings`, and with an `--ubatch-size` as large as the longest text in tokens, because it refuses longer ones:
+<a id="embeddings"></a>**Embeddings** come from a backend with `embeddings` in its `api`, usually an engine of its own with a model for that purpose. `/v1/embeddings` takes a slot and is passed on as it is. A full or broken backend is never replaced by another model or OpenRouter, because vectors of different models cannot be compared; several backends of the same model share the load. If the requested model has no such backend, [OpenRouter](#embeddings-openrouter) makes them. For llama.cpp, start `llama-server` with `--embeddings`, and with an `--ubatch-size` as large as the longest text in tokens, because it refuses longer ones:
 
 ```yaml
 models:
@@ -82,6 +82,8 @@ backends:
 ```
 
 **OpenRouter accounts** have an `id`, `api_key` and `default_model`. `openrouter.default_account` is used by API keys that name none.
+
+<a id="embeddings-openrouter"></a>`openrouter.embedding_model` (default `baai/bge-m3`) makes the [embeddings](#embeddings) for models that have no backend with `embeddings`, not even a disabled one. API keys that may use all models also get them for names that llama-lb does not know, such as `text-embedding-3-small`; the answer names the model that was really used. As for chats, this needs `routing.openrouter_fallback` and the key's `openrouter_fallback`, which are both on by default, so **the texts are sent to OpenRouter and cost money** unless you turn one of them off or set `embedding_model: null`. The key's `openrouter_model` is not used for them. Stored vectors have to be made again when you change this model, or add a backend for a name that OpenRouter served before.
 
 **MCP servers** (`mcp_servers`) have an `id` and a `url`, and optional `api_key`, `allowed_tools`, `timeout_secs` and `enabled`. Models can call their tools, see [mcp-servers.md](mcp-servers.md).
 
