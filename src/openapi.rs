@@ -1143,7 +1143,14 @@ mod tests {
         let names: Vec<&String> = sections.as_object().unwrap().keys().collect();
         assert_eq!(
             names,
-            ["routing", "health", "retention", "clients", "openrouter"]
+            [
+                "routing",
+                "health",
+                "retention",
+                "clients",
+                "web_search",
+                "openrouter"
+            ]
         );
         check_fields(
             "routing",
@@ -1167,6 +1174,8 @@ mod tests {
             &[],
             |_| true,
         );
+        let schema = &sections["web_search"];
+        check_fields("web_search", schema, &config.web_search, &[], |_| true);
         let schema = &sections["openrouter"];
         check_fields(
             "openrouter",

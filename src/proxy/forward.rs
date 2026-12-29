@@ -22,10 +22,10 @@ use super::{
     effort::{self, Effort, Step},
     modality,
     relay::{self, Format},
-    responses, responses_chat, tool_names,
+    responses, responses_chat, tool_names, web_search,
 };
 use crate::{
-    config::{Api, Backend, Engine, Model, Secret},
+    config::{Api, Backend, Engine, Model, Secret, WebSearch},
     db::{Db, NewConversationItem, NewResponse, ResponseState, is_constraint_error, now_ms},
     error::ApiError,
     health,
@@ -304,7 +304,7 @@ struct Admission {
 /// Finds a target that answers. Also returns the slot, and whether to hide the usage and progress events.
 #[allow(clippy::too_many_arguments)]
 async fn generate(
-    app: &App,
+    app: &Arc<App>,
     caller: &Caller,
     endpoint: Endpoint,
     headers: &HeaderMap,
@@ -326,6 +326,7 @@ async fn generate(
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
+    let searches = searches(caller, endpoint, &body);
     let (mut plan, mut chat) = plan_for(caller, model, endpoint, headers, &body, stateful);
     let mut failure = None;
     let mut admission = admission;
@@ -340,7 +341,9 @@ async fn generate(
             };
             (choice.backend.clone(), choice.slot, choice.route)
         };
-        let chat = chat.as_mut().filter(|_| !backend.serves(endpoint.api));
+        let is_translated =
+            !backend.serves(endpoint.api) || (searches && backend.serves(Api::OpenAi));
+        let chat = chat.as_mut().filter(|_| is_translated);
         let is_emulated = chat.is_some();
         let (asked, question) = chat.map_or((endpoint, &mut body), |chat| (CHAT, chat));
         let target = Target::local(&backend, asked);
@@ -372,7 +375,13 @@ async fn generate(
         };
         if is_emulated && let Ok((response, _)) = attempted {
             // Progress and usage chunks do not get through the translation.
-            attempted = responses_chat::from_chat(response, &body)
+            let gateway = Searcher {
+                app: app.clone(),
+                backend: backend.clone(),
+                headers: headers.clone(),
+                config: caller.snapshot.config().web_search.clone(),
+            };
+            attempted = responses_chat::from_chat(response, &body, gateway)
                 .await
                 .map(|response| (response, false));
         }
@@ -415,6 +424,50 @@ async fn generate(
     })
 }
 
+/// Goes on with a response after a web search.
+struct Searcher {
+    app: Arc<App>,
+    /// The one that has the slot.
+    backend: Backend,
+    headers: HeaderMap,
+    config: WebSearch,
+}
+
+impl responses_chat::Gateway for Searcher {
+    async fn ask(&self, mut chat: Map<String, Value>) -> Result<reqwest::Response, SendError> {
+        let target = Target::local(&self.backend, CHAT);
+        let sent = send(&self.app, &target, CHAT, &self.headers, &mut chat).await;
+        sent.map(|(response, _)| response)
+    }
+
+    async fn search(&self, query: &str, domains: &[String]) -> Option<Vec<Value>> {
+        web_search::search(&self.app.http, &self.config, query, domains).await
+    }
+
+    fn max_searches(&self) -> usize {
+        self.config.max_searches as usize
+    }
+}
+
+/// Whether the caller may search the web, or else why not.
+fn may_search(caller: &Caller) -> Result<(), &'static str> {
+    if caller.snapshot.config().web_search.url.is_none() {
+        Err(responses_chat::NO_SEARCH_ENGINE)
+    } else if !caller.key.may_search_web() {
+        Err(responses_chat::NO_SEARCH_ALLOWED)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the gateway takes care of the web searches of a request. Then even backends with a
+/// Responses API of their own get a translated one.
+fn searches(caller: &Caller, endpoint: Endpoint, body: &Map<String, Value>) -> bool {
+    endpoint.kind == EndpointKind::Responses
+        && caller.snapshot.config().web_search.url.is_some()
+        && responses_chat::needs_search(body)
+}
+
 /// Where a request for text may go, and what to ask the backends that have no Responses API.
 fn plan_for<'a>(
     caller: &'a Caller,
@@ -443,7 +496,7 @@ fn plan_for<'a>(
     if endpoint.kind != EndpointKind::Responses {
         return (plan, None);
     }
-    match responses_chat::to_chat(body) {
+    match responses_chat::to_chat(body, may_search(caller)) {
         Ok(chat) => (plan, Some(chat)),
         Err(error) => (plan.without_emulation(error.to_string()), None),
     }

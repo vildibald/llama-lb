@@ -1,0 +1,11 @@
+# Only what differs from the defaults of SearXNG, see https://docs.searxng.org/admin/settings/
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json   # llama-lb needs it
+
+server:
+  # It would refuse llama-lb as a bot. So nobody else should reach this SearXNG.
+  limiter: false

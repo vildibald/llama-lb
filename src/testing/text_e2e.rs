@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    TestServer,
+    SearXng, TestServer,
     e2e::{json, logged},
     eventually,
 };
 use crate::{
-    config::{Api, Engine, Secret},
+    config::{Api, Config, Engine, Secret},
     db::LogEntry,
     health,
 };
@@ -37,6 +37,10 @@ pub struct TextEngine<'a> {
 impl TextEngine<'_> {
     /// llama-lb with the engine as the only backend, of model-a.
     pub async fn server(&self) -> TestServer {
+        self.server_with(|_| {}).await
+    }
+
+    async fn server_with(&self, edit: impl FnOnce(&mut Config)) -> TestServer {
         TestServer::start(|c| {
             c.routing.model_fallback = false;
             c.routing.openrouter_fallback = false;
@@ -52,6 +56,7 @@ impl TextEngine<'_> {
             backend.slots = self.slots;
             backend.upstream_model = Some(self.model.into());
             backend.api_key = Some(Secret::new(self.key));
+            edit(c);
         })
         .await
     }
@@ -232,6 +237,57 @@ pub async fn answers_responses(
     let second = logged(server, last).await;
     check_numbers(&second, has_speeds);
     assert!(second.prompt_tokens > first.prompt_tokens, "{second:?}");
+}
+
+/// Goes on after a web search. If the model can decide on its own to search, it has to do so.
+pub async fn searches_the_web(engine: &TextEngine<'_>, can_decide: bool) {
+    let web = SearXng::start().await;
+    let server = engine
+        .server_with(|c| {
+            c.web_search.url = Some(web.url());
+            c.api_keys[0].web_search = true;
+        })
+        .await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "tools": [{"type": "web_search"}],
+        "input": [
+            {"role": "user", "content": "How warm is it in Rome?"},
+            {
+                "type": "web_search_call", "id": "ws_1", "status": "completed",
+                "action": {"type": "search", "query": "weather in Rome"},
+                "results": [{
+                    "type": "text_result", "url": "https://weather.example/rome",
+                    "title": "Weather in Rome", "snippet": "It is 23 degrees in Rome.",
+                }],
+            },
+        ],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+    }
+    let answer = events(&server, path, &body).await;
+    let last = &answer.last().unwrap()["type"];
+    if !can_decide {
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+        assert_ne!(*last, "response.failed", "{answer:?}");
+        return;
+    }
+    assert_eq!(*last, "response.completed", "{answer:?}");
+    assert!(joined(&answer, "/delta").contains("23"), "{answer:?}");
+
+    body["input"] = json!("Search the web: how warm is it in Paris right now?");
+    let answer = events(&server, path, &body).await;
+    let last = answer.last().unwrap();
+    assert_eq!(last["type"], "response.completed", "{answer:?}");
+    let output = last["response"]["output"].as_array().unwrap();
+    let mut searches = output.iter().filter(|i| i["type"] == "web_search_call");
+    assert_eq!(searches.next().unwrap()["status"], "completed", "{last}");
+    assert!(joined(&answer, "/delta").contains("17"), "{answer:?}");
+    let (query, _) = web.searches().remove(0);
+    assert!(query["q"].contains("Paris"), "{query:?}");
 }
 
 pub async fn counts_tokens_of_responses(server: &TestServer) {

@@ -6,15 +6,19 @@
 
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools that the provider runs, like `web_search` or `file_search`.
+- Tools that the provider runs, like `file_search`. The exception is the [web search](#web-search).
 - Uploaded files (`file_id`), `input_file`, compacted histories and `context_management`.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
 
-A request with one of them goes to a backend with an own Responses API or, except for the last ones, to OpenRouter. If there is none, it gets a 400 that names the field. `truncation`, `service_tier`, `max_tool_calls`, `text.verbosity`, reasoning summaries and encrypted reasoning have no effect.
+A request with one of them goes to a backend with an own Responses API or, except for the last ones, to OpenRouter. If there is none, it gets a 400 that names the field. `truncation`, `service_tier`, `text.verbosity`, reasoning summaries and encrypted reasoning have no effect.
 
 A tool of a namespace is called `namespace__tool` in the chat. A `custom` tool becomes a function with the argument `input`, and its grammar is only a part of the description, so the model may break it. Its input is not streamed piece by piece. The descriptions of namespaces have no effect.
 
 `instructions` and the system messages at the start become one system message. Later ones stay where they are, which the chat templates of some models refuse.
+
+## Web search
+
+llama-lb can run the `web_search` tool of Responses with a SearXNG of yours, also for engines without the tool. It is off by default. See [web-search.md](web-search.md).
 
 ## Stateful emulation
 

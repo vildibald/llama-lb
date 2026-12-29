@@ -1,0 +1,23 @@
+# SearXNG for the web search of llama-lb. Optional, see docs/web-search.md.
+# Needs SEARXNG_SECRET in the .env next to this file.
+services:
+  searxng:
+    image: searxng/searxng:2026.12.29-520f91eae
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:${SEARXNG_PORT:-8888}:8080   # for a llama-lb without a container; not needed otherwise
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?is missing in .env, see docs/web-search.md}
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+      - data:/var/cache/searxng
+    networks:
+      - searxng
+
+networks:
+  searxng:
+    name: searxng   # the compose.yaml of llama-lb joins it under this name
+
+volumes:
+  data:

@@ -18,6 +18,9 @@ impl Config {
         self.check_backends(&mut out);
         self.check_openrouter(&mut out);
         self.check_api_keys(&mut out);
+        if let Some(url) = &self.web_search.url {
+            check_url("web_search.url", url, &mut out);
+        }
         self.check_users(&mut out);
         if let Some(oidc) = &self.oidc {
             oidc.check(self.server.public_url.as_deref(), &mut out);
@@ -74,6 +77,15 @@ impl Config {
                 u64::from(self.retention.responses),
             ),
             ("retention.stats_days", u64::from(self.retention.stats_days)),
+            (
+                "web_search.max_results",
+                u64::from(self.web_search.max_results),
+            ),
+            ("web_search.timeout_secs", self.web_search.timeout_secs),
+            (
+                "web_search.max_searches",
+                u64::from(self.web_search.max_searches),
+            ),
         ];
         for (field, value) in positive {
             if value == 0 {
@@ -454,6 +466,10 @@ mod tests {
             => "server.public_base_path: must start with /";
         zero_interval: |c| c.health.interval_secs = 0
             => "health.interval_secs: must be at least 1";
+        search_without_scheme: |c| c.web_search.url = Some("ftp://10.0.0.5".into())
+            => "web_search.url: must be an http or https URL";
+        no_search_results: |c| c.web_search.max_results = 0
+            => "web_search.max_results: must be at least 1";
         zero_response_retention: |c| c.retention.responses = 0
             => "retention.responses_days: must be at least 1";
         duplicate_model: |c| c.models.push(crate::config::Model { aliases: vec![], ..c.models[0].clone() })

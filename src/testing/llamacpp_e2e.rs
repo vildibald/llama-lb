@@ -16,7 +16,8 @@ use super::{
     text_e2e::{
         TextEngine, answers_messages, answers_responses, chats, check_numbers, completes_texts,
         counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined, question,
-        queues_for_a_slot, reports_progress_if_asked, stops_when_the_client_leaves,
+        queues_for_a_slot, reports_progress_if_asked, searches_the_web,
+        stops_when_the_client_leaves,
     },
 };
 use crate::{auth::api_key, config::Engine};
@@ -210,5 +211,6 @@ async fn llamacpp_e2e() {
         calls_a_tool_in_responses(&server)
     );
     step!("a custom tool made of chats", calls_a_custom_tool(&server));
+    step!("a web search", searches_the_web(&engine, true));
     step!("a wrong key", hides_a_wrong_key(&engine));
 }

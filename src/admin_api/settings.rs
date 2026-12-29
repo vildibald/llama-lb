@@ -17,7 +17,14 @@ use crate::{
     state::App,
 };
 
-const SECTIONS: [&str; 5] = ["routing", "health", "retention", "clients", "openrouter"];
+const SECTIONS: [&str; 6] = [
+    "routing",
+    "health",
+    "retention",
+    "clients",
+    "web_search",
+    "openrouter",
+];
 
 fn section(snapshot: &Snapshot, name: &str) -> Value {
     let config = snapshot.config();
@@ -26,6 +33,7 @@ fn section(snapshot: &Snapshot, name: &str) -> Value {
         "health" => json!(config.health),
         "retention" => json!(config.retention),
         "clients" => json!(config.clients),
+        "web_search" => json!(config.web_search),
         _ => json!(config.openrouter),
     };
     // Accounts have an API of their own.

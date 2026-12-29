@@ -47,6 +47,7 @@ pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListUsersResponse>
                 openrouter_account: limits.openrouter_account,
                 openrouter_model: limits.openrouter_model,
                 openrouter_fallback: limits.openrouter_fallback,
+                web_search: limits.web_search,
                 allow_model_fallback: limits.allow_model_fallback,
                 max_slots: limits.max_slots.map(i64::from),
                 sso: user.is_sso(),
