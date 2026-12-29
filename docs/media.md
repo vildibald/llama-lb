@@ -188,3 +188,14 @@ Load the mask with its alpha channel, and put `SetLatentNoiseMask` between `VAEE
 ```
 
 Here, `10` is `VAEEncode`, and `latent_image` of the sampler becomes `["21", 0]`. `everything.png` is for edits without a mask: put a **completely transparent** PNG of any size into the `input` folder of ComfyUI under this name. Without the default, every edit needs a mask. With an opaque picture, such edits change nothing.
+
+**If the sampler begins with an empty latent**, as in many workflows for Qwen-Image-Edit, where the picture is only an input of the text encoder, a mask is not enough: outside of it, the result would be empty instead of the picture. Encode the picture for the sampler too:
+
+```json
+"11": {"class_type": "ImageScale", "inputs": {"image": ["1", 0], "upscale_method": "lanczos", "crop": "disabled", "width": "{{width=0}}", "height": "{{height=0}}"}},
+"10": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["4", 0]}},
+"12": {"class_type": "RepeatLatentBatch", "inputs": {"samples": ["10", 0], "amount": "{{n}}"}},
+"21": {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["12", 0], "mask": ["20", 0]}}
+```
+
+`1` is `LoadImage` with `{{image}}`, and `4` loads the VAE. This keeps `size` and `n` working, which the empty latent had before. With the default `0`, the picture keeps its size. Leave the inputs of the text encoder as they are and `denoise` at 1. If the workflow crops the picture before this, crop the mask in the same way. Scaling needs nothing, because ComfyUI fits the mask to the latent.
