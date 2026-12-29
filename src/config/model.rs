@@ -546,10 +546,15 @@ const fn yes() -> bool {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "`QEngine` is the name of the product"
+)]
 pub enum Engine {
     Radiance,
     Basalt,
     Strata,
+    QEngine,
     ComfyUi,
     /// `WanGP` with the plugin in `integrations/wan2gp`.
     Wan2gp,
@@ -567,11 +572,17 @@ impl Engine {
         matches!(self, Self::ComfyUi | Self::Wan2gp)
     }
 
+    /// Whether it serves OpenAI's `/v1/completions`.
+    pub const fn has_completions(self) -> bool {
+        !matches!(self, Self::Strata | Self::QEngine)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Radiance => "radiance",
             Self::Basalt => "basalt",
             Self::Strata => "strata",
+            Self::QEngine => "qengine",
             Self::ComfyUi => "comfyui",
             Self::Wan2gp => "wan2gp",
             Self::LlamaCpp => "llamacpp",
@@ -838,6 +849,7 @@ mod tests {
         for (engine, api, serves_comfyui, outputs) in [
             (Engine::Generic, Api::OpenAi, false, vec![Text]),
             (Engine::Strata, Api::OpenAi, false, vec![Text]),
+            (Engine::QEngine, Api::OpenAi, false, vec![Text]),
             (Engine::Basalt, Api::OpenAi, false, vec![Text]),
             (Engine::LlamaCpp, Api::OpenAi, false, vec![Text]),
             (Engine::Vllm, Api::OpenAi, false, vec![Text]),

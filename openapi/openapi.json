@@ -3225,6 +3225,7 @@
           "radiance",
           "basalt",
           "strata",
+          "qengine",
           "comfyui",
           "wan2gp",
           "llamacpp",

@@ -41,7 +41,7 @@ pub fn usable<'a>(
             && !pool.health.is_down()
             && backend.model == model
             && backend.serves(api)
-            && (endpoint != EndpointKind::Completions || backend.engine != Engine::Strata)
+            && (endpoint != EndpointKind::Completions || backend.engine.has_completions())
             && !tried.contains(&backend.id)
     })
 }
@@ -275,36 +275,38 @@ mod tests {
     }
 
     #[test]
-    fn strata_does_not_serve_raw_completions() {
-        let snapshot = snapshot(|c| {
-            for backend in &mut c.backends {
-                backend.engine = Engine::Strata;
-            }
-        });
-        assert!(
-            pick(
-                &snapshot,
-                "model-a",
-                Api::OpenAi,
-                EndpointKind::Completions,
-                &[],
-                claim("laptop", None),
-                &HashMap::new(),
-            )
-            .is_none()
-        );
-        assert!(
-            pick(
-                &snapshot,
-                "model-a",
-                Api::OpenAi,
-                EndpointKind::ChatCompletions,
-                &[],
-                claim("laptop", None),
-                &HashMap::new(),
-            )
-            .is_some()
-        );
+    fn some_engines_do_not_serve_raw_completions() {
+        for engine in [Engine::Strata, Engine::QEngine] {
+            let snapshot = snapshot(|c| {
+                for backend in &mut c.backends {
+                    backend.engine = engine;
+                }
+            });
+            assert!(
+                pick(
+                    &snapshot,
+                    "model-a",
+                    Api::OpenAi,
+                    EndpointKind::Completions,
+                    &[],
+                    claim("laptop", None),
+                    &HashMap::new(),
+                )
+                .is_none()
+            );
+            assert!(
+                pick(
+                    &snapshot,
+                    "model-a",
+                    Api::OpenAi,
+                    EndpointKind::ChatCompletions,
+                    &[],
+                    claim("laptop", None),
+                    &HashMap::new(),
+                )
+                .is_some()
+            );
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ Every backend is tagged with what requests to it may contain (`input`) and what 
 
 | `engine` | `input` | `output` |
 |---|---|---|
-| `strata`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
+| `strata`, `qengine`, `basalt`, `llamacpp`, `vllm`, `sglang`, `generic` | text, image | by `api`: text, and image for `images`, video for `videos` |
 | `radiance`, `wan2gp` | text, image | the same, but image and video for `videos`, see [media.md](media.md#images-from-video-models) |
 | `comfyui` | text, image | image, video; with `workflows`, what they make |
 

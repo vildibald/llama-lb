@@ -8,6 +8,7 @@ mod llamacpp_e2e;
 mod load;
 mod mock;
 mod oidc;
+mod qengine_e2e;
 mod radiance_e2e;
 mod strata_e2e;
 mod text_e2e;

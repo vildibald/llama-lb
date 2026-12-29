@@ -43,7 +43,7 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ## Tests with real engines
 
-`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp`, `test-e2e-radiance`, `test-e2e-basalt`, `test-e2e-strata`, `test-e2e-comfyui` and `test-e2e-wan2gp` run only one of the tests.
+`make test-e2e` starts real engines in containers, one after the other, and sends them requests through llama-lb. It is not part of `make test` or CI. It needs Docker, but no GPU. `make test-e2e-llamacpp`, `test-e2e-radiance`, `test-e2e-basalt`, `test-e2e-strata`, `test-e2e-qengine`, `test-e2e-comfyui` and `test-e2e-wan2gp` run only one of the tests.
 
 ### llama.cpp
 
@@ -73,6 +73,14 @@ Each image takes about 0.5 GB of disk space, and no model is downloaded. After t
 
 - The servers are pinned in `e2e/basalt/Dockerfile` and `e2e/strata/Dockerfile`. After an update, `start.py` next to it may need a change too, because it uses their test code.
 - Tool calls and pictures are not tested.
+
+### QEngine
+
+QEngine needs a GPU too, so `make test-e2e-qengine` runs its real server with the mock engine library of its own tests, whose answers are fixed. It covers chats and messages, the numbers in the request log, waiting for a slot, clients that leave, and that raw completions are not sent to it. Tool calls and pictures are not tested.
+
+The image takes about 0.8 GB of disk space. It downloads the tokenizer and the chat template of a model, about 13 MB, but no weights. After the first run, the test takes less than half a minute.
+
+- The server and the tokenizer are pinned in `e2e/qengine/Dockerfile`, with the versions of the Python packages. After an update, `e2e/qengine/start.py` may need a change too, because it uses QEngine's code.
 
 ### ComfyUI
 
