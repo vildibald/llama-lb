@@ -5,7 +5,7 @@ use std::{io::Cursor, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt};
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use testcontainers::{
@@ -388,11 +388,19 @@ fn workflows() -> Workflows {
     edits["2"] = json!({"class_type": "LoadImageMask", "inputs": {
         "image": mask, "channel": "alpha",
     }});
+    // As in docs/media.md. Without a size, the picture keeps its own.
+    edits["11"] = json!({"class_type": "ImageScale", "inputs": {
+        "image": ["1", 0], "upscale_method": "lanczos", "crop": "disabled",
+        "width": "{{width=0}}", "height": "{{height=0}}",
+    }});
     edits["10"] = json!({"class_type": "VAEEncode", "inputs": {
-        "pixels": ["1", 0], "vae": ["4", 2],
+        "pixels": ["11", 0], "vae": ["4", 2],
+    }});
+    edits["12"] = json!({"class_type": "RepeatLatentBatch", "inputs": {
+        "samples": ["10", 0], "amount": "{{n}}",
     }});
     edits["5"] = json!({"class_type": "SetLatentNoiseMask", "inputs": {
-        "samples": ["10", 0], "mask": ["2", 0],
+        "samples": ["12", 0], "mask": ["2", 0],
     }});
     edits["3"]["inputs"]["denoise"] = json!("{{strength=0.25}}");
 
@@ -442,16 +450,20 @@ fn request(seed: u32) -> Value {
     })
 }
 
-fn decode(answer: &Value) -> Vec<Vec<u8>> {
+fn contents(answer: &Value) -> Vec<Vec<u8>> {
     let pictures = answer["data"].as_array().unwrap().iter();
     pictures
-        .map(|picture| {
-            let picture = STANDARD.decode(picture["b64_json"].as_str().unwrap());
-            let picture = picture.unwrap();
-            check_picture(&picture);
-            picture
-        })
+        .map(|picture| STANDARD.decode(picture["b64_json"].as_str().unwrap()))
+        .map(Result::unwrap)
         .collect()
+}
+
+fn decode(answer: &Value) -> Vec<Vec<u8>> {
+    let pictures = contents(answer);
+    for picture in &pictures {
+        check_picture(picture);
+    }
+    pictures
 }
 
 async fn describes_the_workflows(server: &TestServer) {
@@ -541,27 +553,41 @@ fn differences(picture: &[u8]) -> [f64; 2] {
     [difference(&left, &new_left), difference(&right, &new_right)]
 }
 
-/// Only the transparent part of the mask may change.
+/// Only the transparent part of the mask may change, also with another size and several pictures.
 async fn edits_with_a_mask(server: &TestServer, last: &mut Option<i64>) {
-    let mut form = Form::new()
-        .part("image", Part::bytes(gradient(SIZE)).file_name("start.png"))
-        .part("mask", Part::bytes(mask(false)).file_name("mask.png"));
-    for (name, value) in [
-        ("model", "model-a"),
-        ("prompt", "a lighthouse at sunset"),
-        ("seed", "111"),
-        ("num_inference_steps", "4"),
-        ("strength", "1"),
-    ] {
-        form = form.text(name, value);
+    let (wide, high) = (SIZE * 2, SIZE);
+    let size = format!("{wide}x{high}");
+    let scaled = [("size", size.as_str()), ("n", "2")];
+    for (more, count, expected) in [(&[][..], 1, (SIZE, SIZE)), (&scaled[..], 2, (wide, high))] {
+        let mut form = Form::new()
+            .part("image", Part::bytes(gradient(SIZE)).file_name("start.png"))
+            .part("mask", Part::bytes(mask(false)).file_name("mask.png"));
+        let fields = [
+            ("model", "model-a"),
+            ("prompt", "a lighthouse at sunset"),
+            ("seed", "111"),
+            ("num_inference_steps", "4"),
+            ("strength", "1"),
+        ];
+        for (name, value) in fields.iter().chain(more) {
+            form = form.text((*name).to_owned(), (*value).to_owned());
+        }
+        let request = server.http.post(server.url(EDITS));
+        let answer = request.bearer_auth(KEY).multipart(form).send().await;
+        let edited = contents(&json(answer.unwrap(), 200).await);
+        logged(server, last).await;
+        assert_eq!(edited.len(), count);
+        for picture in edited {
+            let picture = image::load_from_memory(&picture).unwrap();
+            assert_eq!((picture.width(), picture.height()), expected);
+            let mut png = Cursor::new(Vec::new());
+            let picture = picture.resize_exact(SIZE, SIZE, FilterType::Triangle);
+            picture.write_to(&mut png, ImageFormat::Png).unwrap();
+            let [left, right] = differences(&png.into_inner());
+            println!("difference: {left:.1} in the mask, {right:.1} outside");
+            assert!(right < 30.0 && right < left / 2.0, "{left}, {right}");
+        }
     }
-    let request = server.http.post(server.url(EDITS));
-    let answer = request.bearer_auth(KEY).multipart(form).send().await;
-    let edited = decode(&json(answer.unwrap(), 200).await);
-    logged(server, last).await;
-    let [left, right] = differences(&edited[0]);
-    println!("difference: {left:.1} in the mask, {right:.1} outside");
-    assert!(right < 30.0 && right < left / 2.0, "{left}, {right}");
 }
 
 /// Starts a video, and returns its path.
