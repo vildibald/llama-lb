@@ -110,4 +110,4 @@ The UI in `ui/` is plain HTML, CSS and JavaScript modules, without a build step.
 
 ## Releases
 
-Start the workflow **Release** on GitHub with a version such as `0.2.0`, or `0.2.0-rc.1` for a release candidate. It runs the checks, sets the version in `Cargo.toml`, tags it, builds the image for `linux/amd64` and `linux/arm64`, tries each on its own platform, and publishes them to `ghcr.io/vildibald/llama-lb`. Only full releases become `latest`.
+Start the workflow **Release** on GitHub with a version such as `0.2.0`, or `0.2.0-rc.1` for a release candidate. It runs the checks, sets the version in `Cargo.toml`, tags it, builds the image for `linux/amd64` and `linux/arm64`, tries each on its own platform, and publishes them to `ghcr.io/vildibald/llama-lb`. The image of the [sandbox](code-interpreter.md) is published in the same way to `ghcr.io/vildibald/llama-lb-sandbox`. Only full releases become `latest`.
