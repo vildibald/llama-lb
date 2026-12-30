@@ -102,6 +102,11 @@ pub async fn maintain(app: Arc<App>) {
                     Ok(count) => tracing::info!("deleted {count} old vector stores"),
                     Err(error) => tracing::error!("{error:#}"),
                 }
+                match app.db.prune_containers(timestamp).await {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!("deleted {count} old containers"),
+                    Err(error) => tracing::error!("{error:#}"),
+                }
                 match app.db.prune_files(timestamp).await {
                     Ok(0) => {}
                     Ok(count) => tracing::info!("deleted {count} old files"),

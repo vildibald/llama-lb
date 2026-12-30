@@ -93,7 +93,7 @@ struct Model {
     good: Arc<AtomicUsize>,
 }
 
-/// Calls `web_search`, `file_search`, `image_generation` or the tool of an MCP server that the user names if it can,
+/// Calls `web_search`, `file_search`, `image_generation`, `python` or the tool of an MCP server that the user names if it can,
 /// and answers when it has the result. It edits `image_1` if the user says so. Its Responses API does
 /// not know the tools. With `computer`, it looks at the screen, then clicks, and then answers.
 pub struct Searcher {
@@ -131,6 +131,14 @@ impl Searcher {
     }
 }
 
+/// What the user wants to be run, after `run: `.
+fn code_in(content: &Value) -> String {
+    let parts = content.as_array().into_iter().flatten();
+    let mut texts = parts.map(|part| &part["text"]).chain([content]);
+    let code = texts.find_map(|text| Some(text.as_str()?.split_once("run: ")?.1));
+    code.unwrap_or("print 4").to_owned()
+}
+
 async fn complete(State(model): State<Model>, Json(body): Json<Value>) -> Response {
     let last = body["messages"].as_array().unwrap().last().unwrap();
     let tools = body["tools"].as_array().into_iter().flatten();
@@ -138,13 +146,15 @@ async fn complete(State(model): State<Model>, Json(body): Json<Value>) -> Respon
     let wanted = last["content"].as_str().unwrap_or_default();
     let tool = offered.find(|name| {
         let of_server = name.split_once("__").map(|(_, tool)| tool);
-        ["web_search", "file_search", "image_generation"].contains(name)
+        ["web_search", "file_search", "image_generation", "python"].contains(name)
             || of_server.is_some_and(|tool| wanted.contains(tool))
     });
     let arguments = if tool == Some("web_search") {
         json!({"query": "weather in Paris"})
     } else if tool == Some("file_search") {
         json!({"query": "salary"})
+    } else if tool == Some("python") {
+        json!({"code": code_in(&last["content"])})
     } else if tool.is_some_and(|tool| tool.contains("__")) {
         json!({"title": "Rust"})
     } else if last.to_string().contains("image_1") {
@@ -173,7 +183,11 @@ async fn complete(State(model): State<Model>, Json(body): Json<Value>) -> Respon
                 "tool_calls",
             )
         } else {
-            let text = "17 degrees, see https://weather.example/paris and [money.md].";
+            let text = if wanted.contains("/mnt/data/out.txt") {
+                "Here: [out.txt](sandbox:/mnt/data/out.txt)"
+            } else {
+                "17 degrees, see https://weather.example/paris and [money.md]."
+            };
             (json!({"role": "assistant", "content": text}), "stop")
         };
     let is_streamed = body["stream"] == true;

@@ -10,14 +10,14 @@ use axum::{
 };
 
 use super::{
-    ListItemsQuery, comfyui, files,
+    ListItemsQuery, comfyui, containers, files,
     forward::{self, Endpoint},
     mcp, media, vector_stores, videos,
 };
 use crate::{
     api::{
-        Client, ClientPublic, Conversations, DownloadVideoQuery, Files, ListVideosQuery, Responses,
-        Server, VectorStores,
+        Client, ClientPublic, Containers, Conversations, DownloadVideoQuery, Files,
+        ListVideosQuery, Responses, Server, VectorStores,
     },
     config::Api,
     install,
@@ -516,5 +516,72 @@ impl VectorStores for Server {
             Ok(query) => vector_stores::list_batch_files(app, parts.headers, path, query).await,
             Err(rejection) => rejection,
         }
+    }
+}
+
+impl Containers for Server {
+    type Context = Parts;
+
+    async fn list_containers(app: State<Arc<App>>, mut parts: Parts) -> Response {
+        match extract::<Query<ListItemsQuery>>(&app, &mut parts).await {
+            Ok(query) => containers::list(app, parts.headers, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
+    async fn create_container(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
+        containers::create(app, parts.headers, body).await
+    }
+
+    async fn get_container(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
+        containers::get(app, parts.headers, id).await
+    }
+
+    async fn delete_container(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
+        containers::delete(app, parts.headers, id).await
+    }
+
+    async fn list_container_files(
+        app: State<Arc<App>>,
+        mut parts: Parts,
+        id: Path<String>,
+    ) -> Response {
+        match extract::<Query<ListItemsQuery>>(&app, &mut parts).await {
+            Ok(query) => containers::list_files(app, parts.headers, id, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
+    async fn create_container_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        id: Path<String>,
+        body: Body,
+    ) -> Response {
+        containers::create_file(app, parts.headers, id, body).await
+    }
+
+    async fn get_container_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        containers::get_file(app, parts.headers, path).await
+    }
+
+    async fn delete_container_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        containers::delete_file(app, parts.headers, path).await
+    }
+
+    async fn download_container_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        containers::download(app, parts.headers, path).await
     }
 }

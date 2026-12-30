@@ -14,6 +14,9 @@ const MAX_FILE_MB: u32 = 512;
 /// The same as clients can ask for.
 const MAX_CHUNKS: u32 = 50;
 
+/// Less is not enough to start Python with its packages, as the sandbox knows too.
+const MIN_SANDBOX_MB: u32 = 128;
+
 impl Config {
     /// Every problem found, as messages for the operator. Empty when the config is usable.
     pub fn problems(&self) -> Vec<String> {
@@ -27,6 +30,7 @@ impl Config {
         if let Some(url) = &self.web_search.url {
             check_url("web_search.url", url, &mut out);
         }
+        self.check_code_interpreter(&mut out);
         if self.files.max_file_mb > MAX_FILE_MB {
             out.push(format!("files.max_file_mb: must be at most {MAX_FILE_MB}"));
         }
@@ -115,11 +119,40 @@ impl Config {
                 "file_search.max_searches",
                 u64::from(self.file_search.max_searches),
             ),
+            (
+                "code_interpreter.timeout_secs",
+                self.code_interpreter.timeout_secs,
+            ),
+            (
+                "code_interpreter.max_calls",
+                u64::from(self.code_interpreter.max_calls),
+            ),
+            (
+                "code_interpreter.max_containers",
+                u64::from(self.code_interpreter.max_containers),
+            ),
         ];
         for (field, value) in positive {
             if value == 0 {
                 out.push(format!("{field}: must be at least 1"));
             }
+        }
+    }
+
+    fn check_code_interpreter(&self, out: &mut Vec<String>) {
+        let config = &self.code_interpreter;
+        match &config.url {
+            Some(url) if url.starts_with("unix:/") => {}
+            Some(url) if url.starts_with("unix:") => {
+                out.push("code_interpreter.url: the path after unix: must start with /".to_owned());
+            }
+            Some(url) => check_url("code_interpreter.url", url, out),
+            None => {}
+        }
+        if config.max_memory_mb < MIN_SANDBOX_MB {
+            out.push(format!(
+                "code_interpreter.max_memory_mb: must be at least {MIN_SANDBOX_MB}"
+            ));
         }
     }
 
@@ -622,6 +655,18 @@ mod tests {
             => "file_search.max_searches: must be at least 1";
         unnamed_model_for_files: |c| c.file_search.embedding_model = Some(String::new())
             => "file_search.embedding_model: must not be empty";
+        sandbox_without_scheme: |c| c.code_interpreter.url = Some("10.0.0.5:80".into())
+            => "code_interpreter.url: relative URL without a base";
+        relative_socket: |c| c.code_interpreter.url = Some("unix:sandbox.sock".into())
+            => "code_interpreter.url: the path after unix: must start with /";
+        no_time_for_code: |c| c.code_interpreter.timeout_secs = 0
+            => "code_interpreter.timeout_secs: must be at least 1";
+        no_calls_of_code: |c| c.code_interpreter.max_calls = 0
+            => "code_interpreter.max_calls: must be at least 1";
+        no_memory_for_code: |c| c.code_interpreter.max_memory_mb = 100
+            => "code_interpreter.max_memory_mb: must be at least 128";
+        no_containers: |c| c.code_interpreter.max_containers = 0
+            => "code_interpreter.max_containers: must be at least 1";
         no_storage_for_a_key: |c| c.api_keys[0].max_storage_mb = Some(0)
             => "api_keys.laptop.max_storage_mb: must be at least 1";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)

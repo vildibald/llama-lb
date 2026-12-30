@@ -129,6 +129,8 @@ pub struct ListOwnKeysResponse {
     pub web_search: bool,
     /// Whether the key may upload files, and use them in Responses.
     pub files: bool,
+    /// Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers.
+    pub code_interpreter: bool,
     /// How many MiB the files of all own keys may take together; null for an admin, whose keys count alone.
     pub max_storage_mb: Option<i64>,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
@@ -148,6 +150,8 @@ pub struct OwnApiKeyEntry {
     pub web_search: bool,
     /// Whether the key may upload files, and use them in Responses.
     pub files: bool,
+    /// Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers.
+    pub code_interpreter: bool,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
     pub mcp_servers: Vec<String>,
     /// The groups of client routes the key may use; `*` means all. Requests to other routes answer 403. The admin API takes no API keys.
@@ -331,6 +335,8 @@ pub struct ApiKey {
     pub web_search: bool,
     /// Whether the key may upload files, and use them in Responses.
     pub files: bool,
+    /// Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers.
+    pub code_interpreter: bool,
     /// How many MiB the files of the key may take; null means the limit in the settings.
     pub max_storage_mb: Option<i64>,
     /// Bytes that the files of the key take.
@@ -385,6 +391,8 @@ pub struct User {
     pub web_search: bool,
     /// Whether keys of the user may upload files, and use them in Responses.
     pub files: bool,
+    /// Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers.
+    pub code_interpreter: bool,
     /// How many MiB the files of all keys of the user may take; null means the limit in the settings.
     pub max_storage_mb: Option<i64>,
     /// Ids of the MCP servers whose tools the `mcp` tool of Responses may call; `*` means all.
@@ -1271,6 +1279,118 @@ pub fn vector_stores_routes<T: VectorStores>() -> Router<Arc<App>> {
         .route(
             "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
             routing::get(T::list_vector_store_file_batch_files),
+        )
+}
+
+/// Operations of the tag Containers with authentication.
+pub trait Containers: Send + Sync + 'static {
+    /// What the operations need to know of a request besides its parameters.
+    type Context: FromRequestParts<Arc<App>> + Send + 'static;
+
+    /// List containers
+    ///
+    /// `GET /v1/containers`
+    fn list_containers(
+        app: State<Arc<App>>,
+        context: Self::Context,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Create a container
+    ///
+    /// `POST /v1/containers`
+    fn create_container(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get a container
+    ///
+    /// `GET /v1/containers/{id}`
+    fn get_container(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Delete a container
+    ///
+    /// `DELETE /v1/containers/{id}`
+    fn delete_container(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// List the files of a container
+    ///
+    /// `GET /v1/containers/{id}/files`
+    fn list_container_files(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Put a file into a container
+    ///
+    /// `POST /v1/containers/{id}/files`
+    fn create_container_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get a file of a container
+    ///
+    /// `GET /v1/containers/{id}/files/{file_id}`
+    fn get_container_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Delete a file of a container
+    ///
+    /// `DELETE /v1/containers/{id}/files/{file_id}`
+    fn delete_container_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Download a file of a container
+    ///
+    /// `GET /v1/containers/{id}/files/{file_id}/content`
+    fn download_container_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+}
+
+/// The routes of [`Containers`].
+pub fn containers_routes<T: Containers>() -> Router<Arc<App>> {
+    Router::new()
+        .route(
+            "/v1/containers",
+            routing::get(T::list_containers).post(T::create_container),
+        )
+        .route(
+            "/v1/containers/{id}",
+            routing::get(T::get_container).delete(T::delete_container),
+        )
+        .route(
+            "/v1/containers/{id}/files",
+            routing::get(T::list_container_files).post(T::create_container_file),
+        )
+        .route(
+            "/v1/containers/{id}/files/{file_id}",
+            routing::get(T::get_container_file).delete(T::delete_container_file),
+        )
+        .route(
+            "/v1/containers/{id}/files/{file_id}/content",
+            routing::get(T::download_container_file),
         )
 }
 

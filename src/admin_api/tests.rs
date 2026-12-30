@@ -317,6 +317,12 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/settings", json!({"web_search": {"url": "10.0.0.5"}}), 422),
         ("/settings", json!({"web_search": {"max_searches": 0}}), 422),
         ("/settings", json!({"files": {"max_file_mb": 1000}}), 422),
+        ("/settings", json!({"code_interpreter": {"token": 7}}), 400),
+        (
+            "/settings",
+            json!({"code_interpreter": {"url": "unix:a"}}),
+            422,
+        ),
         ("/settings", json!({"security": {}}), 404),
         ("/settings", json!({"openrouter": {"accounts": []}}), 400),
         ("/keys/laptop", json!({"models": ["nope"]}), 404),
@@ -453,6 +459,53 @@ async fn the_web_search_can_be_set_up() {
         .await;
     assert_eq!(status, 204);
     assert_eq!(search().await, before);
+}
+
+#[tokio::test]
+async fn the_sandbox_can_be_set_up_and_its_token_stays_secret() {
+    const TOKEN: &str = "a-token-0123456789";
+    let admin = Admin::start().await;
+    let code = async || admin.get("/settings").await["code_interpreter"].take();
+    let before = code().await;
+    assert_eq!(
+        (&before["url"], &before["token"]),
+        (&Value::Null, &Value::Null)
+    );
+    let url = "unix:/run/sandbox/sandbox.sock";
+    let patch = json!({"code_interpreter": {"url": url, "token": TOKEN}});
+    assert_eq!(admin.patch("/settings", patch).await, 204);
+    let patch = json!({"code_interpreter": {"max_calls": 3}});
+    assert_eq!(admin.patch("/settings", patch).await, 204);
+    let changed = code().await;
+    assert_eq!(changed["token"], "****6789");
+    assert_eq!(
+        (&changed["url"], &changed["max_calls"]),
+        (&json!(url), &json!(3))
+    );
+    let overridden = changed["origin"]["overridden"].as_array().unwrap();
+    assert!(overridden.contains(&json!("token")), "{overridden:?}");
+    let in_use = |admin: &Admin| {
+        let snapshot = admin.server.app.live.snapshot();
+        let token = snapshot.config().code_interpreter.token.clone();
+        token.map(|token| token.expose().to_owned())
+    };
+    assert_eq!(in_use(&admin).as_deref(), Some(TOKEN));
+    for path in ["/settings", "/config/effective", "/config/diff"] {
+        let shown = admin.get(path).await.to_string();
+        assert!(!shown.contains(TOKEN), "{path}");
+    }
+    let stored = admin.server.app.db.stored_config().await.unwrap();
+    assert!(!format!("{stored:?}").contains(TOKEN));
+
+    let reset = "/settings/reset?section=code_interpreter";
+    let (status, _) = admin
+        .post(&format!("{reset}&field=token"), Value::Null)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(in_use(&admin), None);
+    assert_eq!(code().await["max_calls"], 3);
+    assert_eq!(admin.post(reset, Value::Null).await.0, 204);
+    assert_eq!(code().await, before);
 }
 
 #[tokio::test]

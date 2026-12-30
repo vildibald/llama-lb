@@ -6,7 +6,7 @@
 
 Text, pictures, audio, function, `custom` and `namespace` tools, structured output, reasoning and its effort, and log probabilities are translated. These are not:
 
-- Tools that the provider runs, like `code_interpreter`. The exceptions are the [web search](#web-search), the [file search](#file-search), [MCP servers](#mcp-servers) and the [image generation](#image-generation). [Computer use](#computer-use), which the client runs, is translated too.
+- Tools that the provider runs, like `shell`. The exceptions are the [web search](#web-search), the [file search](#file-search), the [code interpreter](#code-interpreter), [MCP servers](#mcp-servers) and the [image generation](#image-generation). [Computer use](#computer-use), which the client runs, is translated too.
 - Compacted histories and `context_management`.
 - Files by address (`file_url`). [Other files](#files) work.
 - `/v1/responses/input_tokens` and `/v1/responses/compact`.
@@ -32,6 +32,10 @@ Clients can upload files and use them in messages, or send files inside of a req
 ## File search
 
 llama-lb can run the `file_search` tool with vector stores of its own, also for engines without the tool. See [file-search.md](file-search.md).
+
+## Code interpreter
+
+llama-lb can run the `code_interpreter` tool in a sandbox of yours, also for engines without the tool. It is off by default. See [code-interpreter.md](code-interpreter.md).
 
 ## Image generation
 
@@ -105,6 +109,7 @@ Checked management appends, item deletion, and metadata updates return a conflic
 - `GET|DELETE /v1/conversations/{conversation_id}/items/{item_id}`
 - `GET|POST /v1/files`, `GET|DELETE /v1/files/{file_id}` and `GET /v1/files/{file_id}/content`, see [files.md](files.md)
 - `/v1/vector_stores` with everything below it, see [file-search.md](file-search.md)
+- `/v1/containers` with everything below it, see [code-interpreter.md](code-interpreter.md)
 
 ## Conversation contracts
 

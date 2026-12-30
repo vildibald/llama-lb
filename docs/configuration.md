@@ -55,6 +55,12 @@ Changes are stored in the database and applied on top of the file, field by fiel
 | `file_search.query_prefix`, `file_search.document_prefix` | empty | what this model wants to have in front of questions and of texts |
 | `file_search.max_results` | 8 | pieces of files that the model gets for one search, at most 50 |
 | `file_search.max_searches` | 10 | searches in files for one response |
+| `code_interpreter.url` | none | address of the sandbox for the [`code_interpreter` tool](code-interpreter.md), like `unix:/run/sandbox/sandbox.sock`; without it, no code runs |
+| `code_interpreter.token` | none | the `SANDBOX_TOKEN` of the sandbox |
+| `code_interpreter.timeout_secs` | 60 | time for one call |
+| `code_interpreter.max_calls` | 20 | calls for one response |
+| `code_interpreter.max_memory_mb` | 1024 | memory that a container may have |
+| `code_interpreter.max_containers` | 4 | containers of one API key at once |
 | `comfyui.allowed_paths` | none | more paths of ComfyUI servers that clients may use, see [media.md](media.md#comfyui-servers); only in the YAML file |
 | `oidc.issuer` | none | address of an OpenID Connect provider for [single sign-on](oidc.md); without `oidc`, users log in with passwords only |
 | `oidc.client_id`, `oidc.client_secret` | required | of the client at the provider |
@@ -93,7 +99,7 @@ backends:
 
 **MCP servers** (`mcp_servers`) have an `id` and a `url`, and optional `api_key`, `allowed_tools`, `timeout_secs` and `enabled`. Models can call their tools, see [mcp-servers.md](mcp-servers.md).
 
-**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `files` (default `false`, also for [vector stores](file-search.md)) and `max_storage_mb` (see [files.md](files.md)), `mcp_servers` (ids of the servers it may use, default none, `["*"]` for all), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
+**API keys** need `id` and `key_sha256`. Optional are `name`, `models` (default `["*"]`), `openrouter_account`, `openrouter_model`, `openrouter_fallback`, `web_search` (default `false`, see [web-search.md](web-search.md)), `files` (default `false`, also for [vector stores](file-search.md)) and `max_storage_mb` (see [files.md](files.md)), `code_interpreter` (default `false`, see [code-interpreter.md](code-interpreter.md)), `mcp_servers` (ids of the servers it may use, default none, `["*"]` for all), `allow_model_fallback`, `enabled`, `max_slots`, `scopes` and `expires_at`. `max_slots` caps how many local slots the key may hold at once; unset means no limit. Requests over the limit wait like requests for a full backend, then fall through to OpenRouter or are refused.
 
 `expires_at` is a time in Unix milliseconds from when on the key is refused with 401; unset means never. Requests that are already running are not cut off. `scopes` lists the routes the key may use, and other routes answer 403. The default `["*"]` allows all, an empty list none:
 

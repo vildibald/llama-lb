@@ -3,6 +3,7 @@
 mod api;
 mod attachments;
 pub mod comfyui;
+mod containers;
 pub mod effort;
 mod embed;
 mod files;
@@ -18,6 +19,7 @@ mod pictures;
 mod relay;
 mod responses;
 mod responses_chat;
+mod sandbox;
 mod stills;
 #[cfg(test)]
 mod tests;
@@ -47,8 +49,8 @@ use serde_json::{Map, Value, json};
 use self::forward::new_id;
 use crate::{
     api::{
-        Server, client_public_routes, client_routes, conversations_routes, files_routes,
-        responses_routes, vector_stores_routes,
+        Server, client_public_routes, client_routes, containers_routes, conversations_routes,
+        files_routes, responses_routes, vector_stores_routes,
     },
     config::{Api, Scope},
     db::{
@@ -66,6 +68,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(responses_routes::<Server>())
         .merge(conversations_routes::<Server>())
         .merge(files_routes::<Server>())
+        .merge(containers_routes::<Server>())
         .merge(vector_stores_routes::<Server>())
         .merge(comfyui::more_routes())
 }

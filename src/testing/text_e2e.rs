@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    KEY, McpStandIn, Mock, SearXng, TestServer,
+    KEY, McpStandIn, Mock, SANDBOX_TOKEN, SandboxMock, SearXng, TestServer,
     e2e::{json, logged},
     eventually,
     files::pdf,
@@ -390,6 +390,58 @@ pub async fn searches_files(engine: &TextEngine<'_>, can_decide: bool) {
     let search = searches.next().unwrap();
     assert_eq!(search["results"][0]["filename"], "pay.md", "{last}");
     assert!(joined(&answer, "/delta").contains("15"), "{answer:?}");
+}
+
+/// Goes on after code that ran. If the model can decide on its own to run some, it has to do so. The
+/// sandbox is a stand-in.
+pub async fn runs_code(engine: &TextEngine<'_>, can_decide: bool) {
+    let sandbox = SandboxMock::start().await;
+    sandbox.answer("7006652");
+    let server = engine
+        .server_with(|c| {
+            c.code_interpreter.url = Some(sandbox.url());
+            c.code_interpreter.token = Some(Secret::new(SANDBOX_TOKEN));
+            c.api_keys[0].code_interpreter = true;
+        })
+        .await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "tools": [{"type": "code_interpreter", "container": {"type": "auto"}}],
+        "input": [
+            {"role": "user", "content": "How many lines does the file have? Use Python."},
+            {
+                "type": "code_interpreter_call", "id": "ci_1", "status": "completed",
+                "container_id": "cntr_1", "code": "print(len(open('/mnt/data/a.txt').readlines()))",
+                "outputs": [{"type": "logs", "logs": "4321\n"}],
+            },
+        ],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+    }
+    let answer = events(&server, path, &body).await;
+    let last = &answer.last().unwrap()["type"];
+    if !can_decide {
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+        assert_ne!(*last, "response.failed", "{answer:?}");
+        return;
+    }
+    assert_eq!(*last, "response.completed", "{answer:?}");
+    let digits = |answer: &[Value]| joined(answer, "/delta").replace([',', ' '], "");
+    assert!(digits(&answer).contains("4321"), "{answer:?}");
+
+    body["input"] = json!("Use Python to calculate 1234 * 5678.");
+    let answer = events(&server, path, &body).await;
+    let last = answer.last().unwrap();
+    assert_eq!(last["type"], "response.completed", "{answer:?}");
+    let output = last["response"]["output"].as_array().unwrap();
+    let call = output.iter().find(|i| i["type"] == "code_interpreter_call");
+    let call = call.unwrap_or_else(|| panic!("no call in {last}"));
+    assert_eq!(call["status"], "completed", "{last}");
+    assert!(sandbox.codes()[0].contains("1234"), "{last}");
+    assert!(digits(&answer).contains("7006652"), "{answer:?}");
 }
 
 /// Goes on after a call of an MCP server. If the model can decide on its own to call a tool, it has to

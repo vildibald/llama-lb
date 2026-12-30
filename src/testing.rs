@@ -13,6 +13,7 @@ mod mock;
 mod oidc;
 mod qengine_e2e;
 mod radiance_e2e;
+mod sandbox;
 mod searxng;
 mod strata_e2e;
 mod text_e2e;
@@ -41,6 +42,7 @@ pub use embedder::Embedder;
 pub use mcp::McpStandIn;
 pub use mock::{Mock, PICTURE};
 pub use oidc::OidcMock;
+pub use sandbox::{PLOT, SANDBOX_TOKEN, SandboxMock};
 pub use searxng::{SearXng, Searcher};
 pub use wan2gp::Wan2gpMock;
 

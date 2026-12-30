@@ -6,7 +6,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, header},
+    http::{HeaderMap, HeaderName, HeaderValue, header},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use crate::{
 
 const MIB: usize = 1 << 20;
 /// For the other fields of a form.
-const FORM_BYTES: usize = MIB;
+pub(super) const FORM_BYTES: usize = MIB;
 const MAX_NAME: usize = 255;
 const PURPOSES: [&str; 6] = [
     "assistants",
@@ -255,7 +255,6 @@ pub async fn delete(app: State<Arc<App>>, headers: HeaderMap, Path(id): Path<Str
     respond(delete.await)
 }
 
-/// Never as what it is: the admin UI has the same origin, so a page could work with it there.
 pub async fn download(
     app: State<Arc<App>>,
     headers: HeaderMap,
@@ -266,21 +265,25 @@ pub async fn download(
         let gone = || ApiError::FileNotFound(id.clone());
         let file = find(&app, &caller, &id).await?.ok_or_else(gone)?;
         let data = content(&app, &file).await?.ok_or_else(gone)?;
-        let headers = [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            ),
-            (header::CONTENT_DISPOSITION, attachment(&file.name)),
-            (
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("private")),
-        ];
-        Ok((headers, data))
+        Ok((download_headers(&file.name), data))
     };
     respond(download.await)
+}
+
+/// Never as what it is: the admin UI has the same origin, so a page could work with it there.
+pub(super) fn download_headers(name: &str) -> [(HeaderName, HeaderValue); 4] {
+    [
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        ),
+        (header::CONTENT_DISPOSITION, attachment(name)),
+        (
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ),
+        (header::CACHE_CONTROL, HeaderValue::from_static("private")),
+    ]
 }
 
 fn attachment(name: &str) -> HeaderValue {

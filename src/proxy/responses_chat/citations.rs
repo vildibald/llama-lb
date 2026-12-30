@@ -7,9 +7,24 @@ use super::file_search;
 /// Something that a search found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    Page { url: String, title: String },
-    File { id: String, name: String },
+    Page {
+        url: String,
+        title: String,
+    },
+    File {
+        id: String,
+        name: String,
+    },
+    /// Something that code in a container has written, with its path in `/mnt/data`.
+    Made {
+        container: String,
+        id: String,
+        path: String,
+    },
 }
+
+/// Where models link to files in containers.
+const SANDBOX: &str = "sandbox:/mnt/data/";
 
 /// What an item has found, if it is a search.
 pub fn sources(item: &Value) -> Vec<Source> {
@@ -31,8 +46,9 @@ pub fn sources(item: &Value) -> Vec<Source> {
 }
 
 /// The annotations for a text, in its order. Their places count characters. Those of pages cover a
-/// whole Markdown link, and those of files are where the name in brackets begins.
-pub fn citations(text: &str, sources: &[Source]) -> Vec<Value> {
+/// whole Markdown link, those of files are where the name in brackets begins, and those of files in
+/// containers cover the address. What the text has to give but does not mention comes at its end.
+pub fn citations(text: &str, sources: &[Source], given: &[Source]) -> Vec<Value> {
     let mut found: Vec<(usize, usize, &Source)> = Vec::new();
     for source in sources {
         let places = match source {
@@ -42,12 +58,18 @@ pub fn citations(text: &str, sources: &[Source]) -> Vec<Value> {
                 let places = text.match_indices(&name);
                 places.map(|(at, name)| (at, at + name.len())).collect()
             }
+            Source::Made { path, .. } => written(text, path),
         };
         for (start, end) in places {
             // Several searches can find the same page.
             if !found.iter().any(|(other, _, _)| *other == start) {
                 found.push((start, end, source));
             }
+        }
+    }
+    for source in given {
+        if !found.iter().any(|(_, _, other)| *other == source) {
+            found.push((text.len(), text.len(), source));
         }
     }
     found.sort_by_key(|(start, _, _)| *start);
@@ -59,6 +81,15 @@ pub fn citations(text: &str, sources: &[Source]) -> Vec<Value> {
         }),
         Source::File { id, name } => json!({
             "type": "file_citation", "index": place(start), "file_id": id, "filename": name,
+        }),
+        Source::Made {
+            container,
+            id,
+            path,
+        } => json!({
+            "type": "container_file_citation", "start_index": place(start),
+            "end_index": place(end), "container_id": container, "file_id": id,
+            "filename": path.rsplit('/').next(),
         }),
     };
     found.into_iter().map(annotation).collect()
@@ -79,6 +110,21 @@ fn links(text: &str, url: &str) -> Vec<(usize, usize)> {
         ends_there(&text[end..]).then(|| link_around(text, start, end))
     });
     places.collect()
+}
+
+/// The places of the address of a file in a container. Some models encode it.
+fn written(text: &str, path: &str) -> Vec<(usize, usize)> {
+    let mut places = Vec::new();
+    for path in [path.to_owned(), path.replace(' ', "%20")] {
+        let address = format!("{SANDBOX}{path}");
+        for (start, address) in text.match_indices(&address) {
+            let end = start + address.len();
+            if ends_there(&text[end..]) && !places.contains(&(start, end)) {
+                places.push((start, end));
+            }
+        }
+    }
+    places
 }
 
 /// Whether an address in front of this text is complete, and not the beginning of another one.

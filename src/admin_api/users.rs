@@ -49,6 +49,7 @@ pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListUsersResponse>
                 openrouter_fallback: limits.openrouter_fallback,
                 web_search: limits.web_search,
                 files: limits.files,
+                code_interpreter: limits.code_interpreter,
                 max_storage_mb: limits.max_storage_mb.map(i64::from),
                 mcp_servers: limits.mcp_servers,
                 allow_model_fallback: limits.allow_model_fallback,

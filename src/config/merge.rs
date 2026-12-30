@@ -8,7 +8,9 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{ApiKey, Backend, Config, McpServer, Model, OpenRouterAccount, Secret, User};
+use super::{
+    ApiKey, Backend, CodeInterpreter, Config, McpServer, Model, OpenRouterAccount, Secret, User,
+};
 use crate::{
     crypto::Keys,
     db::{ApiKeyRow, Kind, Override, Patch, Stored, UserRow},
@@ -55,6 +57,7 @@ pub fn merge(file: &Config, stored: &Stored, keys: &Keys) -> Result<Merged, Vec<
     merger.section("web_search", &mut config.web_search);
     merger.section("files", &mut config.files);
     merger.section("file_search", &mut config.file_search);
+    merger.code_interpreter(&mut config.code_interpreter);
     // Accounts are entities of their own, so the section's patch never contains them.
     merger.section("openrouter", &mut config.openrouter);
     config.openrouter.accounts = merger.entities(&file.openrouter.accounts);
@@ -328,6 +331,28 @@ impl Merger<'_> {
             && let Some(merged) = self.overlay_value(name, to_object(section), patch)
         {
             *section = merged;
+        }
+    }
+
+    /// The only section with a secret, which is stored like those of entities.
+    fn code_interpreter(&mut self, section: &mut CodeInterpreter) {
+        const NAME: &str = "code_interpreter";
+        let mut rows = self.overrides.iter();
+        let row = rows.find(|row| row.is(Kind::Settings) && row.id == NAME);
+        let mut token = section.token.take();
+        let stored = row.and_then(|row| row.secret_enc.as_ref());
+        let is_stored = stored.is_some();
+        if let Some(data) = stored {
+            match self.keys.decrypt(&secret_owner(Kind::Settings, NAME), data) {
+                Ok(stored) => token = Some(stored),
+                Err(error) => self.problems.push(format!("{NAME}: {error}")),
+            }
+        }
+        self.section(NAME, section);
+        section.token = token.filter(|token| !token.expose().is_empty());
+        let key = (Kind::Settings, NAME.to_owned());
+        if let Some(origin) = self.origins.entities.get_mut(&key).filter(|_| is_stored) {
+            origin.overridden.insert("token".to_owned());
         }
     }
 

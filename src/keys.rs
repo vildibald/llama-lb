@@ -214,7 +214,7 @@ fn owner(stored: &Stored, id: i64) -> Result<User, ChangeError> {
 }
 
 /// What users may set for their own keys. The rest, which decides about costs, is up to admins.
-const OWN_FIELDS: [&str; 11] = [
+const OWN_FIELDS: [&str; 12] = [
     "name",
     "models",
     "max_slots",
@@ -222,6 +222,7 @@ const OWN_FIELDS: [&str; 11] = [
     "openrouter_fallback",
     "web_search",
     "files",
+    "code_interpreter",
     "mcp_servers",
     "scopes",
     "expires_at",

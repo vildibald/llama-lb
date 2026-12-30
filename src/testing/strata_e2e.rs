@@ -16,7 +16,7 @@ use super::{
     text_e2e::{
         TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats,
         hides_a_wrong_key, is_healthy, is_up, makes_pictures, question, queues_for_a_slot,
-        reads_files, reports_progress_if_asked, searches_files, searches_the_web,
+        reads_files, reports_progress_if_asked, runs_code, searches_files, searches_the_web,
         stops_when_the_client_leaves, uses_a_computer,
     },
 };
@@ -102,6 +102,7 @@ async fn strata_e2e() {
     // From here on, the steps do not look at the log.
     step!("a web search", searches_the_web(&engine, false));
     step!("a file search", searches_files(&engine, false));
+    step!("code in a sandbox", runs_code(&engine, false));
     step!("a file", reads_files(&engine, ""));
     step!("a tool of an MCP server", calls_mcp_servers(&engine, false));
     step!("a computer", uses_a_computer(&engine, false));

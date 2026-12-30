@@ -72,6 +72,18 @@ const sections = (accounts, models) => [
     ],
   },
   {
+    id: "code_interpreter",
+    title: "Code",
+    fields: [
+      { name: "url", label: "Address of the sandbox", type: "text", placeholder: "unix:/run/sandbox/sandbox.sock", hint: "Python of models runs there. Only API keys with code may use it. Empty: no code runs." },
+      { name: "token", label: "Token", type: "secret", hint: "What the sandbox has as SANDBOX_TOKEN." },
+      { name: "timeout_secs", label: "Seconds for one call", type: "number", min: 1 },
+      { name: "max_calls", label: "Calls for one response", type: "number", min: 1 },
+      { name: "max_memory_mb", label: "Memory of a container in MiB", type: "number", min: 128, hint: "At most. The sandbox has a limit of its own, SANDBOX_MAX_MEMORY_MB." },
+      { name: "max_containers", label: "Containers of an API key at once", type: "number", min: 1, hint: "More end the one that was not used for the longest time, unless a client has made it." },
+    ],
+  },
+  {
     id: "openrouter",
     title: "OpenRouter",
     fields: [

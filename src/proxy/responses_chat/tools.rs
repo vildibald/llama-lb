@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::{
+    code::{self, PYTHON},
     computer::{self, COMPUTER},
     file_search::{self, FILE_SEARCH},
     images::{self, IMAGE_GENERATION},
@@ -43,6 +44,8 @@ pub fn hosted(tool: &Value) -> Option<&'static str> {
         Some(COMPUTER)
     } else if file_search::is_tool(tool) {
         Some(FILE_SEARCH)
+    } else if code::is_tool(tool) {
+        Some(PYTHON)
     } else {
         None
     }
@@ -55,6 +58,7 @@ pub struct Hosted {
     pub image: std::result::Result<(), String>,
     pub mcp: std::result::Result<(), String>,
     pub files: std::result::Result<(), String>,
+    pub code: std::result::Result<(), String>,
 }
 
 impl Hosted {
@@ -64,6 +68,7 @@ impl Hosted {
         image: Ok(()),
         mcp: Ok(()),
         files: Ok(()),
+        code: Ok(()),
     };
 }
 
@@ -75,6 +80,7 @@ pub enum ToolKind {
     /// Runs here and not at the client, as do the next ones.
     WebSearch,
     FileSearch,
+    Code,
     Image,
     /// Of the server that is its namespace. Calls that need an approval end the response.
     Mcp {
@@ -178,6 +184,11 @@ pub fn functions(request: &Map<String, Value>, hosted: &Hosted) -> Result<Functi
             found.files = file_search::Options::read(tool, &at)?;
             let function = file_search::function();
             found.add_hosted(FILE_SEARCH, ToolKind::FileSearch, function, &at)?;
+        } else if code::is_tool(tool) {
+            if let Err(why) = &hosted.code {
+                return unsupported(format!("`{at}`: {why}"));
+            }
+            found.add_hosted(PYTHON, ToolKind::Code, code::function(), &at)?;
         } else if images::is_tool(tool) {
             if let Err(why) = &hosted.image {
                 return unsupported(format!("`{at}`: {why}"));

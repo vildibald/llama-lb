@@ -29,6 +29,8 @@ A request with `store: true` is stored with the whole file, see [responses.md](r
        {"type": "input_file", "file_id": "file-..."}, {"type": "input_text", "text": "Summarize this."}]}]}'
    ```
 
+If the model may [run code](code-interpreter.md), it can also work with the files themselves, and with those that have no text.
+
 Pictures can be uploaded too, and used with their `file_id` in an `input_image` or a `computer_screenshot`. They have to be PNG, JPEG, WebP or GIF.
 
 - **Routes:** `POST` and `GET /v1/files`, `GET` and `DELETE /v1/files/{id}`, and `GET /v1/files/{id}/content`. They need the [scope](configuration.md) `responses` as well. OpenAI's libraries work with them, but not uploads in parts (`/v1/uploads`).

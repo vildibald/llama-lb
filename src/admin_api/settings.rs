@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use super::AdminError;
+use super::{AdminError, entities::sealed};
 use crate::{
     api::ResetSettingsQuery,
     db::{Change, Kind, Override, Patch, Stored},
@@ -17,7 +17,7 @@ use crate::{
     state::App,
 };
 
-const SECTIONS: [&str; 8] = [
+const SECTIONS: [&str; 9] = [
     "routing",
     "health",
     "retention",
@@ -25,8 +25,12 @@ const SECTIONS: [&str; 8] = [
     "web_search",
     "files",
     "file_search",
+    "code_interpreter",
     "openrouter",
 ];
+
+/// The section with a secret.
+const CODE_INTERPRETER: &str = "code_interpreter";
 
 fn section(snapshot: &Snapshot, name: &str) -> Value {
     let config = snapshot.config();
@@ -38,6 +42,7 @@ fn section(snapshot: &Snapshot, name: &str) -> Value {
         "web_search" => json!(config.web_search),
         "files" => json!(config.files),
         "file_search" => json!(config.file_search),
+        CODE_INTERPRETER => json!(config.code_interpreter),
         _ => json!(config.openrouter),
     };
     // Accounts have an API of their own.
@@ -68,13 +73,24 @@ pub async fn update(
             let mut changes = Vec::new();
             for (name, fields) in sections {
                 let mut row = row(stored, &name)?;
-                let Value::Object(fields) = fields else {
+                let Value::Object(mut fields) = fields else {
                     return Err(ChangeError::BadRequest(format!("{name} must be an object")));
                 };
                 if name == "openrouter" && fields.contains_key("accounts") {
                     return Err(ChangeError::BadRequest(
                         "accounts are changed on their own".to_owned(),
                     ));
+                }
+                if name == CODE_INTERPRETER
+                    && let Some(token) = fields.shift_remove("token")
+                {
+                    row.secret_enc = Some(sealed(
+                        &app.live.keys,
+                        Kind::Settings,
+                        &row,
+                        "token",
+                        token,
+                    )?);
                 }
                 row.patch.extend(fields);
                 changes.push(Change::Put(row));
@@ -93,10 +109,16 @@ pub async fn reset(
         .change_with(|_, stored| {
             let mut row = row(stored, &reset.section)?;
             match reset.field {
+                Some(field) if reset.section == CODE_INTERPRETER && field == "token" => {
+                    row.secret_enc = None;
+                }
                 Some(field) => {
                     row.patch.shift_remove(&field);
                 }
-                None => row.patch = Patch::new(),
+                None => {
+                    row.patch = Patch::new();
+                    row.secret_enc = None;
+                }
             }
             Ok(vec![Change::Put(row)])
         })

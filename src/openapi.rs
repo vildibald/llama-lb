@@ -325,6 +325,35 @@ mod tests {
         ("get", "/v1/files/{id}", &[("id", "path", true)]),
         ("delete", "/v1/files/{id}", &[("id", "path", true)]),
         ("get", "/v1/files/{id}/content", &[("id", "path", true)]),
+        ("get", "/v1/containers", PAGINATION_PARAMS),
+        ("get", "/v1/containers/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/containers/{id}", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/containers/{id}/files",
+            &[
+                ("id", "path", true),
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+            ],
+        ),
+        ("post", "/v1/containers/{id}/files", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/containers/{id}/files/{file_id}",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "delete",
+            "/v1/containers/{id}/files/{file_id}",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/containers/{id}/files/{file_id}/content",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
         ("get", "/v1/vector_stores", PAGINATION_PARAMS),
         ("get", "/v1/vector_stores/{id}", &[("id", "path", true)]),
         ("post", "/v1/vector_stores/{id}", &[("id", "path", true)]),
@@ -1014,51 +1043,63 @@ mod tests {
         }
     }
 
+    /// Operations that need the database.
+    const WITH_STORAGE: &[(&str, &str)] = &[
+        ("/v1/responses/{id}", "get"),
+        ("/v1/responses/{id}", "delete"),
+        ("/v1/responses/{id}/cancel", "post"),
+        ("/v1/conversations", "post"),
+        ("/v1/conversations", "get"),
+        ("/v1/conversations/{id}", "get"),
+        ("/v1/conversations/{id}", "post"),
+        ("/v1/conversations/{id}", "delete"),
+        ("/v1/conversations/{id}/items", "get"),
+        ("/v1/conversations/{id}/items", "post"),
+        ("/v1/conversations/{id}/items/{item_id}", "get"),
+        ("/v1/conversations/{id}/items/{item_id}", "delete"),
+        ("/v1/files", "get"),
+        ("/v1/files", "post"),
+        ("/v1/files/{id}", "get"),
+        ("/v1/files/{id}", "delete"),
+        ("/v1/files/{id}/content", "get"),
+        ("/v1/containers", "get"),
+        ("/v1/containers", "post"),
+        ("/v1/containers/{id}", "get"),
+        ("/v1/containers/{id}", "delete"),
+        ("/v1/containers/{id}/files", "get"),
+        ("/v1/containers/{id}/files", "post"),
+        ("/v1/containers/{id}/files/{file_id}", "get"),
+        ("/v1/containers/{id}/files/{file_id}", "delete"),
+        ("/v1/containers/{id}/files/{file_id}/content", "get"),
+        ("/v1/vector_stores", "get"),
+        ("/v1/vector_stores", "post"),
+        ("/v1/vector_stores/{id}", "get"),
+        ("/v1/vector_stores/{id}", "post"),
+        ("/v1/vector_stores/{id}", "delete"),
+        ("/v1/vector_stores/{id}/search", "post"),
+        ("/v1/vector_stores/{id}/files", "get"),
+        ("/v1/vector_stores/{id}/files", "post"),
+        ("/v1/vector_stores/{id}/files/{file_id}", "get"),
+        ("/v1/vector_stores/{id}/files/{file_id}", "post"),
+        ("/v1/vector_stores/{id}/files/{file_id}", "delete"),
+        ("/v1/vector_stores/{id}/files/{file_id}/content", "get"),
+        ("/v1/vector_stores/{id}/file_batches", "post"),
+        ("/v1/vector_stores/{id}/file_batches/{batch_id}", "get"),
+        (
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel",
+            "post",
+        ),
+        (
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
+            "get",
+        ),
+    ];
+
     fn check_management_errors(paths: &serde_json::Map<String, Value>) {
         // Every stored-state operation maps a database error through
         // `internal()` to 502; the body-taking ones also return 400 and
         // 413 from `read_body` and validation.
-        for (path, method) in [
-            ("/v1/responses/{id}", "get"),
-            ("/v1/responses/{id}", "delete"),
-            ("/v1/responses/{id}/cancel", "post"),
-            ("/v1/conversations", "post"),
-            ("/v1/conversations", "get"),
-            ("/v1/conversations/{id}", "get"),
-            ("/v1/conversations/{id}", "post"),
-            ("/v1/conversations/{id}", "delete"),
-            ("/v1/conversations/{id}/items", "get"),
-            ("/v1/conversations/{id}/items", "post"),
-            ("/v1/conversations/{id}/items/{item_id}", "get"),
-            ("/v1/conversations/{id}/items/{item_id}", "delete"),
-            ("/v1/files", "get"),
-            ("/v1/files", "post"),
-            ("/v1/files/{id}", "get"),
-            ("/v1/files/{id}", "delete"),
-            ("/v1/files/{id}/content", "get"),
-            ("/v1/vector_stores", "get"),
-            ("/v1/vector_stores", "post"),
-            ("/v1/vector_stores/{id}", "get"),
-            ("/v1/vector_stores/{id}", "post"),
-            ("/v1/vector_stores/{id}", "delete"),
-            ("/v1/vector_stores/{id}/search", "post"),
-            ("/v1/vector_stores/{id}/files", "get"),
-            ("/v1/vector_stores/{id}/files", "post"),
-            ("/v1/vector_stores/{id}/files/{file_id}", "get"),
-            ("/v1/vector_stores/{id}/files/{file_id}", "post"),
-            ("/v1/vector_stores/{id}/files/{file_id}", "delete"),
-            ("/v1/vector_stores/{id}/files/{file_id}/content", "get"),
-            ("/v1/vector_stores/{id}/file_batches", "post"),
-            ("/v1/vector_stores/{id}/file_batches/{batch_id}", "get"),
-            (
-                "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel",
-                "post",
-            ),
-            (
-                "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
-                "get",
-            ),
-        ] {
+        for &(path, method) in WITH_STORAGE {
             assert_eq!(
                 paths[path][method]["responses"]["502"]["$ref"],
                 "#/components/responses/ClientBadGateway",
@@ -1070,6 +1111,8 @@ mod tests {
             ("/v1/conversations/{id}", "post"),
             ("/v1/conversations/{id}/items", "post"),
             ("/v1/files", "post"),
+            ("/v1/containers", "post"),
+            ("/v1/containers/{id}/files", "post"),
             ("/v1/vector_stores", "post"),
             ("/v1/vector_stores/{id}", "post"),
             ("/v1/vector_stores/{id}/search", "post"),
@@ -1284,6 +1327,7 @@ mod tests {
                 "web_search",
                 "files",
                 "file_search",
+                "code_interpreter",
                 "openrouter"
             ]
         );
@@ -1309,6 +1353,9 @@ mod tests {
         check_fields("files", &sections["files"], &config.files, &[], |_| true);
         let schema = &sections["file_search"];
         check_fields("file_search", schema, &config.file_search, &[], |_| true);
+        let schema = &sections["code_interpreter"];
+        let section = &config.code_interpreter;
+        check_fields("code_interpreter", schema, section, &[], |_| true);
         let schema = &sections["openrouter"];
         check_fields(
             "openrouter",

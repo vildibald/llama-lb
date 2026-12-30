@@ -39,6 +39,8 @@ pub struct Config {
     pub files: Files,
     #[serde(default)]
     pub file_search: FileSearch,
+    #[serde(default)]
+    pub code_interpreter: CodeInterpreter,
     /// Servers whose tools the `mcp` tool of Responses may call.
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
@@ -360,6 +362,37 @@ impl Default for FileSearch {
             document_prefix: String::new(),
             max_results: 8,
             max_searches: 10,
+        }
+    }
+}
+
+/// The sandbox for the `code_interpreter` tool of Responses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CodeInterpreter {
+    /// Address of the sandbox, or `unix:` with the path of its socket; unset means that no code runs.
+    pub url: Option<String>,
+    /// What the sandbox has as `SANDBOX_TOKEN`.
+    pub token: Option<Secret>,
+    /// How long one call may take.
+    pub timeout_secs: u64,
+    /// How many calls one response may take.
+    pub max_calls: u32,
+    /// How much memory a container may have.
+    pub max_memory_mb: u32,
+    /// How many containers an API key may have at once.
+    pub max_containers: u32,
+}
+
+impl Default for CodeInterpreter {
+    fn default() -> Self {
+        Self {
+            url: None,
+            token: None,
+            timeout_secs: 60,
+            max_calls: 20,
+            max_memory_mb: 1024,
+            max_containers: 4,
         }
     }
 }
@@ -824,6 +857,9 @@ pub struct ApiKey {
     /// Whether the key may upload files.
     #[serde(default)]
     pub files: bool,
+    /// Whether models may run code in the sandbox for the key.
+    #[serde(default)]
+    pub code_interpreter: bool,
     /// How much space its files may take; unset means the global limit.
     #[serde(default)]
     pub max_storage_mb: Option<u32>,
@@ -899,6 +935,10 @@ impl ApiKey {
 
     pub fn may_use_files(&self) -> bool {
         self.files && self.limits().is_none_or(|limits| limits.files)
+    }
+
+    pub fn may_run_code(&self) -> bool {
+        self.code_interpreter && self.limits().is_none_or(|limits| limits.code_interpreter)
     }
 
     /// A standard user would get more space with every new key otherwise.
@@ -990,6 +1030,8 @@ pub struct Limits {
     pub web_search: bool,
     #[serde(default)]
     pub files: bool,
+    #[serde(default)]
+    pub code_interpreter: bool,
     /// How much space the files of all keys of the user may take; unset means the global limit.
     #[serde(default)]
     pub max_storage_mb: Option<u32>,
@@ -1011,6 +1053,7 @@ impl Default for Limits {
             openrouter_fallback: true,
             web_search: false,
             files: false,
+            code_interpreter: false,
             max_storage_mb: None,
             mcp_servers: Vec::new(),
             openrouter_account: None,
