@@ -33,10 +33,7 @@ test("an admin logs in, sees every page and logs out", async ({ page, lb }) => {
     "href",
     "../docs/",
   );
-  await page
-    .getByRole("main")
-    .getByRole("button", { name: "Log out" })
-    .click();
+  await page.getByRole("main").getByRole("button", { name: "Log out" }).click();
   await expect(page.getByLabel("Username")).toBeVisible();
   await expect(page).toHaveTitle("Log in · llama-lb");
 });

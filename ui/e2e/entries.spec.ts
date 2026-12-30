@@ -43,9 +43,7 @@ test("a problem of the server stands at its field", async ({ page }) => {
   await press(page, "Edit a1");
   await page.getByLabel("Address").fill("not an address");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: /./ }),
-  ).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: /./ })).toBeVisible();
   await expect(page.getByLabel("Address")).toHaveValue("not an address");
 });
 
@@ -69,7 +67,9 @@ test("changes of the YAML file are shown and reset", async ({ page }) => {
   await expect(row(page, "a1")).not.toContainText("changed");
 
   await press(page, "Delete a1");
-  await expect(page.getByText("Deleted, but still in the YAML file")).toBeVisible();
+  await expect(
+    page.getByText("Deleted, but still in the YAML file"),
+  ).toBeVisible();
   await press(page, "Bring back a1");
   await expect(row(page, "a1")).toContainText("/ 4 slots");
 });
@@ -117,9 +117,9 @@ test("an API key is created, shown once and works", async ({ page, lb }) => {
   await page.getByRole("button", { name: "Copy" }).first().click();
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(key);
-  await expect(
-    page.getByLabel("Install omp with the new key"),
-  ).toHaveValue(new RegExp(`Bearer ${key}.*/install/omp`));
+  await expect(page.getByLabel("Install omp with the new key")).toHaveValue(
+    new RegExp(`Bearer ${key}.*/install/omp`),
+  );
   await expect(row(page, "Robot")).toContainText("model-a");
   await expect(row(page, "Robot")).toContainText("2099");
 
@@ -127,7 +127,10 @@ test("an API key is created, shown once and works", async ({ page, lb }) => {
     headers: { authorization: `Bearer ${key}` },
   });
   expect(answer.status).toBe(200);
-  await press(page, row(page, "Robot").getByRole("button", { name: /^Delete/ }));
+  await press(
+    page,
+    row(page, "Robot").getByRole("button", { name: /^Delete/ }),
+  );
   await expect(row(page, "Robot")).toHaveCount(0);
 });
 

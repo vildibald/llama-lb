@@ -4,10 +4,26 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --fail-on-warnings",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "node --test 'tests/*.test.ts'",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
-    "@types/node": "^24.19.5"
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^24.19.5",
+    "prettier": "^3.10.3",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^7.1.2",
+    "uplot": "1.6.32",
+    "vite": "^8.4.6"
   }
 }

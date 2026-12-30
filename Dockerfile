@@ -1,3 +1,10 @@
+FROM node:24-bookworm-slim AS web
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui ./
+RUN npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 # Dependencies are built in their own layer, so a source change does not rebuild them.
@@ -7,7 +14,7 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && rm -r src
 COPY build.rs ./
 COPY migrations migrations
-COPY ui ui
+COPY --from=web /src/ui/dist ui/dist
 COPY openapi openapi
 COPY src src
 # COPY keeps the files' mtimes, which can be older than the placeholder build.

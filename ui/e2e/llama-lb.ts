@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { expect, test as base, type Dialog, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type Dialog,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import { startMock, type Mock } from "./mock.ts";
 
@@ -181,9 +187,12 @@ export async function open(page: Page, title: string) {
 
 /** The row of a table of entries, by what its first cell says. */
 export function row(page: Page, name: string | RegExp) {
-  return page.getByRole("main").getByRole("row").filter({
-    has: page.getByRole("rowheader", { name, exact: true }),
-  });
+  return page
+    .getByRole("main")
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("rowheader", { name, exact: true }),
+    });
 }
 
 /** Presses a button of an entry and answers the question that may come. */
@@ -194,9 +203,10 @@ export async function press(
 ) {
   const accept = (dialog: Dialog) => void dialog.accept(answer);
   page.once("dialog", accept);
-  await (typeof button === "string"
-    ? page.getByRole("button", { name: button, exact: true })
-    : button
+  await (
+    typeof button === "string"
+      ? page.getByRole("button", { name: button, exact: true })
+      : button
   ).click();
   // Without a question, it would answer the next one too.
   page.off("dialog", accept);

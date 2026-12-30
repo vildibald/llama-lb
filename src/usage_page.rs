@@ -257,7 +257,7 @@ mod tests {
         let server = server(None).await;
         for path in [
             "/usage/",
-            "/usage/usage.js",
+            "/usage/icon.svg",
             "/usage/api/models",
             "/usage/api/performance",
         ] {

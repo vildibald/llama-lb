@@ -57,9 +57,7 @@ test("the request log filters and grows", async ({ page, lb }) => {
   await page.reload();
   await expect(rows).toHaveCount(1);
   await filter(page, "Status").selectOption("error");
-  await expect(
-    page.getByText("No request matches the filters."),
-  ).toBeVisible();
+  await expect(page.getByText("No request matches the filters.")).toBeVisible();
 });
 
 test("performance draws charts with tables", async ({ page, lb }) => {
@@ -80,7 +78,9 @@ test("performance draws charts with tables", async ({ page, lb }) => {
   await chart.press("ArrowLeft");
   const card = page.getByRole("main").locator("section", { has: chart });
   await card.getByText("Show as table").click();
-  await expect(card.getByRole("table", { name: "Time to first token" })).toBeVisible();
+  await expect(
+    card.getByRole("table", { name: "Time to first token" }),
+  ).toBeVisible();
 });
 
 test("settings are saved, compared and reset", async ({ page }) => {
