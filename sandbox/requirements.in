@@ -1,0 +1,12 @@
+ipython
+matplotlib
+matplotlib-inline
+numpy
+openpyxl
+pandas
+pillow
+pypdf
+python-docx
+scikit-learn
+scipy
+sympy

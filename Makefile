@@ -9,7 +9,7 @@ CARGO ?= cargo
 # Strict lint levels (clippy all + pedantic + nursery) are configured in Cargo.toml [lints].
 CLIPPY_FLAGS := -D warnings
 
-.PHONY: all tools generate check-generated lint fmt test load-test test-e2e test-e2e-llamacpp test-e2e-comfyui test-e2e-wan2gp test-e2e-radiance test-e2e-basalt test-e2e-strata test-e2e-qengine coverage build release run run-release run-dev docker clean distclean
+.PHONY: all tools generate check-generated lint fmt test load-test test-e2e test-e2e-llamacpp test-e2e-comfyui test-e2e-wan2gp test-e2e-radiance test-e2e-basalt test-e2e-strata test-e2e-qengine test-sandbox coverage build release run run-release run-dev docker clean distclean
 
 all: lint test build
 
@@ -71,6 +71,12 @@ test-e2e-strata:
 test-e2e-qengine:
 	docker build -t llama-lb-e2e-qengine e2e/qengine
 	$(CARGO) test qengine_e2e -- --ignored --nocapture
+
+# Tries to break out of the sandbox for code of models. See docs/code-interpreter.md for the AppArmor
+# profile, whose name can be set with SANDBOX_APPARMOR.
+test-sandbox:
+	docker build -t llama-lb-sandbox:dev sandbox
+	PYTHONDONTWRITEBYTECODE=1 python3 -W ignore sandbox/test_sandbox.py
 
 coverage:
 	$(CARGO) llvm-cov --summary-only

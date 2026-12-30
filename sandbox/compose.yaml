@@ -1,0 +1,34 @@
+# Sandboxes for the code_interpreter tool of llama-lb. Optional, see docs/code-interpreter.md.
+# Needs SANDBOX_TOKEN in the .env next to this file.
+services:
+  sandbox:
+    image: ghcr.io/vildibald/llama-lb-sandbox:latest
+    container_name: llama-lb-sandbox
+    restart: unless-stopped
+    init: true
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?is missing in .env, see docs/code-interpreter.md}
+      SANDBOX_MAX: ${SANDBOX_MAX:-8}
+      SANDBOX_MAX_MEMORY_MB: ${SANDBOX_MAX_MEMORY_MB:-1024}
+    volumes:
+      - ${SANDBOX_SOCKET_DIR:-socket}:/run/sandbox   # the only way in and out
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /work:uid=1000,mode=0700
+      - /tmp
+    # gVisor runs without any capability. It needs user namespaces and mounts in them, which the
+    # default profiles of Docker forbid.
+    cap_drop: [ALL]
+    security_opt:
+      - seccomp=./seccomp.json
+      - apparmor=${SANDBOX_APPARMOR:-llama-lb-sandbox}
+    # For all sandboxes together.
+    mem_limit: ${SANDBOX_TOTAL_MEMORY:-4g}
+    memswap_limit: ${SANDBOX_TOTAL_MEMORY:-4g}
+    cpus: ${SANDBOX_CPUS:-2}
+    pids_limit: 4096
+
+volumes:
+  socket:
+    name: llama-lb-sandbox   # the compose.yaml of llama-lb mounts it under this name

@@ -87,6 +87,10 @@ jobs:
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=${TAG#v}" \
             --label "org.opencontainers.image.licenses=MIT" .
+          docker build -t "$IMAGE-sandbox:${TAG#v}-${{ matrix.arch }}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=${TAG#v}" \
+            --label "org.opencontainers.image.licenses=MIT" sandbox
       - name: Try the image
         run: |
           set -euo pipefail
@@ -99,30 +103,39 @@ jobs:
           done
           docker logs try
           exit 1
-      - name: Push the image
+      - name: Try the image of the sandbox
+        run: |
+          set -euo pipefail
+          sudo cp sandbox/apparmor.profile /etc/apparmor.d/llama-lb-sandbox
+          sudo apparmor_parser -r /etc/apparmor.d/llama-lb-sandbox
+          SANDBOX_IMAGE="$IMAGE-sandbox:${TAG#v}-${{ matrix.arch }}" \
+            python3 -W ignore sandbox/test_sandbox.py
+      - name: Push the images
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          image="$IMAGE:${TAG#v}-${{ matrix.arch }}"
-          # GHCR can briefly lose a blob after accepting it; retry only that error.
-          for attempt in 1 2 3; do
-            if output=$(docker push "$image" 2>&1); then
+          for image in "$IMAGE" "$IMAGE-sandbox"; do
+            image="$image:${TAG#v}-${{ matrix.arch }}"
+            # GHCR can briefly lose a blob after accepting it; retry only that error.
+            for attempt in 1 2 3; do
+              if output=$(docker push "$image" 2>&1); then
+                printf '%s\n' "$output"
+                break
+              else
+                status=$?
+              fi
               printf '%s\n' "$output"
-              exit 0
-            else
-              status=$?
-            fi
-            printf '%s\n' "$output"
-            if [[ "$output" != *"unknown blob"* &&
-                  "$output" != *"blob unknown"* ]] ||
-               [[ "$attempt" == 3 ]]; then
-              exit "$status"
-            fi
-            echo "GHCR transient blob error; retrying in $((attempt * 10)) seconds" \
-              "(attempt $attempt/3)" >&2
-            sleep $((attempt * 10))
+              if [[ "$output" != *"unknown blob"* &&
+                    "$output" != *"blob unknown"* ]] ||
+                 [[ "$attempt" == 3 ]]; then
+                exit "$status"
+              fi
+              echo "GHCR transient blob error; retrying in $((attempt * 10)) seconds" \
+                "(attempt $attempt/3)" >&2
+              sleep $((attempt * 10))
+            done
           done
 
   publish:
@@ -135,15 +148,17 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Publish one image for both platforms
+      - name: Publish one image for both platforms, and the same for the sandbox
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           version="${TAG#v}"
-          tags=(-t "$IMAGE:$version")
-          # Release candidates have a hyphen and must not become the latest version.
-          if [[ "$version" != *-* ]]; then tags+=(-t "$IMAGE:latest"); fi
-          docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+          for image in "$IMAGE" "$IMAGE-sandbox"; do
+            tags=(-t "$image:$version")
+            # Release candidates have a hyphen and must not become the latest version.
+            if [[ "$version" != *-* ]]; then tags+=(-t "$image:latest"); fi
+            docker buildx imagetools create "${tags[@]}" "$image:$version-amd64" "$image:$version-arm64"
+          done
       - name: Create release
         env:
           GH_REPO: ${{ github.repository }}
