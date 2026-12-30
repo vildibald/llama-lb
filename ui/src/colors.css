@@ -23,14 +23,14 @@
   --critical: light-dark(#c7162b, #d17b85);
   --info: light-dark(#24598f, #7aa6d6);
   /* Lines and areas of charts, in an order that stays readable with a color vision deficiency.
-     Gold comes first. Some are light on white, so every chart also has its data as a table. */
-  --series-1: light-dark(#f2a600, #d28e05);
-  --series-2: light-dark(#ee7fac, #e24d8b);
+     Gold comes first. All stand out 3:1 or more from the surface they are drawn on. */
+  --series-1: light-dark(#c68700, #d28e05);
+  --series-2: light-dark(#e16d9e, #e24d8b);
   --series-3: light-dark(#008a17, #0aac23);
   --series-4: light-dark(#6a4ce2, #9887ef);
   --series-5: light-dark(#ec4647, #eb6263);
   --series-6: light-dark(#257de0, #338ced);
-  --series-7: light-dark(#f47230, #e76624);
-  --series-8: light-dark(#00b894, #00a888);
-  --other: light-dark(#aea79f, #6e6e6e);
+  --series-7: light-dark(#f26a23, #e76624);
+  --series-8: light-dark(#00a787, #00a888);
+  --other: light-dark(#948d85, #6e6e6e);
 }
