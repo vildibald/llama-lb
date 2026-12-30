@@ -456,6 +456,7 @@ tfoot td {
 }
 .actions {
   text-align: right;
+  white-space: nowrap;
 }
 .actions button {
   margin: 2px 0 2px 6px;
