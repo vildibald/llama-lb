@@ -243,7 +243,7 @@ pub fn similarity(a: &[u8], b: &[u8]) -> Option<f32> {
         b_square += b * b;
     }
     let length = (a_square as f32).sqrt() * (b_square as f32).sqrt();
-    (length > 0.0).then(|| product as f32 / length)
+    (length > 0.0).then_some(product as f32 / length)
 }
 
 #[cfg(test)]
