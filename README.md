@@ -33,6 +33,7 @@ Or from source with `make release`, see [docs/building.md](docs/building.md).
 - [Responses API](docs/responses.md): stateful Responses and Conversations, and [MCP servers as tools](docs/mcp-servers.md)
 - [Web search](docs/web-search.md): the `web_search` tool of Responses through SearXNG
 - [Files](docs/files.md): uploads, and PDF, Word and other files in messages
+- [File search](docs/file-search.md): vector stores, and the `file_search` tool of Responses
 - [Images and videos](docs/media.md): media generation, and ComfyUI as a client and as a backend
 - [WanGP](docs/wan2gp.md): WanGP as a backend for images, videos and ComfyUI workflows
 - [MCP server](docs/mcp.md): images and videos for Claude Code and other agents

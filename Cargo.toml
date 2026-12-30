@@ -81,6 +81,8 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1"
 # env-filter: log level from RUST_LOG. json: log_format in the config.
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# Words without accents, to compare them. Already in the tree.
+unicode-normalization = "0.1"
 # Validation of configured URLs. serde: the addresses that an OIDC provider announces.
 url = { version = "2.5", features = ["serde"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }

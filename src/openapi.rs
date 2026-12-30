@@ -325,6 +325,78 @@ mod tests {
         ("get", "/v1/files/{id}", &[("id", "path", true)]),
         ("delete", "/v1/files/{id}", &[("id", "path", true)]),
         ("get", "/v1/files/{id}/content", &[("id", "path", true)]),
+        ("get", "/v1/vector_stores", PAGINATION_PARAMS),
+        ("get", "/v1/vector_stores/{id}", &[("id", "path", true)]),
+        ("post", "/v1/vector_stores/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/vector_stores/{id}", &[("id", "path", true)]),
+        (
+            "post",
+            "/v1/vector_stores/{id}/search",
+            &[("id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/vector_stores/{id}/files",
+            &[
+                ("id", "path", true),
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+                ("filter", "query", false),
+            ],
+        ),
+        (
+            "post",
+            "/v1/vector_stores/{id}/files",
+            &[("id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/vector_stores/{id}/files/{file_id}",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "post",
+            "/v1/vector_stores/{id}/files/{file_id}",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "delete",
+            "/v1/vector_stores/{id}/files/{file_id}",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/vector_stores/{id}/files/{file_id}/content",
+            &[("id", "path", true), ("file_id", "path", true)],
+        ),
+        (
+            "post",
+            "/v1/vector_stores/{id}/file_batches",
+            &[("id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/vector_stores/{id}/file_batches/{batch_id}",
+            &[("id", "path", true), ("batch_id", "path", true)],
+        ),
+        (
+            "post",
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel",
+            &[("id", "path", true), ("batch_id", "path", true)],
+        ),
+        (
+            "get",
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
+            &[
+                ("id", "path", true),
+                ("batch_id", "path", true),
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+                ("filter", "query", false),
+            ],
+        ),
         ("get", "/v1/conversations", PAGINATION_PARAMS),
         ("get", "/v1/conversations/{id}", &[("id", "path", true)]),
         ("post", "/v1/conversations/{id}", &[("id", "path", true)]),
@@ -964,6 +1036,28 @@ mod tests {
             ("/v1/files/{id}", "get"),
             ("/v1/files/{id}", "delete"),
             ("/v1/files/{id}/content", "get"),
+            ("/v1/vector_stores", "get"),
+            ("/v1/vector_stores", "post"),
+            ("/v1/vector_stores/{id}", "get"),
+            ("/v1/vector_stores/{id}", "post"),
+            ("/v1/vector_stores/{id}", "delete"),
+            ("/v1/vector_stores/{id}/search", "post"),
+            ("/v1/vector_stores/{id}/files", "get"),
+            ("/v1/vector_stores/{id}/files", "post"),
+            ("/v1/vector_stores/{id}/files/{file_id}", "get"),
+            ("/v1/vector_stores/{id}/files/{file_id}", "post"),
+            ("/v1/vector_stores/{id}/files/{file_id}", "delete"),
+            ("/v1/vector_stores/{id}/files/{file_id}/content", "get"),
+            ("/v1/vector_stores/{id}/file_batches", "post"),
+            ("/v1/vector_stores/{id}/file_batches/{batch_id}", "get"),
+            (
+                "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel",
+                "post",
+            ),
+            (
+                "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
+                "get",
+            ),
         ] {
             assert_eq!(
                 paths[path][method]["responses"]["502"]["$ref"],
@@ -976,6 +1070,12 @@ mod tests {
             ("/v1/conversations/{id}", "post"),
             ("/v1/conversations/{id}/items", "post"),
             ("/v1/files", "post"),
+            ("/v1/vector_stores", "post"),
+            ("/v1/vector_stores/{id}", "post"),
+            ("/v1/vector_stores/{id}/search", "post"),
+            ("/v1/vector_stores/{id}/files", "post"),
+            ("/v1/vector_stores/{id}/files/{file_id}", "post"),
+            ("/v1/vector_stores/{id}/file_batches", "post"),
         ] {
             assert_eq!(
                 paths[path][method]["responses"]["400"]["$ref"],
@@ -1183,6 +1283,7 @@ mod tests {
                 "clients",
                 "web_search",
                 "files",
+                "file_search",
                 "openrouter"
             ]
         );
@@ -1194,13 +1295,8 @@ mod tests {
             |_| true,
         );
         check_fields("health", &sections["health"], &config.health, &[], |_| true);
-        check_fields(
-            "retention",
-            &sections["retention"],
-            &config.retention,
-            &[],
-            |_| true,
-        );
+        let schema = &sections["retention"];
+        check_fields("retention", schema, &config.retention, &[], |_| true);
         check_fields(
             "clients",
             &sections["clients"],
@@ -1211,6 +1307,8 @@ mod tests {
         let schema = &sections["web_search"];
         check_fields("web_search", schema, &config.web_search, &[], |_| true);
         check_fields("files", &sections["files"], &config.files, &[], |_| true);
+        let schema = &sections["file_search"];
+        check_fields("file_search", schema, &config.file_search, &[], |_| true);
         let schema = &sections["openrouter"];
         check_fields(
             "openrouter",

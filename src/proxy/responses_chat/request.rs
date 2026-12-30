@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     computer::{self, COMPUTER, Screen},
+    file_search::{self, FILE_SEARCH},
     images::{self, Gallery, IMAGE_GENERATION},
     mcp::{self, History, McpCall},
     tools::{self, Functions, Hosted, Tool, ToolKind},
@@ -291,6 +292,11 @@ impl Turn {
                 self.add_actions(id, known.screen.arguments(item), has_output);
             }
             "web_search_call" => self.add_search(item, i),
+            "file_search_call" => {
+                let arguments = tools::search_arguments(file_search::searched(item));
+                let told = file_search::told(item);
+                self.add_hosted(item, format!("fs_{i}"), FILE_SEARCH, &arguments, &told);
+            }
             "image_generation_call" => self.add_picture(item, i, &known.gallery),
             "mcp_call" if !known.history.is_told(item) => {
                 let call = mcp::call(item, &at)?;

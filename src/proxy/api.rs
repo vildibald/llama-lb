@@ -12,12 +12,12 @@ use axum::{
 use super::{
     ListItemsQuery, comfyui, files,
     forward::{self, Endpoint},
-    mcp, media, videos,
+    mcp, media, vector_stores, videos,
 };
 use crate::{
     api::{
         Client, ClientPublic, Conversations, DownloadVideoQuery, Files, ListVideosQuery, Responses,
-        Server,
+        Server, VectorStores,
     },
     config::Api,
     install,
@@ -382,5 +382,139 @@ impl Files for Server {
 
     async fn download_file(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
         files::download(app, parts.headers, id).await
+    }
+}
+
+impl VectorStores for Server {
+    type Context = Parts;
+
+    async fn list_vector_stores(app: State<Arc<App>>, mut parts: Parts) -> Response {
+        match extract::<Query<ListItemsQuery>>(&app, &mut parts).await {
+            Ok(query) => vector_stores::list(app, parts.headers, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
+    async fn create_vector_store(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
+        vector_stores::create(app, parts.headers, body).await
+    }
+
+    async fn get_vector_store(app: State<Arc<App>>, parts: Parts, path: Path<String>) -> Response {
+        vector_stores::get(app, parts.headers, path).await
+    }
+
+    async fn update_vector_store(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<String>,
+        body: Body,
+    ) -> Response {
+        vector_stores::update(app, parts.headers, path, body).await
+    }
+
+    async fn delete_vector_store(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<String>,
+    ) -> Response {
+        vector_stores::delete(app, parts.headers, path).await
+    }
+
+    async fn search_vector_store(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<String>,
+        body: Body,
+    ) -> Response {
+        vector_stores::find(app, parts.headers, path, body).await
+    }
+
+    async fn list_vector_store_files(
+        app: State<Arc<App>>,
+        mut parts: Parts,
+        path: Path<String>,
+    ) -> Response {
+        match extract::<Query<vector_stores::FilesQuery>>(&app, &mut parts).await {
+            Ok(query) => vector_stores::list_files(app, parts.headers, path, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
+    async fn add_vector_store_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<String>,
+        body: Body,
+    ) -> Response {
+        vector_stores::add_file(app, parts.headers, path, body).await
+    }
+
+    async fn get_vector_store_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        vector_stores::get_file(app, parts.headers, path).await
+    }
+
+    async fn update_vector_store_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+        body: Body,
+    ) -> Response {
+        vector_stores::update_file(app, parts.headers, path, body).await
+    }
+
+    async fn remove_vector_store_file(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        vector_stores::remove_file(app, parts.headers, path).await
+    }
+
+    async fn get_vector_store_file_content(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        vector_stores::file_content(app, parts.headers, path).await
+    }
+
+    async fn create_vector_store_file_batch(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<String>,
+        body: Body,
+    ) -> Response {
+        vector_stores::create_batch(app, parts.headers, path, body).await
+    }
+
+    async fn get_vector_store_file_batch(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        vector_stores::get_batch(app, parts.headers, path).await
+    }
+
+    async fn cancel_vector_store_file_batch(
+        app: State<Arc<App>>,
+        parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        vector_stores::cancel_batch(app, parts.headers, path).await
+    }
+
+    async fn list_vector_store_file_batch_files(
+        app: State<Arc<App>>,
+        mut parts: Parts,
+        path: Path<(String, String)>,
+    ) -> Response {
+        match extract::<Query<vector_stores::FilesQuery>>(&app, &mut parts).await {
+            Ok(query) => vector_stores::list_batch_files(app, parts.headers, path, query).await,
+            Err(rejection) => rejection,
+        }
     }
 }

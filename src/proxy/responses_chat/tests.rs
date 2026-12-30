@@ -6,6 +6,7 @@ use std::{
 };
 
 mod computer;
+mod file_search;
 mod mcp;
 
 use super::*;
@@ -27,6 +28,7 @@ fn refusal(request: &Value) -> String {
         search: Err(NO_SEARCH_ENGINE.to_owned()),
         image: Err("no image model".to_owned()),
         mcp: Err("no MCP server".to_owned()),
+        files: Err("no such store".to_owned()),
     };
     to_chat(request.as_object().unwrap(), &hosted)
         .unwrap_err()
@@ -88,6 +90,7 @@ struct Scripted {
     /// The chats it was asked.
     asked: Arc<Mutex<Vec<Value>>>,
     searched: Arc<Mutex<Vec<Search>>>,
+    file_searches: Arc<Mutex<Vec<(String, FileSearch)>>>,
     ordered: Arc<Mutex<Vec<Order>>>,
     called: Arc<Mutex<Vec<McpCall>>>,
 }
@@ -145,6 +148,27 @@ impl Gateway for Scripted {
 
     fn max_searches(&self) -> usize {
         3
+    }
+
+    fn search_files(
+        &self,
+        query: &str,
+        options: &FileSearch,
+    ) -> impl Future<Output = Option<Vec<Value>>> + Send {
+        let search = (query.to_owned(), options.clone());
+        self.file_searches.lock().unwrap().push(search);
+        ready(match query {
+            "broken" => None,
+            "nothing" => Some(Vec::new()),
+            _ => Some(vec![json!({
+                "file_id": "file-1", "filename": "report.pdf", "score": 0.9, "attributes": {},
+                "text": format!("All about {query}"),
+            })]),
+        })
+    }
+
+    fn max_file_searches(&self) -> usize {
+        2
     }
 
     /// Takes 40 seconds for each picture, whose content is the prompt.

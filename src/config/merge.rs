@@ -54,6 +54,7 @@ pub fn merge(file: &Config, stored: &Stored, keys: &Keys) -> Result<Merged, Vec<
     merger.section("clients", &mut config.clients);
     merger.section("web_search", &mut config.web_search);
     merger.section("files", &mut config.files);
+    merger.section("file_search", &mut config.file_search);
     // Accounts are entities of their own, so the section's patch never contains them.
     merger.section("openrouter", &mut config.openrouter);
     config.openrouter.accounts = merger.entities(&file.openrouter.accounts);

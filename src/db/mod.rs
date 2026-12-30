@@ -8,6 +8,7 @@ mod overrides;
 mod responses;
 mod slots;
 mod users;
+mod vector_stores;
 
 use std::{
     path::Path,
@@ -35,6 +36,10 @@ pub use responses::{
 pub use responses::{NewResponseItem, Pruned};
 pub use slots::{SlotFilter, SlotMinute, SlotUsage};
 pub use users::{Account, NewUser, Role, User, UserRow, check_username};
+pub use vector_stores::{
+    ChunkToEmbed, Counts, Indexed, NewStoreFile, Store, StoreFile, StoreFilePage, StorePage,
+    Unindexed,
+};
 
 /// The time format of every table: Unix milliseconds.
 pub fn now_ms() -> i64 {

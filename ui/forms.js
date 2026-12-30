@@ -9,9 +9,10 @@ let ids = 0;
 
 /** The controls by field type. `get` returns the value to send, or undefined to leave it alone. */
 const CONTROLS = {
-  text(value, { required, placeholder }, id) {
+  /** With `exact`, spaces at the ends count, and an empty text is one too. */
+  text(value, { required, placeholder, exact }, id) {
     const input = h("input", { id, value: value ?? "", required, placeholder, autocomplete: "off", spellcheck: "false" });
-    return { element: input, get: () => input.value.trim() || null };
+    return { element: input, get: () => (exact ? input.value : input.value.trim() || null) };
   },
   number(value, { min = 0, required = true }, id) {
     const input = h("input", { id, type: "number", min, step: 1, required, value: value ?? "" });

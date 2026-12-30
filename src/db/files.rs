@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 
 use super::{Db, now_ms};
 
@@ -35,40 +35,57 @@ pub struct FilePage<'a> {
     pub purpose: Option<&'a str>,
 }
 
+/// Whether there is space for more bytes. What is made of files to search in them counts too.
+pub(super) async fn fits(
+    tx: &mut SqliteConnection,
+    quotas: &[Quota<'_>],
+    more: i64,
+) -> Result<bool> {
+    for quota in quotas {
+        let (query, limit) = match quota {
+            Quota::Key(id, limit) => (
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT (SELECT coalesce(sum(bytes), 0) FROM file
+                             WHERE api_key_id = ?1 AND (expires_at IS NULL OR expires_at > ?2))
+                         + (SELECT coalesce(sum(f.usage_bytes), 0) FROM vector_store_file f
+                            JOIN vector_store s ON s.id = f.store_id WHERE s.api_key_id = ?1)",
+                )
+                .bind(*id),
+                limit,
+            ),
+            Quota::User(id, limit) => (
+                // Also of the deleted keys, whose files are still there for a while.
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT (SELECT coalesce(sum(bytes), 0) FROM file
+                             WHERE api_key_id IN (SELECT id FROM api_keys WHERE user_id = ?1)
+                                 AND (expires_at IS NULL OR expires_at > ?2))
+                         + (SELECT coalesce(sum(f.usage_bytes), 0) FROM vector_store_file f
+                            JOIN vector_store s ON s.id = f.store_id
+                            WHERE s.api_key_id IN (SELECT id FROM api_keys WHERE user_id = ?1))",
+                )
+                .bind(*id),
+                limit,
+            ),
+        };
+        let used = query
+            .bind(now_ms())
+            .fetch_one(&mut *tx)
+            .await
+            .context("reading the size of the files")?;
+        if used.saturating_add(more) > *limit {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Db {
     /// Saves a file, unless one of the quotas has too little space left. Then the answer is false.
     pub async fn add_file(&self, file: &File, data: &[u8], quotas: &[Quota<'_>]) -> Result<bool> {
         // Uploads at the same time wait here, so they see each other's files.
         let mut tx = self.begin_write().await?;
-        for quota in quotas {
-            let (query, limit) = match quota {
-                Quota::Key(id, limit) => (
-                    sqlx::query_scalar::<_, i64>(
-                        "SELECT coalesce(sum(bytes), 0) FROM file
-                         WHERE api_key_id = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
-                    )
-                    .bind(*id),
-                    limit,
-                ),
-                Quota::User(id, limit) => (
-                    // Also of the deleted keys, whose files are still there for a while.
-                    sqlx::query_scalar::<_, i64>(
-                        "SELECT coalesce(sum(bytes), 0) FROM file
-                         WHERE api_key_id IN (SELECT id FROM api_keys WHERE user_id = ?1)
-                             AND (expires_at IS NULL OR expires_at > ?2)",
-                    )
-                    .bind(*id),
-                    limit,
-                ),
-            };
-            let used = query
-                .bind(now_ms())
-                .fetch_one(&mut *tx)
-                .await
-                .context("reading the size of the files")?;
-            if used.saturating_add(file.bytes) > *limit {
-                return Ok(false);
-            }
+        if !fits(&mut tx, quotas, file.bytes).await? {
+            return Ok(false);
         }
         sqlx::query(
             "INSERT INTO file (id, api_key_id, name, purpose, bytes, sha256, created_at, expires_at)
@@ -154,11 +171,15 @@ impl Db {
         Ok(done.rows_affected() > 0)
     }
 
-    /// The bytes that the files of every API key have together. Keys without files are not there.
+    /// The bytes that the files of every API key take together, with what is made of them to search in
+    /// them. Keys without files are not there.
     pub async fn file_bytes(&self) -> Result<HashMap<String, i64>> {
         let rows = sqlx::query(
-            "SELECT api_key_id, sum(bytes) FROM file
-             WHERE expires_at IS NULL OR expires_at > ? GROUP BY api_key_id",
+            "SELECT api_key_id, sum(bytes) FROM (
+                 SELECT api_key_id, bytes FROM file WHERE expires_at IS NULL OR expires_at > ?
+                 UNION ALL SELECT s.api_key_id, f.usage_bytes FROM vector_store_file f
+                     JOIN vector_store s ON s.id = f.store_id
+             ) GROUP BY api_key_id",
         )
         .bind(now_ms())
         .fetch_all(&self.pool)

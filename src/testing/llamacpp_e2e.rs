@@ -3,12 +3,15 @@
 //!
 //! The model may word its answers in any way, so mostly their structure is checked.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
+use tokio::time::{Instant, sleep};
 
 use super::{
     TestServer,
@@ -17,7 +20,8 @@ use super::{
         TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats, check_numbers,
         completes_texts, counts_tokens_of_responses, events, hides_a_wrong_key, is_healthy, joined,
         makes_pictures, question, queues_for_a_slot, reads_files, reports_progress_if_asked,
-        searches_the_web, stops_when_the_client_leaves, uses_a_computer,
+        searches_files, searches_the_web, stops_when_the_client_leaves, uses_a_computer,
+        vector_store,
     },
 };
 use crate::{
@@ -87,6 +91,34 @@ async fn makes_embeddings(server: &TestServer, last: &mut Option<i64>) {
         (200, "embeddings")
     );
     assert!(entry.prompt_tokens.is_some_and(|n| n > 10), "{entry:?}");
+}
+
+/// Finds a text by what it means, in another language.
+async fn searches_by_meaning(engine: &TextEngine<'_>) {
+    let server = engine
+        .server_with(|c| {
+            c.backends[0].api = vec![Api::Embeddings];
+            c.api_keys[0].files = true;
+            c.file_search.embedding_model = Some("model-a".to_owned());
+            c.file_search.query_prefix = "task: search result | query: ".to_owned();
+            c.file_search.document_prefix = "title: none | text: ".to_owned();
+        })
+        .await;
+    let store = vector_store(&server).await;
+    let path = format!("/v1/vector_stores/{}/search", store.as_str().unwrap());
+    let body = json!({"query": "Kedy dostanem výplatu?"});
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        // No word is the same, so there is nothing until the vectors are made.
+        let page = json(server.post(&path, &body).await, 200).await;
+        let found = page["data"].as_array().unwrap();
+        if found.len() == 2 {
+            assert_eq!(found[0]["filename"], "pay.md", "{page}");
+            return;
+        }
+        assert!(Instant::now() < end, "{page}");
+        sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn start(key: &str) -> ContainerAsync<GenericImage> {
@@ -274,6 +306,7 @@ async fn llamacpp_e2e() {
     );
     step!("a custom tool made of chats", calls_a_custom_tool(&server));
     step!("a web search", searches_the_web(&engine, true));
+    step!("a file search", searches_files(&engine, true));
     step!("a file", reads_files(&engine, "marmalade"));
     step!("a tool of an MCP server", calls_mcp_servers(&engine, true));
     step!("a computer", uses_a_computer(&engine, true));
@@ -290,4 +323,5 @@ async fn llamacpp_e2e() {
         .server_with(|c| c.backends[0].api = vec![Api::Embeddings])
         .await;
     step!("embeddings", makes_embeddings(&server, &mut None));
+    step!("a search by meaning", searches_by_meaning(&engine));
 }

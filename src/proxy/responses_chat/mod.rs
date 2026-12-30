@@ -6,6 +6,7 @@
 mod answer;
 mod citations;
 mod computer;
+mod file_search;
 mod images;
 mod mcp;
 mod request;
@@ -21,6 +22,7 @@ use tokio::time::timeout;
 
 use self::answer::{Answer, HostedCall, Outcome};
 pub use self::{
+    file_search::Options as FileSearch,
     images::{Drawn, Order, decoded, model as image_model},
     mcp::{McpCall, object, without_credentials},
     request::to_chat,
@@ -66,6 +68,16 @@ pub(super) trait Gateway: Send + Sync + 'static {
     /// How many searches one response may take.
     fn max_searches(&self) -> usize;
 
+    /// Returns the parts of files that were found, or nothing if the search failed.
+    fn search_files(
+        &self,
+        query: &str,
+        options: &FileSearch,
+    ) -> impl Future<Output = Option<Vec<Value>>> + Send;
+
+    /// How many searches in files one response may take.
+    fn max_file_searches(&self) -> usize;
+
     /// Makes a picture, or tells the model why there is none.
     fn draw(&self, order: Order) -> impl Future<Output = Result<Drawn, String>> + Send;
 
@@ -89,6 +101,18 @@ pub fn needs_images(request: &Map<String, Value>) -> bool {
         || has(request, "input", |item| {
             item["type"] == "image_generation_call"
         })
+}
+
+/// The same for searches in files.
+pub fn needs_file_search(request: &Map<String, Value>) -> bool {
+    has(request, "tools", file_search::is_tool) || has(request, "input", file_search::is_item)
+}
+
+/// The tools that search in files.
+pub fn file_search_tools(request: &Map<String, Value>) -> Vec<&Value> {
+    let tools = request.get("tools").and_then(Value::as_array);
+    let tools = tools.into_iter().flatten();
+    tools.filter(|tool| file_search::is_tool(tool)).collect()
 }
 
 /// The same for tools of MCP servers.
@@ -152,6 +176,7 @@ pub(super) async fn from_chat(
 struct Left {
     all: usize,
     searches: usize,
+    file_searches: usize,
     pictures: usize,
     mcp_calls: usize,
 }
@@ -160,6 +185,7 @@ impl Left {
     const fn take(&mut self, call: &HostedCall) -> bool {
         let kind = match call {
             HostedCall::Search(_) => &mut self.searches,
+            HostedCall::FileSearch(_) => &mut self.file_searches,
             HostedCall::Image(_) => &mut self.pictures,
             HostedCall::Mcp(_) => &mut self.mcp_calls,
         };
@@ -207,6 +233,7 @@ impl<G: Gateway> Rounds<G> {
             left: Left {
                 all: limit.unwrap_or(usize::MAX).saturating_sub(called),
                 searches: gateway.max_searches(),
+                file_searches: gateway.max_file_searches(),
                 pictures: MAX_PICTURES,
                 mcp_calls: MAX_MCP_CALLS.saturating_sub(called),
             },
@@ -222,6 +249,7 @@ impl<G: Gateway> Rounds<G> {
     /// servers, because one can depend on what another has changed.
     fn start(&mut self) -> (Vec<Value>, Work) {
         let (mut searches, mut orders, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+        let mut file_searches = Vec::new();
         let (mut started, mut skipped) = (Vec::new(), Vec::new());
         for (index, call) in self.answer.pending() {
             // If the model did not listen, it does not get another chance.
@@ -232,6 +260,7 @@ impl<G: Gateway> Rounds<G> {
             started.push(*index);
             match call {
                 HostedCall::Search(query) => searches.push((*index, query.clone())),
+                HostedCall::FileSearch(query) => file_searches.push((*index, query.clone())),
                 HostedCall::Image(wish) => {
                     let order = self.answer.images().order(&self.request, wish);
                     orders.push((*index, order));
@@ -257,6 +286,19 @@ impl<G: Gateway> Rounds<G> {
                 }
             })
             .buffered(count);
+        let count = file_searches.len().max(1);
+        let (gateway, options) = (Arc::clone(&self.gateway), Arc::clone(self.answer.files()));
+        let file_searches = stream::iter(file_searches)
+            .map(move |(index, query)| {
+                let (gateway, options) = (Arc::clone(&gateway), Arc::clone(&options));
+                async move {
+                    let found = gateway.search_files(&query, &options).await;
+                    let failed = || Outcome::Failed("the search failed".to_owned());
+                    (index, found.map_or_else(failed, Outcome::Found))
+                }
+            })
+            .buffered(count);
+        let searches = stream::select(searches, file_searches);
         let gateway = Arc::clone(&self.gateway);
         let pictures = stream::iter(orders).then(move |(index, order)| {
             let gateway = Arc::clone(&gateway);

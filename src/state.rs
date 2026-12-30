@@ -20,7 +20,7 @@ use crate::{
     jobs::Jobs,
     live::{Live, Snapshot},
     metrics::Metrics,
-    proxy::{Pictures, effort::Refusals},
+    proxy::{Indexer, Pictures, effort::Refusals},
 };
 
 /// A machine in the local network or a VPN either answers within this time or is down.
@@ -480,6 +480,8 @@ pub struct App {
     pub pictures: Pictures,
     /// The text of files that clients send.
     pub files: files::Reader,
+    /// Prepares files in vector stores for searches.
+    pub indexer: Indexer,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -513,6 +515,7 @@ impl App {
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             files: files::Reader::default(),
+            indexer: Indexer::default(),
             live,
             db: db.clone(),
             http,

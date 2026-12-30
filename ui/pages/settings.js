@@ -61,6 +61,17 @@ const sections = (accounts, models) => [
     ],
   },
   {
+    id: "file_search",
+    title: "File search",
+    fields: [
+      { name: "embedding_model", label: "Model for embeddings", type: "text", placeholder: "embeddinggemma-300m", hint: "One of a backend, or the one of OpenRouter below. All texts in vector stores go to it. Empty: files are only searched by words, not by meaning. After a change, new vectors are made." },
+      { name: "query_prefix", label: "Text before questions", type: "text", exact: true, hint: "Some models want one, see their description." },
+      { name: "document_prefix", label: "Text before parts of files", type: "text", exact: true, hint: "Some models want one. After a change, new vectors are made." },
+      { name: "max_results", label: "Results for the model", type: "number", min: 1, hint: "Of one search, if the client does not say. At most 50." },
+      { name: "max_searches", label: "Searches for one response", type: "number", min: 1 },
+    ],
+  },
+  {
     id: "openrouter",
     title: "OpenRouter",
     fields: [

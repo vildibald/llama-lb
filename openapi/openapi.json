@@ -36,6 +36,10 @@
       "description": "Files for Responses. They need an API key with `files`. See docs/files.md."
     },
     {
+      "name": "VectorStores",
+      "description": "Uploaded files that are searched together. They need an API key with `files`. See docs/file-search.md."
+    },
+    {
       "name": "Account",
       "description": "For every user of the web UI: login, own API keys and own usage. Authenticated like the admin API."
     },
@@ -1692,6 +1696,39 @@
                 "type": "integer",
                 "minimum": 1,
                 "description": "MiB for all files of an API key, or of all keys of a standard user, unless they have a limit of their own."
+              }
+            }
+          },
+          "file_search": {
+            "type": "object",
+            "description": "Searching in vector stores.",
+            "additionalProperties": false,
+            "properties": {
+              "embedding_model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The model to search by meaning with; null means by words only."
+              },
+              "query_prefix": {
+                "type": "string",
+                "description": "What the model wants to have in front of questions."
+              },
+              "document_prefix": {
+                "type": "string",
+                "description": "What the model wants to have in front of texts to be found."
+              },
+              "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "How many parts of files the model gets for a search if the client does not say."
+              },
+              "max_searches": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many searches one response may take."
               }
             }
           },
@@ -3981,6 +4018,752 @@
           "object": {
             "type": "string",
             "example": "file"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VectorStoreFileCounts": {
+        "type": "object",
+        "description": "How many files are in each state.",
+        "required": [
+          "in_progress",
+          "completed",
+          "failed",
+          "cancelled",
+          "total"
+        ],
+        "properties": {
+          "in_progress": {
+            "type": "integer"
+          },
+          "completed": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "cancelled": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "VectorStoreExpiry": {
+        "type": "object",
+        "description": "When the store is deleted.",
+        "required": [
+          "anchor",
+          "days"
+        ],
+        "properties": {
+          "anchor": {
+            "type": "string",
+            "enum": [
+              "last_active_at"
+            ]
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          }
+        }
+      },
+      "Metadata": {
+        "type": "object",
+        "description": "What the client wants to keep with it.",
+        "additionalProperties": true
+      },
+      "VectorStoreAttributes": {
+        "type": "object",
+        "description": "At most 16 strings, numbers or booleans, which searches can filter by.",
+        "maxProperties": 16,
+        "additionalProperties": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      },
+      "ChunkingStrategy": {
+        "type": "object",
+        "description": "How the file is split: `auto` is 800 tokens with 400 of the chunk before.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "static"
+            ]
+          },
+          "static": {
+            "type": "object",
+            "required": [
+              "max_chunk_size_tokens",
+              "chunk_overlap_tokens"
+            ],
+            "properties": {
+              "max_chunk_size_tokens": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 4096
+              },
+              "chunk_overlap_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "At most half of the size."
+              }
+            }
+          }
+        }
+      },
+      "VectorStore": {
+        "type": "object",
+        "description": "Files that are searched together.",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "name",
+          "description",
+          "usage_bytes",
+          "file_counts",
+          "status",
+          "expires_after",
+          "expires_at",
+          "last_active_at",
+          "metadata"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "vector_store"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix seconds."
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage_bytes": {
+            "type": "integer",
+            "description": "What the searchable text and the vectors take, without the files."
+          },
+          "file_counts": {
+            "$ref": "#/components/schemas/VectorStoreFileCounts"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "completed"
+            ]
+          },
+          "expires_after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VectorStoreExpiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix seconds; null means never."
+          },
+          "last_active_at": {
+            "type": "integer",
+            "description": "Unix seconds."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        }
+      },
+      "VectorStoreFile": {
+        "type": "object",
+        "description": "A file in a vector store. Its id is that of the uploaded file.",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "vector_store_id",
+          "status",
+          "last_error",
+          "usage_bytes",
+          "attributes",
+          "chunking_strategy"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "vector_store.file"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix seconds."
+          },
+          "vector_store_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "description": "`completed` files can be found by their words. Vectors may follow later."
+          },
+          "last_error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "server_error",
+                  "unsupported_file",
+                  "invalid_file"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "usage_bytes": {
+            "type": "integer"
+          },
+          "attributes": {
+            "$ref": "#/components/schemas/VectorStoreAttributes"
+          },
+          "chunking_strategy": {
+            "$ref": "#/components/schemas/ChunkingStrategy"
+          }
+        }
+      },
+      "VectorStoreFileBatch": {
+        "type": "object",
+        "description": "Files that were added together.",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "vector_store_id",
+          "status",
+          "file_counts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "vector_store.files_batch"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix seconds."
+          },
+          "vector_store_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "completed",
+              "cancelled"
+            ]
+          },
+          "file_counts": {
+            "$ref": "#/components/schemas/VectorStoreFileCounts"
+          }
+        }
+      },
+      "VectorStorePage": {
+        "type": "object",
+        "description": "One page of vector stores.",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStore"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VectorStoreFilePage": {
+        "type": "object",
+        "description": "One page of files in a vector store.",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreFile"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VectorStoreUpdate": {
+        "type": "object",
+        "description": "What is not there stays as it is.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 256
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 512
+          },
+          "metadata": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VectorStoreExpiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "VectorStoreCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 256
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 512
+          },
+          "metadata": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VectorStoreExpiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_ids": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "string"
+            }
+          },
+          "chunking_strategy": {
+            "$ref": "#/components/schemas/ChunkingStrategy"
+          }
+        }
+      },
+      "VectorStoreFileCreate": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "attributes": {
+            "$ref": "#/components/schemas/VectorStoreAttributes"
+          },
+          "chunking_strategy": {
+            "$ref": "#/components/schemas/ChunkingStrategy"
+          }
+        }
+      },
+      "VectorStoreFileUpdate": {
+        "type": "object",
+        "required": [
+          "attributes"
+        ],
+        "properties": {
+          "attributes": {
+            "$ref": "#/components/schemas/VectorStoreAttributes"
+          }
+        }
+      },
+      "VectorStoreFileBatchCreate": {
+        "type": "object",
+        "description": "Either `file_ids`, or `files` with settings of their own.",
+        "properties": {
+          "file_ids": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "string"
+            }
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreFileCreate"
+            }
+          },
+          "attributes": {
+            "$ref": "#/components/schemas/VectorStoreAttributes"
+          },
+          "chunking_strategy": {
+            "$ref": "#/components/schemas/ChunkingStrategy"
+          }
+        }
+      },
+      "VectorStoreFilter": {
+        "type": "object",
+        "description": "Compares an attribute, or combines other filters.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "in",
+              "nin",
+              "and",
+              "or"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "description": "A string, number or boolean, or an array of them for `in` and `nin`."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreFilter"
+            },
+            "description": "For `and` and `or`."
+          }
+        }
+      },
+      "VectorStoreSearch": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "max_num_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10
+          },
+          "filters": {
+            "$ref": "#/components/schemas/VectorStoreFilter"
+          },
+          "ranking_options": {
+            "type": "object",
+            "properties": {
+              "ranker": {
+                "type": "string",
+                "description": "Has no effect."
+              },
+              "score_threshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "hybrid_search": {
+                "type": "object",
+                "description": "How much each way of searching counts.",
+                "properties": {
+                  "text_weight": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "embedding_weight": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "rewrite_query": {
+            "type": "boolean",
+            "description": "Has no effect."
+          }
+        }
+      },
+      "VectorStoreText": {
+        "type": "object",
+        "required": [
+          "type",
+          "text"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "example": "text"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "VectorStoreResult": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "filename",
+          "score",
+          "attributes",
+          "content"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "description": "From 0 to 1, by the place in the ranking. Not comparable with the scores of OpenAI."
+          },
+          "attributes": {
+            "$ref": "#/components/schemas/VectorStoreAttributes"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreText"
+            }
+          }
+        }
+      },
+      "VectorStoreSearchResults": {
+        "type": "object",
+        "description": "The best parts of the files, best first.",
+        "required": [
+          "object",
+          "search_query",
+          "data",
+          "has_more",
+          "next_page"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "vector_store.search_results.page"
+          },
+          "search_query": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreResult"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_page": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "VectorStoreFileContent": {
+        "type": "object",
+        "description": "The parts of a file that are searched.",
+        "required": [
+          "object",
+          "data",
+          "has_more",
+          "next_page"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "vector_store.file_content.page"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreText"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_page": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "VectorStoreDeleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "deleted"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string"
           },
           "deleted": {
             "type": "boolean"
@@ -6817,6 +7600,1008 @@
           },
           "502": {
             "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "listVectorStores",
+        "summary": "List vector stores",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The vector stores.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStorePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "createVectorStore",
+        "summary": "Create a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new vector store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStore"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "getVectorStore",
+        "summary": "Get a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The vector store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStore"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "updateVectorStore",
+        "summary": "Change a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed vector store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStore"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "deleteVectorStore",
+        "summary": "Delete a vector store",
+        "description": "The uploaded files stay.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The vector store was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/search": {
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "searchVectorStore",
+        "summary": "Search in a vector store",
+        "description": "Finds parts of the files by their words, and by their meaning if an embedding model is set.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreSearch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreSearchResults"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/files": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "listVectorStoreFiles",
+        "summary": "List the files of a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "in_progress",
+                "completed",
+                "failed",
+                "cancelled"
+              ]
+            },
+            "description": "Only files in this state."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFilePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "addVectorStoreFile",
+        "summary": "Add a file to a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file, which is read in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/files/{file_id}": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "getVectorStoreFile",
+        "summary": "Get a file of a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "updateVectorStoreFile",
+        "summary": "Change the attributes of a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "removeVectorStoreFile",
+        "summary": "Remove a file from a vector store",
+        "description": "The uploaded file stays.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/files/{file_id}/content": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "getVectorStoreFileContent",
+        "summary": "Get the searchable text of a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileContent"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/file_batches": {
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "createVectorStoreFileBatch",
+        "summary": "Add files to a vector store",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileBatchCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The batch, which is read in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileBatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/file_batches/{batch_id}": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "getVectorStoreFileBatch",
+        "summary": "Get a batch of files",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the batch."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileBatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel": {
+      "post": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "cancelVectorStoreFileBatch",
+        "summary": "Stop reading a batch of files",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the batch."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The batch. Files that were read stay in the vector store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileBatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          }
+        }
+      }
+    },
+    "/v1/vector_stores/{id}/file_batches/{batch_id}/files": {
+      "get": {
+        "tags": [
+          "VectorStores"
+        ],
+        "operationId": "listVectorStoreFileBatchFiles",
+        "summary": "List the files of a batch",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the batch."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "in_progress",
+                "completed",
+                "failed",
+                "cancelled"
+              ]
+            },
+            "description": "Only files in this state."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFilePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
           }
         }
       }

@@ -4,6 +4,7 @@ mod basalt_e2e;
 mod comfy;
 mod comfyui_e2e;
 mod e2e;
+mod embedder;
 pub mod files;
 mod llamacpp_e2e;
 mod load;
@@ -36,6 +37,7 @@ use crate::{
 };
 
 pub use comfy::ComfyMock;
+pub use embedder::Embedder;
 pub use mcp::McpStandIn;
 pub use mock::{Mock, PICTURE};
 pub use oidc::OidcMock;
@@ -71,6 +73,7 @@ pub struct TestServer {
     pub http: reqwest::Client,
     addr: SocketAddr,
     task: JoinHandle<()>,
+    indexer: JoinHandle<()>,
     _stop: oneshot::Sender<()>,
     dir: TempDir,
 }
@@ -98,6 +101,7 @@ impl TestServer {
         let (stop, stopped) = oneshot::channel();
         tokio::spawn(write_log(db.clone(), records, stopped));
         let app = Arc::new(App::new(live, db, metrics).unwrap());
+        let indexer = tokio::spawn(crate::proxy::run_indexer(Arc::clone(&app)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let service =
@@ -111,6 +115,7 @@ impl TestServer {
             http: reqwest::Client::new(),
             addr,
             task,
+            indexer,
             _stop: stop,
             dir,
         }
@@ -141,6 +146,7 @@ impl TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.task.abort();
+        self.indexer.abort();
     }
 }
 
