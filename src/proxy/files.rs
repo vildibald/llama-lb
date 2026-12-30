@@ -36,7 +36,7 @@ const PURPOSES: [&str; 6] = [
 const MAX_PAGE: u32 = 10_000;
 
 /// The caller, if they may work with files.
-fn caller(app: &Arc<App>, headers: &HeaderMap) -> Result<Caller, ApiError> {
+pub(super) fn caller(app: &Arc<App>, headers: &HeaderMap) -> Result<Caller, ApiError> {
     let caller = app.authenticate(headers, &[Scope::Responses])?;
     check_permission(&caller)?;
     Ok(caller)
@@ -51,7 +51,7 @@ pub(super) fn check_permission(caller: &Caller) -> Result<(), ApiError> {
     ))
 }
 
-fn respond(result: Result<impl IntoResponse, ApiError>) -> Response {
+pub(super) fn respond(result: Result<impl IntoResponse, ApiError>) -> Response {
     match result {
         Ok(response) => response.into_response(),
         Err(error) => error.response(Api::Responses),
@@ -105,26 +105,24 @@ async fn save(app: &Arc<App>, headers: &HeaderMap, body: Body) -> Result<Json<Va
         created_at,
         expires_at: lifetime(&form)?.map(|secs| created_at + secs * 1000),
     };
-    let storage = caller.key.storage(limits);
-    let bytes = |mb: u32| i64::from(mb) << 20;
-    let quotas: Vec<_> = [
-        storage
-            .key
-            .map(|limit| Quota::Key(&caller.key.id, bytes(limit))),
-        storage
-            .user
-            .map(|(id, limit)| Quota::User(id, bytes(limit))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let is_saved = app.db.add_file(&file, data, &quotas).await;
+    let is_saved = app.db.add_file(&file, data, &quotas(&caller)).await;
     if !is_saved.map_err(|error| internal(&error))? {
         return Err(ApiError::BadRequest(
             "there is not enough space left for this file; delete others first".to_owned(),
         ));
     }
     Ok(Json(file_json(&file)))
+}
+
+/// What the files of the caller may take.
+pub(super) fn quotas(caller: &Caller) -> Vec<Quota<'_>> {
+    let storage = caller.key.storage(&caller.snapshot.config().files);
+    let bytes = |mb: u32| i64::from(mb) << 20;
+    let key = storage.key;
+    let key = key.map(|limit| Quota::Key(&caller.key.id, bytes(limit)));
+    let user = storage.user;
+    let user = user.map(|(id, limit)| Quota::User(id, bytes(limit)));
+    [key, user].into_iter().flatten().collect()
 }
 
 /// The seconds after which the client wants a file to be deleted.

@@ -136,11 +136,14 @@ impl Cli {
         let maintenance = tokio::spawn(metrics::maintain(Arc::clone(&app)));
         jobs::resume(&app).await?;
         let health = tokio::spawn(health::run(Arc::clone(&app)));
+        let indexer = tokio::spawn(crate::proxy::run_indexer(Arc::clone(&app)));
         let result = server::serve(listen, Arc::clone(&app)).await;
         watcher.abort();
         let _ = watcher.await;
         health.abort();
         let _ = health.await;
+        indexer.abort();
+        let _ = indexer.await;
         maintenance.abort();
         let _ = maintenance.await;
         // The last requests are saved before the database closes.

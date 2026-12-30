@@ -4,6 +4,7 @@ mod api;
 mod attachments;
 pub mod comfyui;
 pub mod effort;
+mod embed;
 mod files;
 mod forward;
 mod mcp;
@@ -21,6 +22,7 @@ mod stills;
 #[cfg(test)]
 mod tests;
 mod tool_names;
+mod vector_stores;
 mod videos;
 mod wan2gp;
 mod web_search;
@@ -28,6 +30,7 @@ mod web_search;
 pub use mcp::Pictures;
 #[cfg(test)]
 pub use stills::frames;
+pub use vector_stores::{Indexer, run as run_indexer};
 
 use std::{future::Future, sync::Arc};
 
@@ -45,7 +48,7 @@ use self::forward::new_id;
 use crate::{
     api::{
         Server, client_public_routes, client_routes, conversations_routes, files_routes,
-        responses_routes,
+        responses_routes, vector_stores_routes,
     },
     config::{Api, Scope},
     db::{
@@ -63,6 +66,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(responses_routes::<Server>())
         .merge(conversations_routes::<Server>())
         .merge(files_routes::<Server>())
+        .merge(vector_stores_routes::<Server>())
         .merge(comfyui::more_routes())
 }
 
@@ -398,7 +402,7 @@ fn same_conversation_revision(current: &ConversationState, expected: &Conversati
     same_conversation_instance(current, expected) && current.version == expected.version
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListItemsQuery {
     after: Option<String>,

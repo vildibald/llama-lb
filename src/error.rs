@@ -28,6 +28,8 @@ pub enum ApiError {
     VideoNotFound(String),
     /// The uploaded file does not exist or belongs to another API key.
     FileNotFound(String),
+    /// Something else with a name that does not exist or belongs to another API key.
+    Missing(String),
     /// The gateway does not offer this path of a backend, or the API key lacks the scope.
     Forbidden(String),
     /// The stored state cannot accept this operation.
@@ -50,7 +52,8 @@ impl ApiError {
             Self::ModelNotFound(_)
             | Self::ResponseNotFound
             | Self::VideoNotFound(_)
-            | Self::FileNotFound(_) => StatusCode::NOT_FOUND,
+            | Self::FileNotFound(_)
+            | Self::Missing(_) => StatusCode::NOT_FOUND,
             Self::BadRequest(_) | Self::SavedPromptsDeprecated => StatusCode::BAD_REQUEST,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -77,6 +80,7 @@ impl ApiError {
             Self::Busy => "all slots are in use, try again shortly".to_owned(),
             Self::VideoNotFound(id) => format!("there is no video {id:?}"),
             Self::FileNotFound(id) => format!("there is no file {id:?}"),
+            Self::Missing(what) => format!("there is no {what}"),
             Self::ResponseNotFound => "the response or conversation was not found".to_owned(),
         }
     }
@@ -96,9 +100,10 @@ impl ApiError {
                     }
                     Self::Busy => ("rate_limit_error", Some("no_free_slot")),
                     Self::Unavailable(_) => ("server_error", None),
-                    Self::ResponseNotFound | Self::VideoNotFound(_) | Self::FileNotFound(_) => {
-                        ("invalid_request_error", Some("resource_not_found"))
-                    }
+                    Self::ResponseNotFound
+                    | Self::VideoNotFound(_)
+                    | Self::FileNotFound(_)
+                    | Self::Missing(_) => ("invalid_request_error", Some("resource_not_found")),
                     Self::ResponseConflict(_) => ("invalid_request_error", Some("conflict")),
                 };
                 let param = matches!(self, Self::SavedPromptsDeprecated).then_some("prompt");
@@ -114,7 +119,8 @@ impl ApiError {
                     Self::ModelNotFound(_)
                     | Self::ResponseNotFound
                     | Self::VideoNotFound(_)
-                    | Self::FileNotFound(_) => "not_found_error",
+                    | Self::FileNotFound(_)
+                    | Self::Missing(_) => "not_found_error",
                     Self::BadRequest(_)
                     | Self::ResponseConflict(_)
                     | Self::SavedPromptsDeprecated => "invalid_request_error",

@@ -34,7 +34,7 @@ use crate::{
     error::ApiError,
     health,
     metrics::{Recording, Splitter, data},
-    router::{self, EndpointKind, Plan, RouteKind, SlotGuard},
+    router::{self, EndpointKind, Plan, Pool, RouteKind, SlotGuard},
     state::{App, Caller, InsertionStatus, ResponseOwner, ResponseRegistry},
 };
 
@@ -405,11 +405,7 @@ async fn generate(
                 return Ok((response, Some(slot), hide_usage, hide_progress));
             }
             Err(error) => {
-                if let SendError::Connect(reason) = &error
-                    && caller.snapshot.config().health.mark_dead_on_connect_error
-                {
-                    health::report(app, slot.pool(), &Err(reason.clone())).await;
-                }
+                report_dead(app, caller, slot.pool(), &error).await;
                 // The client has waited long enough, and another try could take as long again.
                 is_final |= matches!(error, SendError::TimedOut);
                 failure = Some(error);
@@ -439,6 +435,15 @@ async fn generate(
         None if plan.is_only_full() => ApiError::Busy,
         None => plan.unsupported().unwrap_or_else(|| unavailable(model)),
     })
+}
+
+/// Notes that a backend is dead if it could not be reached.
+pub(super) async fn report_dead(app: &App, caller: &Caller, pool: &Pool, error: &SendError) {
+    if let SendError::Connect(reason) = error
+        && caller.snapshot.config().health.mark_dead_on_connect_error
+    {
+        health::report(app, pool, &Err(reason.clone())).await;
+    }
 }
 
 /// A request for backends that have no Responses API or not the tools.
@@ -3230,7 +3235,11 @@ impl<'a> Target<'a> {
         if !is_open {
             return None;
         }
-        let model = config.openrouter.embedding_model.as_ref()?;
+        Self::openrouter_embeddings(caller, config.openrouter.embedding_model.as_ref()?)
+    }
+
+    /// A model for embeddings at `OpenRouter`, if this API key may use `OpenRouter` at all.
+    pub(super) fn openrouter_embeddings(caller: &'a Caller, model: &'a str) -> Option<Self> {
         let account = Self::account(caller)?;
         Some(Self::at_account(caller, account, "/v1/embeddings", model))
     }
@@ -3269,7 +3278,7 @@ impl<'a> Target<'a> {
 
 /// Returns the response and whether progress chunks must be hidden: the gateway
 /// asked for them, the client did not.
-async fn send(
+pub(super) async fn send(
     app: &App,
     target: &Target<'_>,
     endpoint: Endpoint,

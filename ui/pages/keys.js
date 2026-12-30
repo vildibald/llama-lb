@@ -3,7 +3,7 @@ import { h, status, time } from "../dom.js";
 import { entries } from "../entries.js";
 import { commandRow, installCommands, installPanel, plainHttpWarning } from "./key-install.js";
 
-export const FILES = "Files may be uploaded, which llama-lb keeps, and used in Responses";
+export const FILES = "Files may be uploaded, which llama-lb keeps, searched, and used in Responses";
 
 /** What decides which requests a key, or all keys of a user, may make. */
 export const limitFields = ({ models, accounts, servers }, { who, slots, space }) => [

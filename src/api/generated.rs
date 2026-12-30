@@ -1071,6 +1071,209 @@ pub fn files_routes<T: Files>() -> Router<Arc<App>> {
         .route("/v1/files/{id}/content", routing::get(T::download_file))
 }
 
+/// Operations of the tag VectorStores with authentication.
+pub trait VectorStores: Send + Sync + 'static {
+    /// What the operations need to know of a request besides its parameters.
+    type Context: FromRequestParts<Arc<App>> + Send + 'static;
+
+    /// List vector stores
+    ///
+    /// `GET /v1/vector_stores`
+    fn list_vector_stores(
+        app: State<Arc<App>>,
+        context: Self::Context,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Create a vector store
+    ///
+    /// `POST /v1/vector_stores`
+    fn create_vector_store(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get a vector store
+    ///
+    /// `GET /v1/vector_stores/{id}`
+    fn get_vector_store(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Change a vector store
+    ///
+    /// `POST /v1/vector_stores/{id}`
+    fn update_vector_store(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Delete a vector store
+    ///
+    /// `DELETE /v1/vector_stores/{id}`
+    fn delete_vector_store(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Search in a vector store
+    ///
+    /// `POST /v1/vector_stores/{id}/search`
+    fn search_vector_store(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// List the files of a vector store
+    ///
+    /// `GET /v1/vector_stores/{id}/files`
+    fn list_vector_store_files(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Add a file to a vector store
+    ///
+    /// `POST /v1/vector_stores/{id}/files`
+    fn add_vector_store_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get a file of a vector store
+    ///
+    /// `GET /v1/vector_stores/{id}/files/{file_id}`
+    fn get_vector_store_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Change the attributes of a file
+    ///
+    /// `POST /v1/vector_stores/{id}/files/{file_id}`
+    fn update_vector_store_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Remove a file from a vector store
+    ///
+    /// `DELETE /v1/vector_stores/{id}/files/{file_id}`
+    fn remove_vector_store_file(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get the searchable text of a file
+    ///
+    /// `GET /v1/vector_stores/{id}/files/{file_id}/content`
+    fn get_vector_store_file_content(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Add files to a vector store
+    ///
+    /// `POST /v1/vector_stores/{id}/file_batches`
+    fn create_vector_store_file_batch(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        id: Path<String>,
+        body: Body,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Get a batch of files
+    ///
+    /// `GET /v1/vector_stores/{id}/file_batches/{batch_id}`
+    fn get_vector_store_file_batch(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// Stop reading a batch of files
+    ///
+    /// `POST /v1/vector_stores/{id}/file_batches/{batch_id}/cancel`
+    fn cancel_vector_store_file_batch(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+
+    /// List the files of a batch
+    ///
+    /// `GET /v1/vector_stores/{id}/file_batches/{batch_id}/files`
+    fn list_vector_store_file_batch_files(
+        app: State<Arc<App>>,
+        context: Self::Context,
+        path: Path<(String, String)>,
+    ) -> impl Future<Output = Response> + Send;
+}
+
+/// The routes of [`VectorStores`].
+pub fn vector_stores_routes<T: VectorStores>() -> Router<Arc<App>> {
+    Router::new()
+        .route(
+            "/v1/vector_stores",
+            routing::get(T::list_vector_stores).post(T::create_vector_store),
+        )
+        .route(
+            "/v1/vector_stores/{id}",
+            routing::get(T::get_vector_store)
+                .post(T::update_vector_store)
+                .delete(T::delete_vector_store),
+        )
+        .route(
+            "/v1/vector_stores/{id}/search",
+            routing::post(T::search_vector_store),
+        )
+        .route(
+            "/v1/vector_stores/{id}/files",
+            routing::get(T::list_vector_store_files).post(T::add_vector_store_file),
+        )
+        .route(
+            "/v1/vector_stores/{id}/files/{file_id}",
+            routing::get(T::get_vector_store_file)
+                .post(T::update_vector_store_file)
+                .delete(T::remove_vector_store_file),
+        )
+        .route(
+            "/v1/vector_stores/{id}/files/{file_id}/content",
+            routing::get(T::get_vector_store_file_content),
+        )
+        .route(
+            "/v1/vector_stores/{id}/file_batches",
+            routing::post(T::create_vector_store_file_batch),
+        )
+        .route(
+            "/v1/vector_stores/{id}/file_batches/{batch_id}",
+            routing::get(T::get_vector_store_file_batch),
+        )
+        .route(
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/cancel",
+            routing::post(T::cancel_vector_store_file_batch),
+        )
+        .route(
+            "/v1/vector_stores/{id}/file_batches/{batch_id}/files",
+            routing::get(T::list_vector_store_file_batch_files),
+        )
+}
+
 /// Operations of the tag Account without authentication.
 pub trait AccountPublic: Send + Sync + 'static {
     /// What the operations need to know of a request besides its parameters.

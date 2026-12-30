@@ -37,6 +37,8 @@ pub struct Config {
     pub web_search: WebSearch,
     #[serde(default)]
     pub files: Files,
+    #[serde(default)]
+    pub file_search: FileSearch,
     /// Servers whose tools the `mcp` tool of Responses may call.
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
@@ -329,6 +331,35 @@ impl Default for Files {
         Self {
             max_file_mb: 32,
             max_storage_mb: 1024,
+        }
+    }
+}
+
+/// Searching in vector stores, and the `file_search` tool of Responses for backends that do not have
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileSearch {
+    /// The model to search by meaning with; unset means that only words are searched for.
+    pub embedding_model: Option<String>,
+    /// What the model wants to have in front of questions.
+    pub query_prefix: String,
+    /// What the model wants to have in front of texts to be found.
+    pub document_prefix: String,
+    /// How many chunks the model gets for a search if the client does not say.
+    pub max_results: u32,
+    /// How many searches one response may take.
+    pub max_searches: u32,
+}
+
+impl Default for FileSearch {
+    fn default() -> Self {
+        Self {
+            embedding_model: None,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+            max_results: 8,
+            max_searches: 10,
         }
     }
 }

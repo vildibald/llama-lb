@@ -22,11 +22,12 @@ OUTPUT = ROOT / "src" / "api" / "generated.rs"
 
 # Bodies of these tags go to a backend unchanged, or have errors in the format of the upstream
 # API. The stubs pass them on unread.
-RAW_BODY_TAGS = {"Client", "Responses", "Conversations", "Files"}
+RAW_BODY_TAGS = {"Client", "Responses", "Conversations", "Files", "VectorStores"}
 
 # Operations that read the query themselves, because their errors are more specific than axum's.
 RAW_QUERY = {
     "listInputItems", "listConversations", "listConversationItems", "listFiles", "listLoras",
+    "listVectorStores", "listVectorStoreFiles", "listVectorStoreFileBatchFiles",
 }
 
 # Path parameters that also match slashes.

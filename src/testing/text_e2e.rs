@@ -321,6 +321,32 @@ pub async fn reads_files(engine: &TextEngine<'_>, expected: &str) {
     assert!(!text.is_empty() && text.contains(expected), "{text}");
 }
 
+/// A vector store with two files that can be searched.
+pub async fn vector_store(server: &TestServer) -> Value {
+    let mut files = Vec::new();
+    for (name, text) in [
+        ("pay.md", "The salary is paid on the 15th of every month."),
+        ("pets.md", "Dogs may come to the office on Fridays."),
+    ] {
+        let part = Part::bytes(text.as_bytes()).file_name(name);
+        let form = Form::new().part("file", part).text("purpose", "assistants");
+        let request = server.http.post(server.url("/v1/files")).multipart(form);
+        let file = json(request.bearer_auth(KEY).send().await.unwrap(), 200).await;
+        files.push(file["id"].clone());
+    }
+    let body = json!({"file_ids": files});
+    let mut store = json(server.post("/v1/vector_stores", &body).await, 200).await;
+    let path = format!("/v1/vector_stores/{}", store["id"].as_str().unwrap());
+    let end = Instant::now() + Duration::from_secs(30);
+    while store["status"] != "completed" {
+        assert!(Instant::now() < end, "{store}");
+        sleep(Duration::from_millis(100)).await;
+        store = json(server.get(&path).await, 200).await;
+    }
+    assert_eq!(store["file_counts"]["completed"], 2, "{store}");
+    store["id"].clone()
+}
+
 /// Goes on after a call of an MCP server. If the model can decide on its own to call a tool, it has to
 /// do so, with an approval and without one.
 pub async fn calls_mcp_servers(engine: &TextEngine<'_>, can_decide: bool) {

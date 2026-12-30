@@ -17,13 +17,14 @@ use crate::{
     state::App,
 };
 
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 8] = [
     "routing",
     "health",
     "retention",
     "clients",
     "web_search",
     "files",
+    "file_search",
     "openrouter",
 ];
 
@@ -36,6 +37,7 @@ fn section(snapshot: &Snapshot, name: &str) -> Value {
         "clients" => json!(config.clients),
         "web_search" => json!(config.web_search),
         "files" => json!(config.files),
+        "file_search" => json!(config.file_search),
         _ => json!(config.openrouter),
     };
     // Accounts have an API of their own.

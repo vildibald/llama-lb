@@ -11,6 +11,9 @@ const MIN_SECRET_BYTES: usize = 32;
 /// A file is in memory as a whole while it is sent, and in one row of the database.
 const MAX_FILE_MB: u32 = 512;
 
+/// The same as clients can ask for.
+const MAX_CHUNKS: u32 = 50;
+
 impl Config {
     /// Every problem found, as messages for the operator. Empty when the config is usable.
     pub fn problems(&self) -> Vec<String> {
@@ -26,6 +29,15 @@ impl Config {
         }
         if self.files.max_file_mb > MAX_FILE_MB {
             out.push(format!("files.max_file_mb: must be at most {MAX_FILE_MB}"));
+        }
+        if self.file_search.max_results > MAX_CHUNKS {
+            out.push(format!(
+                "file_search.max_results: must be at most {MAX_CHUNKS}"
+            ));
+        }
+        // Another name can be one that OpenRouter makes the embeddings for.
+        if self.file_search.embedding_model.as_deref() == Some("") {
+            out.push("file_search.embedding_model: must not be empty".to_owned());
         }
         self.check_mcp_servers(&mut out);
         self.check_users(&mut out);
@@ -95,6 +107,14 @@ impl Config {
             ),
             ("files.max_file_mb", u64::from(self.files.max_file_mb)),
             ("files.max_storage_mb", u64::from(self.files.max_storage_mb)),
+            (
+                "file_search.max_results",
+                u64::from(self.file_search.max_results),
+            ),
+            (
+                "file_search.max_searches",
+                u64::from(self.file_search.max_searches),
+            ),
         ];
         for (field, value) in positive {
             if value == 0 {
@@ -594,6 +614,14 @@ mod tests {
             => "files.max_file_mb: must be at most 512";
         no_storage: |c| c.files.max_storage_mb = 0
             => "files.max_storage_mb: must be at least 1";
+        no_chunks: |c| c.file_search.max_results = 0
+            => "file_search.max_results: must be at least 1";
+        too_many_chunks: |c| c.file_search.max_results = 51
+            => "file_search.max_results: must be at most 50";
+        no_file_searches: |c| c.file_search.max_searches = 0
+            => "file_search.max_searches: must be at least 1";
+        unnamed_model_for_files: |c| c.file_search.embedding_model = Some(String::new())
+            => "file_search.embedding_model: must not be empty";
         no_storage_for_a_key: |c| c.api_keys[0].max_storage_mb = Some(0)
             => "api_keys.laptop.max_storage_mb: must be at least 1";
         zero_max_slots: |c| c.api_keys[0].max_slots = Some(0)

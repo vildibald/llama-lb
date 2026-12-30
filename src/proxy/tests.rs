@@ -1,4 +1,5 @@
 mod files;
+mod vector_stores;
 
 use std::{sync::Arc, time::Duration};
 
@@ -20,7 +21,7 @@ use crate::{
     },
     router::EndpointKind,
     testing::{
-        KEY, McpStandIn, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually,
+        Embedder, KEY, McpStandIn, Mock, SearXng, Searcher, TestServer, chat, dead_url, eventually,
         screenshot,
     },
 };
