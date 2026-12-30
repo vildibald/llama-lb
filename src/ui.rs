@@ -1,4 +1,4 @@
-//! The web pages, embedded into the binary.
+//! The web pages, embedded into the binary. `make web` builds them from `ui/`.
 
 use axum::{
     Router,
@@ -14,7 +14,7 @@ use rust_embed::{Embed, EmbeddedFile};
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
 
 #[derive(Embed)]
-#[folder = "ui/"]
+#[folder = "ui/dist/"]
 struct Files;
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
@@ -92,6 +92,12 @@ mod tests {
     use super::*;
     use crate::testing::TestServer;
 
+    /// The script that a built page loads, relative to it.
+    fn script_of(page: &str) -> &str {
+        let start = page.find("src=\"./").expect("a script") + "src=\"./".len();
+        &page[start..start + page[start..].find('"').unwrap()]
+    }
+
     #[tokio::test]
     async fn serves_the_admin_ui_below_the_base_path_too() {
         let server = TestServer::start(|c| c.server.public_base_path = "/llm".into()).await;
@@ -102,8 +108,10 @@ mod tests {
             assert_eq!(page.url().path(), format!("{base}/admin/"));
             assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
             assert!(page.headers().contains_key("content-security-policy"));
-            assert!(page.text().await.unwrap().contains("app.js"));
-            let script = server.get(&format!("{base}/admin/app.js")).await;
+            let text = page.text().await.unwrap();
+            let script = server
+                .get(&format!("{base}/admin/{}", script_of(&text)))
+                .await;
             assert_eq!(
                 script.headers()["content-type"],
                 "text/javascript; charset=utf-8"
@@ -117,16 +125,10 @@ mod tests {
     #[tokio::test]
     async fn the_pages_link_to_the_swagger_ui() {
         let server = TestServer::start(|c| c.server.public_base_path = "/llm".into()).await;
-        let helpers = server.get("/admin/dom.js").await.text().await.unwrap();
-        assert!(helpers.contains(r#"href: "../docs/""#));
         for page in ["/admin/", "/usage/", "/llm/admin/", "/llm/usage/"] {
             let docs = server.get(&format!("{page}../docs/")).await;
             assert_eq!(docs.status(), 200, "{page}");
             assert!(docs.text().await.unwrap().contains("SwaggerUIBundle"));
-        }
-        for script in ["app.js", "usage.js"] {
-            let script = server.get(&format!("/admin/{script}")).await;
-            assert!(script.text().await.unwrap().contains("apiDocs()"));
         }
     }
 
@@ -146,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn an_unchanged_file_is_not_sent_again() {
         let server = TestServer::start(|_| {}).await;
-        let url = server.url("/admin/style.css");
+        let url = server.url("/admin/icon.svg");
         let first = server.http.get(&url).send().await.unwrap();
         let tag = first.headers()["etag"].clone();
         let request = server.http.get(&url).header("if-none-match", tag);

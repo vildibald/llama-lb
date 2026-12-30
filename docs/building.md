@@ -1,12 +1,14 @@
 # Building
 
-Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compiler. `make tools` checks for them and downloads a missing Rust toolchain into `.bin`. `make generate` and `make lint` need Python 3, and `make test` also PyYAML (`python3 -c "import yaml"`), for the omp merge test.
+Linux and macOS are supported. You need Rust 1.94 or newer, a C and C++ compiler and, for the web UI, Node 24 or newer with npm. `make tools` checks for them and downloads a missing Rust toolchain into `.bin`. The make targets build the web UI before the server, which embeds it; a plain `cargo build` needs `make web` first. `make generate` and `make lint` need Python 3, and `make test` also PyYAML (`python3 -c "import yaml"`), for the omp merge test.
 
 | Command | |
 |---|---|
 | `make generate` | Rust stubs of the API from `openapi/openapi.json` |
-| `make lint` | check that the stubs are up to date, formatting check and clippy (all, pedantic, nursery) |
-| `make test` | Rust and Python tests |
+| `make web` | build the web UI into `ui/dist` |
+| `make lint` | check that the stubs are up to date, type check of the web UI, formatting checks and clippy (all, pedantic, nursery) |
+| `make test` | Rust, TypeScript and Python tests |
+| `make test-e2e-ui` | the web UI in a real browser, see [below](#web-ui) |
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
 | `make test-e2e` | tests with real engines, see [below](#tests-with-real-engines) |
@@ -20,7 +22,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.
 
-`make lint` and `make test` must pass before every commit. CI runs both, builds the Docker image and runs `make test-sandbox`. That needs Docker and the AppArmor profile from [code-interpreter.md](code-interpreter.md#setting-up-the-sandbox), or another one that allows user namespaces and mounts, in `SANDBOX_APPARMOR`.
+`make lint` and `make test` must pass before every commit. CI runs both and `make test-e2e-ui`, builds the Docker image and runs `make test-sandbox`. The latter needs Docker and the AppArmor profile from [code-interpreter.md](code-interpreter.md#setting-up-the-sandbox), or another one that allows user namespaces and mounts, in `SANDBOX_APPARMOR`.
 
 ## API
 
@@ -106,7 +108,11 @@ The first run builds an image of about 5 GB and downloads about 18 GB of models.
 
 ## Web UI
 
-The UI in `ui/` is plain HTML, CSS and JavaScript modules, without a build step. A debug build reads the files from disk, so a reload of the page shows a change; a release build embeds them. `ui/vendor` has uPlot 1.6.32, unchanged from npm.
+The UI in `ui/` is Svelte and TypeScript, built with Vite into `ui/dist`. A debug build of llama-lb reads the files from there, so `make web` and a reload of the page show a change; a release build embeds them.
+
+While working on the pages, `npm --prefix ui run dev` serves them with hot reload at `http://localhost:5173/admin/` and `http://localhost:5173/usage/`, and passes their requests on to the server of `make run-dev`.
+
+`make test-e2e-ui` runs the Playwright tests in `ui/e2e` with a debug build. Every test starts llama-lb with a database of its own and a mock backend. The first run downloads Chromium; on a system without its libraries, `cd ui && sudo npx playwright install-deps chromium` adds them.
 
 ## Releases
 

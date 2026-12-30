@@ -6,3 +6,6 @@
 !openapi
 !src
 !ui
+ui/node_modules
+ui/test-results
+ui/dist

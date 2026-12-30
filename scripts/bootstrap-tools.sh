@@ -1,5 +1,5 @@
 #!/bin/sh
-# Make sure cargo and rustc exist.
+# Make sure that cargo, rustc and Node exist.
 # A toolchain already on PATH is used as is; a missing one is downloaded into
 # $TOOLS_DIR (default .bin). Writes $TOOLS_DIR/env.mk for the Makefile.
 # SKIP_TOOLS=1 skips everything (CI that provides its own tools).
@@ -27,6 +27,9 @@ fetch() { curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"; }
 missing=
 have cc || missing="$missing cc"
 have c++ || missing="$missing c++"
+# Builds the web UI.
+have npm && have node && [ "$(node --version | cut -c2- | cut -d. -f1)" -ge 24 ] ||
+	missing="$missing node-24-with-npm"
 if [ "$os" = darwin ] && ! xcode-select -p >/dev/null 2>&1; then
 	missing="$missing xcode-command-line-tools"
 fi

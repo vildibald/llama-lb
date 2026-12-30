@@ -25,12 +25,34 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
       - name: Lint
         run: make lint
       - name: Install Python test dependencies
         run: sudo apt-get update && sudo apt-get install -y python3-yaml
       - name: Test
         run: make test
+
+  ui:
+    name: web UI in a browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install the libraries of the browser
+        run: make ui/node_modules/.package-lock.json && cd ui && npx playwright install-deps chromium
+      - name: Try the pages
+        run: make test-e2e-ui
 
   docker:
     name: docker build

@@ -1,0 +1,658 @@
+@import "./colors.css";
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--plane);
+  color: var(--ink);
+  font:
+    15px/1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+a {
+  color: var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+main:focus {
+  outline: none;
+}
+main {
+  width: 100%;
+  margin: 0 auto;
+  padding: 24px;
+}
+h1 {
+  font-size: 24px;
+  margin: 0 0 16px;
+}
+h2 {
+  font-size: 17px;
+  margin: 0;
+}
+h3 {
+  font-size: 15px;
+  margin: 0;
+}
+section > h2 {
+  margin: 24px 0 12px;
+}
+.card h2 {
+  margin: 0;
+}
+.muted {
+  color: var(--ink-2);
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+  padding: 10px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+header .docs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.brand {
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: none;
+}
+.user {
+  color: var(--ink-2);
+}
+
+.card {
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+.cards p {
+  margin: 4px 0;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.tile {
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.tile .label {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.tile .value {
+  font-size: 26px;
+  font-weight: 600;
+}
+.tile .muted {
+  font-size: 12px;
+}
+
+.status {
+  white-space: nowrap;
+  font-size: 14px;
+}
+.status .mark {
+  margin-right: 6px;
+  font-size: 12px;
+}
+.good .mark {
+  color: var(--good);
+}
+.critical .mark {
+  color: var(--critical);
+}
+.warning .mark {
+  color: var(--warning);
+}
+.neutral .mark {
+  color: var(--ink-2);
+}
+
+.slots {
+  margin: 12px 0;
+}
+.meter {
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+.meter div {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.meter .full {
+  background: var(--critical);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 16px;
+  margin: 0;
+}
+dt {
+  color: var(--ink-2);
+}
+dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.problem {
+  color: var(--critical);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.message {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.message.error {
+  border-color: var(--critical);
+}
+.message.warning {
+  border-color: var(--warning);
+}
+.message.info {
+  border-color: var(--info);
+}
+p.warning {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--warning);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.message p.warning {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+label {
+  display: block;
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+input:not([type="checkbox"]),
+select,
+textarea {
+  width: 100%;
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+}
+button {
+  padding: 6px 14px;
+  background: var(--surface);
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  cursor: pointer;
+}
+button:hover {
+  border-color: var(--ink-2);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+form > .primary {
+  margin-top: 16px;
+}
+.narrow {
+  max-width: 420px;
+}
+.login {
+  max-width: 400px;
+  padding-top: 12vh;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 16px;
+}
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.filter select,
+.filter input {
+  width: auto;
+  max-width: 220px;
+}
+.choice {
+  display: flex;
+}
+.choice button {
+  border-radius: 0;
+  margin-left: -1px;
+}
+.choice button:first-child {
+  border-radius: 6px 0 0 6px;
+  margin-left: 0;
+}
+.choice button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.choice [aria-pressed="true"] {
+  background: var(--track);
+  font-weight: 600;
+}
+
+.stack {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.loading {
+  opacity: 0.6;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+.swatch.line {
+  height: 3px;
+  width: 14px;
+  vertical-align: 4px;
+}
+.plot {
+  position: relative;
+  min-height: 240px;
+  margin-top: 8px;
+}
+.empty {
+  padding: 32px 0;
+  color: var(--ink-2);
+  text-align: center;
+}
+.tooltip {
+  position: absolute;
+  top: 8px;
+  z-index: 1;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tooltip .entry {
+  color: var(--ink-2);
+}
+.tooltip strong {
+  margin-right: 6px;
+  color: var(--ink);
+}
+details {
+  margin-top: 8px;
+  font-size: 13px;
+}
+summary {
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.scroll {
+  overflow: auto;
+  max-height: 420px;
+  margin-top: 8px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th,
+td {
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--grid);
+  text-align: left;
+  font-weight: 400;
+  vertical-align: baseline;
+}
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+tfoot th,
+tfoot td {
+  border-bottom: 0;
+  font-weight: 600;
+}
+.sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+.sort:hover {
+  color: var(--ink);
+}
+
+.bars {
+  display: grid;
+  grid-template-columns: minmax(60px, max-content) minmax(0, 1fr) max-content;
+  gap: 10px 12px;
+  align-items: center;
+  margin-top: 12px;
+}
+.bars > div:first-child,
+.bars > div:nth-child(3n + 1) {
+  overflow-wrap: anywhere;
+}
+.bar {
+  height: 16px;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+}
+.track {
+  display: flex;
+  gap: 2px;
+  height: 16px;
+}
+.part,
+.rest {
+  flex: 0 1 0;
+  border-radius: 4px;
+  min-width: 0;
+}
+.rest {
+  background: var(--grid);
+}
+.bar:hover,
+.part:hover {
+  filter: brightness(1.12);
+}
+
+.tall {
+  max-height: none;
+}
+.actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.actions button {
+  margin: 2px 0 2px 6px;
+  padding: 3px 10px;
+  font-size: 13px;
+}
+.editing > td {
+  padding: 0 0 16px;
+}
+/* An open form stays on the screen when its table is wider than that. */
+.scroll {
+  container-type: inline-size;
+}
+.editing form {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+}
+.badge {
+  padding: 1px 8px;
+  border: 1px solid var(--axis);
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.badge.changed {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.link {
+  padding: 0 0 0 8px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+}
+.plain {
+  padding: 0;
+  list-style: none;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 4px 24px;
+  padding-top: 4px;
+}
+.fields > .buttons,
+.fields > div:not(.field) {
+  grid-column: 1 / -1;
+}
+.fields > .field:has(> .objects) {
+  grid-column: 1 / -1;
+}
+.objects {
+  display: grid;
+  gap: 8px;
+}
+.objects textarea {
+  display: block;
+  font-family: monospace;
+  resize: vertical;
+}
+.field .label {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.field .row {
+  min-height: 22px;
+  margin-top: 12px;
+}
+.field .row label {
+  margin: 0;
+}
+.hint {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--ink);
+  font-size: 15px;
+}
+.buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.order {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.order li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 4px 8px;
+  background: var(--plane);
+  border: 1px solid var(--grid);
+  border-radius: 6px;
+  cursor: grab;
+}
+.order button {
+  padding: 0 8px;
+}
+.grow {
+  flex: 1;
+}
+.grip {
+  color: var(--ink-2);
+}
+
+button {
+  flex: none;
+}
+/* Only a picture, so it needs an aria-label. */
+button.icon {
+  padding: 0.35rem;
+  border-color: transparent;
+  background: none;
+  color: var(--ink-2);
+}
+button.icon:hover {
+  color: var(--ink);
+}
+.command + .command {
+  margin-top: 6px;
+}
+@media (max-width: 48rem) {
+  main {
+    padding: 16px;
+  }
+}
+
+.log {
+  font-size: 13px;
+}
+.log td {
+  white-space: nowrap;
+}
+.log .problem {
+  max-width: 340px;
+  white-space: normal;
+}
+pre {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.card > button {
+  margin-top: 12px;
+}
+main > .card {
+  margin-top: 16px;
+}
+
+.diff {
+  width: min(820px, 94vw);
+  max-height: 85vh;
+  padding: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.diff::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.diff h3 {
+  margin-top: 12px;
+}
+.diff th,
+.diff td {
+  overflow-wrap: anywhere;
+}
+
+.clickable {
+  cursor: pointer;
+}
+.clickable .link {
+  padding: 0;
+  margin-top: 8px;
+}
+.cards > .open {
+  grid-column: 1 / -1;
+}
+.slot-details {
+  margin-top: 8px;
+  cursor: auto;
+}
+.chart .row {
+  flex-wrap: wrap;
+}

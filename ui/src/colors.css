@@ -1,0 +1,36 @@
+/* The golden colors of llama-chat, and a palette for the lines of charts. */
+:root {
+  color-scheme: light dark;
+  /* The page, and what lies on it. */
+  --plane: light-dark(#f9f8f5, #091115);
+  --surface: light-dark(#ffffff, #121d21);
+  /* Text, and less important text. */
+  --ink: light-dark(#364349, #e7e6e4);
+  --ink-2: light-dark(#5a6063, #c2c0bc);
+  /* Lines, from the outline of inputs to the edge of a card. */
+  --axis: light-dark(#c6beb4, #435259);
+  --grid: light-dark(#ebe6e0, #232e34);
+  --border: light-dark(rgb(11 11 11 / 10%), rgb(255 255 255 / 10%));
+  /* Links and the focus. Darker gold on light, so that it is readable. */
+  --accent: light-dark(#8f5200, #ffa42e);
+  /* The background of the main button, and the text on it. */
+  --primary: light-dark(#cc7400, #ffa42e);
+  --on-primary: light-dark(#160e02, #091115);
+  /* The background of what is selected. */
+  --track: light-dark(#faecd6, #49371b);
+  --good: light-dark(#0e8420, #62a36c);
+  --warning: light-dark(#b83a14, #ff7a52);
+  --critical: light-dark(#c7162b, #d17b85);
+  --info: light-dark(#24598f, #7aa6d6);
+  /* Lines and areas of charts, in an order that stays readable with a color vision deficiency.
+     Gold comes first. All stand out 3:1 or more from the surface they are drawn on. */
+  --series-1: light-dark(#c68700, #d28e05);
+  --series-2: light-dark(#e16d9e, #e24d8b);
+  --series-3: light-dark(#008a17, #0aac23);
+  --series-4: light-dark(#6a4ce2, #9887ef);
+  --series-5: light-dark(#ec4647, #eb6263);
+  --series-6: light-dark(#257de0, #338ced);
+  --series-7: light-dark(#f26a23, #e76624);
+  --series-8: light-dark(#00a787, #00a888);
+  --other: light-dark(#948d85, #6e6e6e);
+}
