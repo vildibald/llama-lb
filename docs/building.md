@@ -10,6 +10,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 | `make fmt` | format the code |
 | `make load-test` | load test against mock backends |
 | `make test-e2e` | tests with real engines, see [below](#tests-with-real-engines) |
+| `make test-sandbox` | builds the [sandbox](code-interpreter.md) for code of models and tries to break out of it |
 | `make coverage` | test coverage, needs `cargo-llvm-cov` |
 | `make build`, `make release` | debug and release binary |
 | `make run`, `make run-release` | build and start the server with `config.yaml` |
@@ -19,7 +20,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer and a C and C++ compi
 
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.
 
-`make lint` and `make test` must pass before every commit. CI runs both and builds the Docker image.
+`make lint` and `make test` must pass before every commit. CI runs both, builds the Docker image and runs `make test-sandbox`. That needs Docker and the AppArmor profile from [code-interpreter.md](code-interpreter.md#setting-up-the-sandbox), or another one that allows user namespaces and mounts, in `SANDBOX_APPARMOR`.
 
 ## API
 
@@ -47,7 +48,7 @@ Outside of the document are the pages of the web UI, `/docs` without the slash a
 
 ### llama.cpp
 
-`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. It asks for responses twice: from llama.cpp's own Responses API, and made of chats. It also searches in files, searches the web, with a stand-in for SearXNG, calls a tool of a stand-in for an MCP server, with and without an approval, asks for a screenshot and types with the computer tool, and makes and edits a picture, with a stand-in for the image model. A second `llama-server` makes [embeddings](configuration.md#embeddings) with EmbeddingGemma 300M, also to search in files by meaning. The model may word its answers differently after an update, so the test only looks for single words in them.
+`make test-e2e-llamacpp` tests the text APIs with `llama-server` and Gemma 4 E2B: whole and streamed answers, a tool call, the progress of the prompt, the numbers in the request log, waiting for a slot, clients that leave, and a wrong key of the backend. It asks for responses twice: from llama.cpp's own Responses API, and made of chats. It also searches in files, searches the web, with a stand-in for SearXNG, runs code, with a stand-in for the sandbox, calls a tool of a stand-in for an MCP server, with and without an approval, asks for a screenshot and types with the computer tool, and makes and edits a picture, with a stand-in for the image model. A second `llama-server` makes [embeddings](configuration.md#embeddings) with EmbeddingGemma 300M, also to search in files by meaning. The model may word its answers differently after an update, so the test only looks for single words in them.
 
 The first run downloads about 3 GB. After that, it takes about a minute on a laptop with 8 cores, and up to 4 GB of memory.
 

@@ -5,6 +5,7 @@
 
 mod answer;
 mod citations;
+mod code;
 mod computer;
 mod file_search;
 mod images;
@@ -22,6 +23,7 @@ use tokio::time::timeout;
 
 use self::answer::{Answer, HostedCall, Outcome};
 pub use self::{
+    code::{Executed, Made, Output, last_container, shortened, tool as code_tool},
     file_search::Options as FileSearch,
     images::{Drawn, Order, decoded, model as image_model},
     mcp::{McpCall, object, without_credentials},
@@ -78,6 +80,18 @@ pub(super) trait Gateway: Send + Sync + 'static {
     /// How many searches in files one response may take.
     fn max_file_searches(&self) -> usize;
 
+    /// The container in which code runs, as far as this is known before.
+    fn container(&self) -> String;
+
+    /// Files that code has written there for earlier responses.
+    fn made(&self) -> Vec<Made>;
+
+    /// Runs Python code.
+    fn run(&self, code: &str) -> impl Future<Output = Executed> + Send;
+
+    /// How many times code may run for one response.
+    fn max_runs(&self) -> usize;
+
     /// Makes a picture, or tells the model why there is none.
     fn draw(&self, order: Order) -> impl Future<Output = Result<Drawn, String>> + Send;
 
@@ -106,6 +120,11 @@ pub fn needs_images(request: &Map<String, Value>) -> bool {
 /// The same for searches in files.
 pub fn needs_file_search(request: &Map<String, Value>) -> bool {
     has(request, "tools", file_search::is_tool) || has(request, "input", file_search::is_item)
+}
+
+/// The same for running code.
+pub fn needs_code(request: &Map<String, Value>) -> bool {
+    has(request, "tools", code::is_tool) || has(request, "input", code::is_item)
 }
 
 /// The tools that search in files.
@@ -177,6 +196,7 @@ struct Left {
     all: usize,
     searches: usize,
     file_searches: usize,
+    runs: usize,
     pictures: usize,
     mcp_calls: usize,
 }
@@ -186,6 +206,7 @@ impl Left {
         let kind = match call {
             HostedCall::Search(_) => &mut self.searches,
             HostedCall::FileSearch(_) => &mut self.file_searches,
+            HostedCall::Code(_) => &mut self.runs,
             HostedCall::Image(_) => &mut self.pictures,
             HostedCall::Mcp(_) => &mut self.mcp_calls,
         };
@@ -222,7 +243,10 @@ impl<G: Gateway> Rounds<G> {
         let limit = limit.and_then(|limit| usize::try_from(limit).ok());
         let called = before.iter().filter(|item| item["type"] == "mcp_call");
         let called = called.count();
-        let answer = Answer::new(request, before);
+        let mut answer = Answer::new(request, before);
+        if answer.has_code() {
+            answer.set_container(gateway.container(), &gateway.made());
+        }
         Self {
             request: if answer.has_hosted_tools() {
                 request.clone()
@@ -234,6 +258,7 @@ impl<G: Gateway> Rounds<G> {
                 all: limit.unwrap_or(usize::MAX).saturating_sub(called),
                 searches: gateway.max_searches(),
                 file_searches: gateway.max_file_searches(),
+                runs: gateway.max_runs(),
                 pictures: MAX_PICTURES,
                 mcp_calls: MAX_MCP_CALLS.saturating_sub(called),
             },
@@ -245,11 +270,11 @@ impl<G: Gateway> Rounds<G> {
     }
 
     /// Starts the calls of the completion that is over, up to the limit. Searches run at the same
-    /// time, but pictures one after the other, because each takes a slot, and so do calls of MCP
-    /// servers, because one can depend on what another has changed.
+    /// time, but pictures one after the other, because each takes a slot, and so do code and calls of
+    /// MCP servers, because one can depend on what another has changed.
     fn start(&mut self) -> (Vec<Value>, Work) {
         let (mut searches, mut orders, mut calls) = (Vec::new(), Vec::new(), Vec::new());
-        let mut file_searches = Vec::new();
+        let (mut file_searches, mut codes) = (Vec::new(), Vec::new());
         let (mut started, mut skipped) = (Vec::new(), Vec::new());
         for (index, call) in self.answer.pending() {
             // If the model did not listen, it does not get another chance.
@@ -261,6 +286,7 @@ impl<G: Gateway> Rounds<G> {
             match call {
                 HostedCall::Search(query) => searches.push((*index, query.clone())),
                 HostedCall::FileSearch(query) => file_searches.push((*index, query.clone())),
+                HostedCall::Code(code) => codes.push((*index, code.clone())),
                 HostedCall::Image(wish) => {
                     let order = self.answer.images().order(&self.request, wish);
                     orders.push((*index, order));
@@ -274,9 +300,16 @@ impl<G: Gateway> Rounds<G> {
             events.extend(self.answer.start_call(index));
         }
 
+        let searches = stream::select(self.searches(searches), self.file_searches(file_searches));
+        let pictures = stream::select(self.pictures(orders), self.codes(codes));
+        let run = stream::select(stream::select(searches, pictures), self.calls(calls));
+        (events, run.chain(stream::iter(skipped)).boxed())
+    }
+
+    fn searches(&self, searches: Vec<(usize, String)>) -> Work {
         let count = searches.len().max(1);
         let (gateway, domains) = (Arc::clone(&self.gateway), Arc::from(self.answer.domains()));
-        let searches = stream::iter(searches)
+        stream::iter(searches)
             .map(move |(index, query)| {
                 let (gateway, domains) = (Arc::clone(&gateway), Arc::<[String]>::clone(&domains));
                 async move {
@@ -285,10 +318,14 @@ impl<G: Gateway> Rounds<G> {
                     (index, found.map_or_else(failed, Outcome::Found))
                 }
             })
-            .buffered(count);
-        let count = file_searches.len().max(1);
+            .buffered(count)
+            .boxed()
+    }
+
+    fn file_searches(&self, searches: Vec<(usize, String)>) -> Work {
+        let count = searches.len().max(1);
         let (gateway, options) = (Arc::clone(&self.gateway), Arc::clone(self.answer.files()));
-        let file_searches = stream::iter(file_searches)
+        stream::iter(searches)
             .map(move |(index, query)| {
                 let (gateway, options) = (Arc::clone(&gateway), Arc::clone(&options));
                 async move {
@@ -297,8 +334,11 @@ impl<G: Gateway> Rounds<G> {
                     (index, found.map_or_else(failed, Outcome::Found))
                 }
             })
-            .buffered(count);
-        let searches = stream::select(searches, file_searches);
+            .buffered(count)
+            .boxed()
+    }
+
+    fn pictures(&self, orders: Vec<(usize, Result<Order, String>)>) -> Work {
         let gateway = Arc::clone(&self.gateway);
         let pictures = stream::iter(orders).then(move |(index, order)| {
             let gateway = Arc::clone(&gateway);
@@ -310,13 +350,25 @@ impl<G: Gateway> Rounds<G> {
                 (index, drawn.map_or_else(Outcome::Failed, Outcome::Drawn))
             }
         });
+        pictures.boxed()
+    }
+
+    fn codes(&self, codes: Vec<(usize, String)>) -> Work {
+        let gateway = Arc::clone(&self.gateway);
+        let codes = stream::iter(codes).then(move |(index, code)| {
+            let gateway = Arc::clone(&gateway);
+            async move { (index, Outcome::Ran(gateway.run(&code).await)) }
+        });
+        codes.boxed()
+    }
+
+    fn calls(&self, calls: Vec<(usize, McpCall)>) -> Work {
         let gateway = Arc::clone(&self.gateway);
         let calls = stream::iter(calls).then(move |(index, call)| {
             let gateway = Arc::clone(&gateway);
             async move { (index, Outcome::Called(gateway.call(&call).await)) }
         });
-        let run = stream::select(stream::select(searches, pictures), calls);
-        (events, run.chain(stream::iter(skipped)).boxed())
+        calls.boxed()
     }
 
     fn finish(&mut self, index: usize, mut outcome: Outcome) -> Vec<Value> {
@@ -327,6 +379,23 @@ impl<G: Gateway> Rounds<G> {
                 let why = "the picture is too large for the response; a smaller size or jpeg as \
                            `output_format` may help";
                 outcome = Outcome::Failed(why.to_owned());
+            }
+        }
+        if let Outcome::Ran(Executed {
+            output: Ok(output), ..
+        }) = &mut outcome
+        {
+            let count = output.images.len();
+            output.images.retain(|image| {
+                let left = self.picture_bytes.checked_sub(image.len());
+                self.picture_bytes = left.unwrap_or(self.picture_bytes);
+                left.is_some()
+            });
+            let left_out = count - output.images.len();
+            if left_out > 0 {
+                output.note(&format!(
+                    "Figures that the user does not see, as they are too large: {left_out}"
+                ));
             }
         }
         self.answer.finish_hosted(index, outcome)

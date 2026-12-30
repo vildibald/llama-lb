@@ -6,16 +6,32 @@ use std::collections::{HashMap, hash_map::Entry};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 
-use super::{files, forward::Endpoint, responses_chat};
+use super::{
+    containers::{self, Attached},
+    files,
+    forward::Endpoint,
+    responses_chat,
+};
 use crate::{
     config::Api,
     error::ApiError,
-    files::{Error, Key, picture_type},
+    files::{Error, Key, picture_type, sha256},
     state::{App, Caller},
 };
 
 /// What the files of one request may add to it, in bytes.
 const MAX_ADDED: usize = 128 << 20;
+/// How much of the text of a file a model gets if its code can read the whole file, in bytes.
+const MAX_SHOWN: usize = 100_000;
+
+/// What a request can do with files.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    /// Those that code can read.
+    attached: &'a Attached,
+    /// Whether files without a text are of use.
+    takes_all: bool,
+}
 
 /// The parts of messages and of the results of functions.
 fn parts_mut(body: &mut Map<String, Value>) -> Vec<&mut Value> {
@@ -67,10 +83,14 @@ pub async fn check(
     if endpoint.api != Api::Responses {
         return Ok(());
     }
+    let reader = Reader {
+        attached: &Attached::default(),
+        takes_all: containers::is_usable(caller, body),
+    };
     for part in parts_mut(body) {
         if let Some((purpose, id)) = uploaded(part) {
             files::check_permission(caller)?;
-            if load(app, caller, purpose, id).await?.is_none() {
+            if load(app, caller, reader, purpose, id).await?.is_none() {
                 return Err(ApiError::BadRequest(format!("there is no file {id:?}")));
             }
         }
@@ -105,16 +125,22 @@ fn gone(purpose: Use, id: &str) -> Value {
 }
 
 /// Puts the contents of uploaded files into a request. If one is gone, the model is told: a
-/// conversation has to go on after a file in it was deleted.
+/// conversation has to go on after a file in it was deleted. Returns the files that code can read.
 pub async fn resolve(
     app: &App,
     caller: &Caller,
     endpoint: Endpoint,
     body: &mut Map<String, Value>,
-) -> Result<(), ApiError> {
+) -> Result<Attached, ApiError> {
     if endpoint.api != Api::Responses {
-        return Ok(());
+        return Ok(Attached::default());
     }
+    let attached = attached(app, caller, body).await?;
+    // New ones were checked, and the others may be from the time when code could read them.
+    let reader = Reader {
+        attached: &attached,
+        takes_all: true,
+    };
     let mut known = HashMap::new();
     let mut added = 0;
     for part in parts_mut(body) {
@@ -124,7 +150,7 @@ pub async fn resolve(
         let content = match known.entry((purpose, id.to_owned())) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let content = load(app, caller, purpose, id).await?;
+                let content = load(app, caller, reader, purpose, id).await?;
                 entry.insert(content.unwrap_or_else(|| gone(purpose, id)))
             }
         };
@@ -136,7 +162,7 @@ pub async fn resolve(
         }
         *part = content;
     }
-    Ok(())
+    Ok(attached)
 }
 
 fn add(added: &mut usize, content: &Value) -> Result<(), ApiError> {
@@ -156,6 +182,7 @@ fn add(added: &mut usize, content: &Value) -> Result<(), ApiError> {
 async fn load(
     app: &App,
     caller: &Caller,
+    reader: Reader<'_>,
     purpose: Use,
     id: &str,
 ) -> Result<Option<Value>, ApiError> {
@@ -168,14 +195,15 @@ async fn load(
     if purpose == Use::Text {
         let key = Key::new(&file.name, file.sha256.clone());
         if let Some(text) = app.files.kept(&key) {
-            return Ok(Some(told(&file.name, &text)));
+            let path = reader.attached.path_of(&file.name, &file.sha256);
+            return Ok(Some(told(&file.name, path.as_deref(), &text)));
         }
     }
     let Some(data) = files::content(app, &file).await? else {
         return Ok(None);
     };
     if purpose == Use::Text {
-        return text_of(app, &file.name, data).await.map(Some);
+        return text_of(app, reader, &file.name, data).await.map(Some);
     }
     let content_type = picture_type(&data).ok_or_else(|| {
         ApiError::BadRequest(format!(
@@ -201,13 +229,29 @@ fn input_text(text: &str) -> Value {
 
 /// Many chat templates join the parts of a message without anything between them, so the text has
 /// to stand apart by itself.
-fn told(name: &str, text: &str) -> Value {
-    input_text(&format!("\n\n[File: {name}]\n{text}\n[End of file]\n\n"))
+fn told(name: &str, path: Option<&str>, text: &str) -> Value {
+    let Some(path) = path else {
+        return input_text(&format!("\n\n[File: {name}]\n{text}\n[End of file]\n\n"));
+    };
+    let text = responses_chat::shortened(text, MAX_SHOWN);
+    input_text(&format!(
+        "\n\n[File: {name}, for Python: {path}]\n{text}\n[End of file]\n\n"
+    ))
 }
 
-async fn text_of(app: &App, name: &str, data: Vec<u8>) -> Result<Value, ApiError> {
+async fn text_of(
+    app: &App,
+    reader: Reader<'_>,
+    name: &str,
+    data: Vec<u8>,
+) -> Result<Value, ApiError> {
+    let path = reader.attached.path_of(name, &sha256(&data));
     match app.files.read(name, data.into()).await {
-        Ok(text) => Ok(told(name, &text)),
+        Ok(text) => Ok(told(name, path.as_deref(), &text)),
+        Err(Error::Unreadable(why)) if reader.takes_all => {
+            let why = format!("(This file cannot be shown as text: {why})");
+            Ok(told(name, path.as_deref(), &why))
+        }
         Err(Error::Unreadable(why)) => Err(ApiError::BadRequest(format!(
             "the file {name:?} cannot be read: {why}"
         ))),
@@ -220,14 +264,44 @@ async fn text_of(app: &App, name: &str, data: Vec<u8>) -> Result<Value, ApiError
     }
 }
 
-fn has_data(body: &Map<String, Value>) -> bool {
+/// The files in a request that its code can read, before they become text. What is wrong with others
+/// comes out later.
+async fn attached(
+    app: &App,
+    caller: &Caller,
+    body: &Map<String, Value>,
+) -> Result<Attached, ApiError> {
+    if !containers::is_usable(caller, body) {
+        return Ok(Attached::default());
+    }
+    let mut attached = Attached::new(app, caller, body).await?;
+    for part in parts(body).filter(|part| part["type"] == "input_file") {
+        if let Some(id) = part["file_id"].as_str() {
+            if caller.key.may_use_files()
+                && let Some(file) = files::find(app, caller, id).await?
+            {
+                attached.add_uploaded(file);
+            }
+        } else if let Some(data) = part["file_data"].as_str().and_then(responses_chat::decoded) {
+            let name = files::clean_name(part["filename"].as_str().unwrap_or_default());
+            attached.add_inline(&name, data);
+        }
+    }
+    Ok(attached)
+}
+
+/// The same as [`parts_mut`], but without screenshots.
+fn parts(body: &Map<String, Value>) -> impl Iterator<Item = &Value> {
     let items = body.get("input").and_then(Value::as_array);
     let parts = items
         .into_iter()
         .flatten()
         .flat_map(|item| [&item["content"], &item["output"]]);
-    let mut parts = parts.filter_map(Value::as_array).flatten();
-    parts.any(|part| part["type"] == "input_file" && part["file_data"].is_string())
+    parts.filter_map(Value::as_array).flatten()
+}
+
+fn has_data(body: &Map<String, Value>) -> bool {
+    parts(body).any(|part| part["type"] == "input_file" && part["file_data"].is_string())
 }
 
 /// The request with the text of the files that the client has put into it, or nothing if there are
@@ -235,10 +309,15 @@ fn has_data(body: &Map<String, Value>) -> bool {
 pub async fn with_text(
     app: &App,
     body: &Map<String, Value>,
+    attached: &Attached,
 ) -> Result<Option<Map<String, Value>>, ApiError> {
     if !has_data(body) {
         return Ok(None);
     }
+    let reader = Reader {
+        attached,
+        takes_all: responses_chat::needs_code(body),
+    };
     let mut body = body.clone();
     let mut added = 0;
     for part in parts_mut(&mut body) {
@@ -252,7 +331,7 @@ pub async fn with_text(
         let data = responses_chat::decoded(data).ok_or_else(|| {
             ApiError::BadRequest(format!("the \"file_data\" of {name:?} is not valid base64"))
         })?;
-        *part = text_of(app, &name, data.into()).await?;
+        *part = text_of(app, reader, &name, data.into()).await?;
         add(&mut added, part)?;
     }
     Ok(Some(body))

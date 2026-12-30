@@ -60,6 +60,7 @@ pub async fn list(
                 openrouter_fallback: key.openrouter_fallback,
                 web_search: key.web_search,
                 files: key.files,
+                code_interpreter: key.code_interpreter,
                 file_bytes: file_bytes.get(&key.id).copied().unwrap_or(0),
                 mcp_servers: key.mcp_servers,
                 scopes: key.scopes,
@@ -91,6 +92,7 @@ pub async fn list(
         openrouter_fallback: limits.is_none_or(|limits| limits.openrouter_fallback),
         web_search: limits.is_none_or(|limits| limits.web_search),
         files: limits.is_none_or(|limits| limits.files),
+        code_interpreter: limits.is_none_or(|limits| limits.code_interpreter),
         max_storage_mb: limits.map(|limits| {
             let default = snapshot.config().files.max_storage_mb;
             i64::from(limits.max_storage_mb.unwrap_or(default))

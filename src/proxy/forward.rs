@@ -20,12 +20,15 @@ use tokio::sync::{oneshot, watch};
 
 use super::{
     attachments,
+    containers::{self, Attached, Session},
     effort::{self, Effort, Step},
     mcp_client::{self, Servers},
     modality, pictures,
     relay::{self, Format},
     responses,
-    responses_chat::{self, Drawn, FileSearch, Hosted, McpCall, Order, Preparation},
+    responses_chat::{
+        self, Drawn, Executed, FileSearch, Hosted, Made, McpCall, Order, Preparation,
+    },
     tool_names, vector_stores, web_search,
 };
 use crate::{
@@ -354,15 +357,15 @@ async fn generate(
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
-    Box::pin(attachments::resolve(app, caller, endpoint, &mut body)).await?;
+    let attached = Box::pin(attachments::resolve(app, caller, endpoint, &mut body)).await?;
     let hosted = hosted(app, caller, &body).await?;
-    let stays_here = has_own_stores(endpoint, &body, &hosted);
+    let stays_here = has_own_data(endpoint, &body, &hosted);
     let runs_tools = runs_tools(caller, endpoint, &body, &hosted);
-    let chat = chat_for(app, caller, endpoint, &body, &hosted, runs_tools);
+    let chat = chat_for(app, caller, endpoint, &body, &hosted, runs_tools, &attached);
     let (with_text, chat) = Box::pin(chat).await?;
     let (mut plan, chat) = plan_for(caller, model, endpoint, headers, &body, stateful, chat);
     let request = with_text.as_ref().unwrap_or(&body);
-    let mut translation = Box::pin(Translation::of(caller, request, chat)).await?;
+    let mut translation = Box::pin(Translation::of(app, caller, request, chat, attached)).await?;
     let mut failure = None;
     // Whether nothing else may be tried after the failure.
     let mut is_final = false;
@@ -382,7 +385,7 @@ async fn generate(
         if !is_translated
             && (stays_here || translation.as_ref().is_some_and(Translation::has_called))
         {
-            // It could not know the results, or the vector stores.
+            // It could not know the results, the vector stores or the containers.
             plan.leave_out(&backend);
             continue;
         }
@@ -454,6 +457,8 @@ pub(super) async fn report_dead(app: &App, caller: &Caller, pool: &Pool, error: 
 struct Translation {
     chat: Map<String, Value>,
     servers: Arc<Servers>,
+    /// Where code runs, if the request has the tool.
+    session: Option<Arc<Session>>,
     /// Only if it has to do with MCP servers. The request itself stays as it is, for the other
     /// backends.
     preparation: Option<Preparation>,
@@ -462,12 +467,17 @@ struct Translation {
 impl Translation {
     /// The one of a request that can be translated.
     async fn of(
+        app: &Arc<App>,
         caller: &Caller,
         body: &Map<String, Value>,
         chat: Option<Map<String, Value>>,
+        attached: Attached,
     ) -> Result<Option<Self>, ApiError> {
         match chat {
-            Some(chat) => Self::new(caller, body, chat).await.map(Some),
+            Some(chat) => {
+                let session = Session::new(app, caller, body, attached).await?;
+                Self::new(caller, body, chat, session).await.map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -477,11 +487,13 @@ impl Translation {
         caller: &Caller,
         body: &Map<String, Value>,
         chat: Map<String, Value>,
+        session: Option<Session>,
     ) -> Result<Self, ApiError> {
         let servers = Servers::find(caller, body).map_err(ApiError::BadRequest)?;
         let mut translation = Self {
             chat,
             servers: Arc::new(servers),
+            session: session.map(Arc::new),
             preparation: responses_chat::needs_mcp(body).then(|| Preparation::new(body)),
         };
         let Some(preparation) = &mut translation.preparation else {
@@ -503,9 +515,13 @@ impl Translation {
         Ok(translation)
     }
 
-    /// Whether tools of MCP servers were called. This must not happen again.
+    /// Whether tools of MCP servers were called or code ran. This must not happen again.
     fn has_called(&self) -> bool {
-        self.servers.called() > 0
+        self.calls() > 0
+    }
+
+    fn calls(&self) -> usize {
+        self.servers.called() + self.session.as_ref().map_or(0, |session| session.ran())
     }
 
     /// Calls the tools that the user has approved, unless that was done for another backend.
@@ -538,7 +554,7 @@ impl Translation {
     }
 
     /// Asks a backend, and turns its answer into one to the request. Also tells whether tools of MCP
-    /// servers were called after its first answer.
+    /// servers were called or code ran after its first answer.
     ///
     /// # Errors
     ///
@@ -559,17 +575,17 @@ impl Translation {
             .preparation
             .as_ref()
             .map_or((body, Vec::new()), |p| (&p.request, p.items.clone()));
-        let before = self.servers.called();
+        let before = self.calls();
         let answer = responses_chat::from_chat(
             response,
             request,
             items,
-            attempt.tools(Arc::clone(&self.servers)),
+            attempt.tools(Arc::clone(&self.servers), self.session.clone()),
         );
         let answer = Box::pin(answer).await;
         // Progress and usage chunks do not get through the translation.
         let answer = answer.map(|response| (response, false));
-        Ok((answer, self.servers.called() > before))
+        Ok((answer, self.calls() > before))
     }
 }
 
@@ -587,13 +603,14 @@ struct Attempt<'a> {
 }
 
 impl Attempt<'_> {
-    fn tools(&self, servers: Arc<Servers>) -> Tools {
+    fn tools(&self, servers: Arc<Servers>, session: Option<Arc<Session>>) -> Tools {
         Tools {
             app: Arc::clone(self.app),
             caller: self.caller.clone(),
             backend: self.backend.clone(),
             headers: self.headers.clone(),
             servers,
+            session,
         }
     }
 
@@ -634,6 +651,7 @@ struct Tools {
     backend: Backend,
     headers: HeaderMap,
     servers: Arc<Servers>,
+    session: Option<Arc<Session>>,
 }
 
 impl Tools {
@@ -665,6 +683,30 @@ impl responses_chat::Gateway for Tools {
         self.caller.snapshot.config().file_search.max_searches as usize
     }
 
+    fn container(&self) -> String {
+        let session = self.session.as_ref();
+        session.map_or_else(String::new, |session| session.container())
+    }
+
+    fn made(&self) -> Vec<Made> {
+        let session = self.session.as_ref();
+        session.map_or_else(Vec::new, |session| session.made())
+    }
+
+    async fn run(&self, code: &str) -> Executed {
+        match &self.session {
+            Some(session) => session.run(code).await,
+            None => Executed {
+                container: String::new(),
+                output: Err("there is no sandbox".to_owned()),
+            },
+        }
+    }
+
+    fn max_runs(&self) -> usize {
+        self.caller.snapshot.config().code_interpreter.max_calls as usize
+    }
+
     async fn draw(&self, order: Order) -> Result<Drawn, String> {
         pictures::draw(&self.app, &self.caller, order).await
     }
@@ -694,19 +736,22 @@ async fn hosted(app: &App, caller: &Caller, body: &Map<String, Value>) -> Result
     let mcp = Servers::find(caller, body).map(|_| ());
     let tools = responses_chat::file_search_tools(body);
     let files = vector_stores::check(app, caller, &tools).await?;
+    let code = containers::check(app, caller, body).await?;
     Ok(Hosted {
         search,
         image,
         mcp,
         files,
+        code,
     })
 }
 
-/// Whether a request is to search in vector stores of the gateway, which `OpenRouter` does not have.
-fn has_own_stores(endpoint: Endpoint, body: &Map<String, Value>, hosted: &Hosted) -> bool {
-    endpoint.kind == EndpointKind::Responses
-        && hosted.files.is_ok()
-        && !responses_chat::file_search_tools(body).is_empty()
+/// Whether a request is to work with vector stores or containers of the gateway, which `OpenRouter`
+/// does not have.
+fn has_own_data(endpoint: Endpoint, body: &Map<String, Value>, hosted: &Hosted) -> bool {
+    let searches = hosted.files.is_ok() && !responses_chat::file_search_tools(body).is_empty();
+    let runs = hosted.code.is_ok() && containers::has_own_data(body);
+    endpoint.kind == EndpointKind::Responses && (searches || runs)
 }
 
 /// Whether the gateway takes care of tools that engines do not know in a request or its history. Then even backends with a
@@ -725,7 +770,9 @@ fn runs_tools(
         && responses_chat::needs_mcp(body);
     let clicks = responses_chat::needs_computer(body);
     let reads = hosted.files.is_ok() && responses_chat::needs_file_search(body);
-    endpoint.kind == EndpointKind::Responses && (searches || draws || calls || clicks || reads)
+    let runs = hosted.code.is_ok() && responses_chat::needs_code(body);
+    endpoint.kind == EndpointKind::Responses
+        && (searches || draws || calls || clicks || reads || runs)
 }
 
 /// What to ask the backends that have no Responses API, or why they cannot be asked. Also the request
@@ -737,6 +784,7 @@ async fn chat_for(
     body: &Map<String, Value>,
     hosted: &Hosted,
     runs_tools: bool,
+    attached: &Attached,
 ) -> Result<(Option<Map<String, Value>>, Option<Chat>), ApiError> {
     if endpoint.kind != EndpointKind::Responses {
         return Ok((None, None));
@@ -745,7 +793,7 @@ async fn chat_for(
     let is_needed =
         runs_tools || backends.any(|backend| backend.enabled && backend.emulates_responses());
     let with_text = if is_needed {
-        attachments::with_text(app, body).await
+        attachments::with_text(app, body, attached).await
     } else {
         Ok(None)
     };
@@ -756,15 +804,15 @@ async fn chat_for(
         }
         Err(error) => (None, Err(error.message())),
     };
-    check_own(has_own_stores(endpoint, body, hosted), &chat)?;
+    check_own(has_own_data(endpoint, body, hosted), &chat)?;
     Ok((with_text, Some(chat)))
 }
 
 /// A translated request, or why there is none.
 type Chat = Result<Map<String, Value>, String>;
 
-/// A request that searches in vector stores of the gateway has to be translated, whatever the
-/// backends can do.
+/// A request that works with vector stores or containers of the gateway has to be translated,
+/// whatever the backends can do.
 fn check_own(stays_here: bool, chat: &Chat) -> Result<(), ApiError> {
     match chat {
         Err(why) if stays_here => Err(ApiError::BadRequest(why.clone())),
@@ -2861,7 +2909,7 @@ async fn admit_background(
     // Only the kinds of content matter here, and reading files could take a while.
     let body = &attachments::stand_ins(body);
     let chat = responses_chat::to_chat(body, &hosted).map_err(|error| error.to_string());
-    let stays_here = has_own_stores(endpoint, body, &hosted);
+    let stays_here = has_own_data(endpoint, body, &hosted);
     check_own(stays_here, &chat)?;
     let (plan, _) = plan_for(
         caller,

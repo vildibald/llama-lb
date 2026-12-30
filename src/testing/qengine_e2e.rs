@@ -14,8 +14,8 @@ use super::{
     e2e::{json, print_log, ready, step},
     text_e2e::{
         TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats, is_healthy,
-        makes_pictures, queues_for_a_slot, reads_files, searches_files, searches_the_web,
-        stops_when_the_client_leaves, uses_a_computer,
+        makes_pictures, queues_for_a_slot, reads_files, runs_code, searches_files,
+        searches_the_web, stops_when_the_client_leaves, uses_a_computer,
     },
 };
 use crate::config::Engine;
@@ -92,6 +92,7 @@ async fn qengine_e2e() {
     // From here on, the steps do not look at the log.
     step!("a web search", searches_the_web(&engine, false));
     step!("a file search", searches_files(&engine, false));
+    step!("code in a sandbox", runs_code(&engine, false));
     step!("a file", reads_files(&engine, ""));
     step!("a tool of an MCP server", calls_mcp_servers(&engine, false));
     step!("a computer", uses_a_computer(&engine, false));

@@ -4,6 +4,7 @@ import { entries } from "../entries.js";
 import { commandRow, installCommands, installPanel, plainHttpWarning } from "./key-install.js";
 
 export const FILES = "Files may be uploaded, which llama-lb keeps, searched, and used in Responses";
+export const CODE = "The code_interpreter tool of Responses may run Python in the sandbox, and clients may use containers";
 
 /** What decides which requests a key, or all keys of a user, may make. */
 export const limitFields = ({ models, accounts, servers }, { who, slots, space }) => [
@@ -13,6 +14,7 @@ export const limitFields = ({ models, accounts, servers }, { who, slots, space }
   { name: "openrouter_fallback", label: "OpenRouter fallback", type: "check", text: "OpenRouter may answer when all local slots are in use", initial: true },
   { name: "web_search", label: "Web search", type: "check", text: "The web_search tool of Responses may send queries to outside search engines" },
   { name: "files", label: "Files", type: "check", text: FILES },
+  { name: "code_interpreter", label: "Code", type: "check", text: CODE },
   { name: "max_storage_mb", label: "Space for files in MiB", type: "number", min: 1, required: false, hint: `${space} Empty: the limit in the settings.` },
   { name: "mcp_servers", label: "MCP servers", type: "several", options: servers, any: "All MCP servers, also new ones", initial: [], hint: "Whose tools the mcp tool of Responses may call." },
   { name: "openrouter_account", label: "OpenRouter account", type: "select", options: [["", "The default account"], ...accounts.map((id) => [id, id])], hint: who },

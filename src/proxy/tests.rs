@@ -1,3 +1,4 @@
+mod containers;
 mod files;
 mod vector_stores;
 

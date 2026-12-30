@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     citations::{Source, citations, sources},
+    code::{self, Executed, Made},
     computer::Screen,
     file_search,
     images::{self, Drawn, Options, Wish},
@@ -45,6 +46,10 @@ pub struct Answer {
     lists_sources: bool,
     /// What the model may cite.
     sources: Vec<Source>,
+    /// Files that code has written and no text has linked yet.
+    unlinked: Vec<Source>,
+    /// Where code runs.
+    container: String,
     /// Where to search in files, and how.
     files: Arc<file_search::Options>,
     /// How the client has set up the image generation.
@@ -68,6 +73,8 @@ pub enum HostedCall {
     Search(String),
     /// What to search for in files.
     FileSearch(String),
+    /// Python.
+    Code(String),
     Image(Wish),
     Mcp(McpCall),
 }
@@ -77,6 +84,7 @@ pub enum HostedCall {
 pub enum Outcome {
     Found(Vec<Value>),
     Drawn(Drawn),
+    Ran(Executed),
     Called(Result<String, Error>),
     /// Why it failed, which the model gets to know about pictures.
     Failed(String),
@@ -294,6 +302,8 @@ impl Answer {
             domains,
             lists_sources,
             sources: history.iter().flat_map(sources).collect(),
+            unlinked: Vec::new(),
+            container: String::new(),
             files: Arc::new(files),
             images,
             screen: Screen::after(seen, computer),
@@ -319,9 +329,42 @@ impl Answer {
         tools.any(|tool| {
             matches!(
                 tool.kind,
-                ToolKind::WebSearch | ToolKind::FileSearch | ToolKind::Image | ToolKind::Mcp { .. }
+                ToolKind::WebSearch
+                    | ToolKind::FileSearch
+                    | ToolKind::Code
+                    | ToolKind::Image
+                    | ToolKind::Mcp { .. }
             )
         })
+    }
+
+    pub fn has_code(&self) -> bool {
+        self.tools.values().any(|tool| tool.kind == ToolKind::Code)
+    }
+
+    /// Tells where code runs, and which files the model may link there.
+    pub fn set_container(&mut self, container: String, files: &[Made]) {
+        // Those of another one are gone.
+        for sources in [&mut self.sources, &mut self.unlinked] {
+            sources.retain(|source| {
+                !matches!(source, Source::Made { container: other, .. } if *other != container)
+            });
+        }
+        self.container = container;
+        for file in files {
+            let file = self.made(file);
+            if !self.sources.contains(&file) {
+                self.sources.push(file);
+            }
+        }
+    }
+
+    fn made(&self, file: &Made) -> Source {
+        Source::Made {
+            container: self.container.clone(),
+            id: file.id.clone(),
+            path: file.path.clone(),
+        }
     }
 
     pub const fn files(&self) -> &Arc<file_search::Options> {
@@ -427,7 +470,8 @@ impl Answer {
         } else {
             "completed"
         };
-        self.finish_writing(written, &mut events);
+        let is_last = self.calls.is_empty();
+        self.finish_writing(written, is_last, &mut events);
         let calls = std::mem::take(&mut self.calls);
         self.use_computer(&calls, reason.is_none(), &mut events);
         for (i, call) in calls.iter().enumerate() {
@@ -466,6 +510,7 @@ impl Answer {
         match tool.kind {
             ToolKind::WebSearch => Some(HostedCall::Search(tools::query(&call.arguments))),
             ToolKind::FileSearch => Some(HostedCall::FileSearch(tools::query(&call.arguments))),
+            ToolKind::Code => Some(HostedCall::Code(code::written(&call.arguments))),
             ToolKind::Image => Some(HostedCall::Image(Wish::read(&call.arguments))),
             ToolKind::Mcp { .. } => Some(HostedCall::Mcp(call.for_server(tool))),
             ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
@@ -509,21 +554,44 @@ impl Answer {
     }
 
     /// Announces that a pending call is run.
-    pub fn start_call(&mut self, index: usize) -> Option<Value> {
-        let (_, call) = self.pending.iter().find(|(place, _)| *place == index)?;
+    pub fn start_call(&mut self, index: usize) -> Vec<Value> {
+        let mut calls = self.pending.iter();
+        let Some((_, call)) = calls.find(|(place, _)| *place == index) else {
+            return Vec::new();
+        };
         let state = match call {
             HostedCall::Search(_) => "web_search_call.searching",
             HostedCall::FileSearch(_) => "file_search_call.searching",
+            HostedCall::Code(code) => {
+                let code = code.clone();
+                let mut events = self.code_events(index, &code);
+                events.push(self.hosted_event("code_interpreter_call.interpreting", index));
+                return events;
+            }
             HostedCall::Image(_) => "image_generation_call.generating",
             HostedCall::Mcp(call) => {
                 let fields = json!({
                     "item_id": self.output[index]["id"], "output_index": index,
                     "arguments": call.arguments,
                 });
-                return Some(self.event("response.mcp_call_arguments.done", fields));
+                return vec![self.event("response.mcp_call_arguments.done", fields)];
             }
         };
-        Some(self.hosted_event(state, index))
+        vec![self.hosted_event(state, index)]
+    }
+
+    /// The code is inside of the arguments, so it is only known at the end.
+    fn code_events(&mut self, index: usize, code: &str) -> Vec<Value> {
+        let id = self.output[index]["id"].clone();
+        let mut events = Vec::new();
+        for (kind, field) in [("delta", "delta"), ("done", "code")] {
+            let fields = json!({"item_id": id, "output_index": index, field: code});
+            events.push(self.event(
+                &format!("response.code_interpreter_call_code.{kind}"),
+                fields,
+            ));
+        }
+        events
     }
 
     /// Takes what came out of a pending call.
@@ -547,6 +615,7 @@ impl Answer {
             HostedCall::FileSearch(query) => {
                 self.finish_file_search(index, &query, outcome, &mut events);
             }
+            HostedCall::Code(code) => self.finish_code(index, &code, outcome, &mut events),
             HostedCall::Image(wish) => self.finish_image(index, &wish, outcome, &mut events),
             HostedCall::Mcp(call) => self.finish_mcp(index, &call, outcome, &mut events),
         }
@@ -615,6 +684,29 @@ impl Answer {
         self.finish_item(index, &item, events);
     }
 
+    fn finish_code(&mut self, index: usize, code: &str, outcome: Outcome, events: &mut Vec<Value>) {
+        let output = if let Outcome::Ran(ran) = outcome {
+            self.set_container(ran.container, &[]);
+            Some(ran.output)
+        } else {
+            None
+        };
+        if let Some(Ok(output)) = &output {
+            events.push(self.hosted_event("code_interpreter_call.completed", index));
+            for file in &output.files {
+                let file = self.made(file);
+                for sources in [&mut self.sources, &mut self.unlinked] {
+                    if !sources.contains(&file) {
+                        sources.push(file.clone());
+                    }
+                }
+            }
+        }
+        let id = &self.output[index]["id"];
+        let item = code::finished(id, code, &self.container, output.as_ref());
+        self.finish_item(index, &item, events);
+    }
+
     fn finish_image(
         &mut self,
         index: usize,
@@ -631,7 +723,7 @@ impl Answer {
                 return;
             }
             Outcome::Failed(why) => why,
-            Outcome::Found(_) | Outcome::Called(_) | Outcome::NotRun => {
+            Outcome::Found(_) | Outcome::Ran(_) | Outcome::Called(_) | Outcome::NotRun => {
                 "the limit of this response is reached; answer without it".to_owned()
             }
         };
@@ -800,7 +892,7 @@ impl Answer {
             return;
         };
         if self.writing.as_ref().is_some_and(|w| w.kind != kind) {
-            self.finish_writing("completed", events);
+            self.finish_writing("completed", false, events);
         }
         if self.writing.is_none() {
             let prefix = if kind == Kind::Reasoning {
@@ -838,7 +930,8 @@ impl Answer {
         events.push(self.event(&format!("{}.delta", kind.event()), fields));
     }
 
-    fn finish_writing(&mut self, status: &str, events: &mut Vec<Value>) {
+    /// `is_last` tells that nothing follows, so the text has to give what was not linked before.
+    fn finish_writing(&mut self, status: &str, is_last: bool, events: &mut Vec<Value>) {
         let Some(writing) = self.writing.take() else {
             return;
         };
@@ -846,7 +939,15 @@ impl Answer {
         let id = self.output[index]["id"].clone();
         let place = json!({"item_id": id, "output_index": index, "content_index": 0});
         let citations = if kind == Kind::Text {
-            citations(&writing.text, &self.sources)
+            let given = if is_last { &self.unlinked[..] } else { &[] };
+            let found = citations(&writing.text, &self.sources, given);
+            self.unlinked.retain(|source| {
+                let Source::Made { id, .. } = source else {
+                    return true;
+                };
+                !found.iter().any(|citation| citation["file_id"] == *id)
+            });
+            found
         } else {
             Vec::new()
         };
@@ -876,7 +977,7 @@ impl Answer {
 
     /// Takes a piece of a tool call, which is the `position`th in its chunk.
     fn call(&mut self, piece: &Value, position: u64, events: &mut Vec<Value>) {
-        self.finish_writing("completed", events);
+        self.finish_writing("completed", false, events);
         let number = piece["index"].as_u64().unwrap_or(position);
         let place = self.calls.iter().position(|call| call.number == number);
         let place = place.unwrap_or_else(|| {
@@ -935,6 +1036,7 @@ impl Answer {
                 ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
                 ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
                 ToolKind::FileSearch => file_search::item(&id("fs_"), "in_progress", "", None),
+                ToolKind::Code => code::started(&id("ci_"), &self.container),
                 ToolKind::Image => images::started(&id("ig_")),
                 ToolKind::Mcp { .. } => {
                     let call = McpCall {
@@ -949,6 +1051,7 @@ impl Answer {
             let started = match tool.kind {
                 ToolKind::WebSearch => Some("web_search_call.in_progress"),
                 ToolKind::FileSearch => Some("file_search_call.in_progress"),
+                ToolKind::Code => Some("code_interpreter_call.in_progress"),
                 ToolKind::Image => Some("image_generation_call.in_progress"),
                 ToolKind::Mcp { .. } => Some("mcp_call.in_progress"),
                 ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
@@ -982,6 +1085,10 @@ impl Answer {
             }
             Some(HostedCall::FileSearch(query)) => {
                 self.finish_file_search(index, &query, Outcome::NotRun, events);
+                return;
+            }
+            Some(HostedCall::Code(code)) => {
+                self.finish_code(index, &code, Outcome::NotRun, events);
                 return;
             }
             Some(HostedCall::Image(wish)) => {

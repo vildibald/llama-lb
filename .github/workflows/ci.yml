@@ -39,3 +39,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the image
         run: make docker
+
+  sandbox:
+    name: sandbox
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load the AppArmor profile
+        run: |
+          sudo cp sandbox/apparmor.profile /etc/apparmor.d/llama-lb-sandbox
+          sudo apparmor_parser -r /etc/apparmor.d/llama-lb-sandbox
+      - name: Build the image and try to break out
+        run: make test-sandbox

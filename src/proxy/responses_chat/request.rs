@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::{
+    code::{self, PYTHON},
     computer::{self, COMPUTER, Screen},
     file_search::{self, FILE_SEARCH},
     images::{self, Gallery, IMAGE_GENERATION},
@@ -296,6 +297,11 @@ impl Turn {
                 let arguments = tools::search_arguments(file_search::searched(item));
                 let told = file_search::told(item);
                 self.add_hosted(item, format!("fs_{i}"), FILE_SEARCH, &arguments, &told);
+            }
+            "code_interpreter_call" => {
+                let arguments = code::arguments(item);
+                let told = code::told(item);
+                self.add_hosted(item, format!("ci_{i}"), PYTHON, &arguments, &told);
             }
             "image_generation_call" => self.add_picture(item, i, &known.gallery),
             "mcp_call" if !known.history.is_told(item) => {

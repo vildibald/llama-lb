@@ -40,6 +40,10 @@
       "description": "Uploaded files that are searched together. They need an API key with `files`. See docs/file-search.md."
     },
     {
+      "name": "Containers",
+      "description": "Sandboxes in which the `code_interpreter` tool of Responses runs code. They need an API key with `code_interpreter`. See docs/code-interpreter.md."
+    },
+    {
       "name": "Account",
       "description": "For every user of the web UI: login, own API keys and own usage. Authenticated like the admin API."
     },
@@ -721,6 +725,7 @@
           "openrouter_fallback",
           "web_search",
           "files",
+          "code_interpreter",
           "max_storage_mb",
           "file_bytes",
           "mcp_servers",
@@ -779,6 +784,11 @@
             "type": "boolean",
             "default": false,
             "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
           },
           "max_storage_mb": {
             "type": [
@@ -1408,6 +1418,11 @@
             "default": false,
             "description": "Whether the key may upload files, and use them in Responses."
           },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
+          },
           "max_storage_mb": {
             "type": [
               "integer",
@@ -1505,6 +1520,10 @@
           "files": {
             "type": "boolean",
             "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "code_interpreter": {
+            "type": "boolean",
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
           },
           "max_storage_mb": {
             "type": [
@@ -1729,6 +1748,47 @@
                 "type": "integer",
                 "minimum": 1,
                 "description": "How many searches one response may take."
+              }
+            }
+          },
+          "code_interpreter": {
+            "type": "object",
+            "description": "The sandbox for the `code_interpreter` tool of Responses.",
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Address of the sandbox, or `unix:` with the path of its socket; null means that no code runs."
+              },
+              "token": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the sandbox has as `SANDBOX_TOKEN`. It is stored encrypted and only shown masked."
+              },
+              "timeout_secs": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How long one call may take."
+              },
+              "max_calls": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many calls one response may take."
+              },
+              "max_memory_mb": {
+                "type": "integer",
+                "minimum": 128,
+                "description": "How much memory a container may have."
+              },
+              "max_containers": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many containers an API key may have at once."
               }
             }
           },
@@ -2124,6 +2184,7 @@
           "openrouter_fallback",
           "web_search",
           "files",
+          "code_interpreter",
           "max_storage_mb",
           "mcp_servers",
           "allow_model_fallback",
@@ -2192,6 +2253,11 @@
             "type": "boolean",
             "default": false,
             "description": "Whether keys of the user may upload files, and use them in Responses."
+          },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
           },
           "max_storage_mb": {
             "type": [
@@ -2268,6 +2334,11 @@
             "type": "boolean",
             "default": false,
             "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
           },
           "mcp_servers": {
             "type": "array",
@@ -3562,6 +3633,11 @@
             "default": false,
             "description": "Whether keys of the user may upload files, and use them in Responses."
           },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
+          },
           "max_storage_mb": {
             "type": [
               "integer",
@@ -3642,6 +3718,11 @@
             "type": "boolean",
             "default": false,
             "description": "Whether keys of the user may upload files, and use them in Responses."
+          },
+          "code_interpreter": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
           },
           "max_storage_mb": {
             "type": [
@@ -3863,6 +3944,7 @@
               "openrouter_fallback",
               "web_search",
               "files",
+              "code_interpreter",
               "mcp_servers",
               "scopes",
               "expires_at",
@@ -4766,6 +4848,235 @@
             "type": "string"
           },
           "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ContainerCreate": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "memory_limit": {
+            "type": "string",
+            "enum": [
+              "1g",
+              "4g",
+              "16g",
+              "64g"
+            ],
+            "description": "At most what the settings of the gateway allow."
+          },
+          "expires_after": {
+            "type": "object",
+            "required": [
+              "anchor",
+              "minutes"
+            ],
+            "properties": {
+              "anchor": {
+                "type": "string",
+                "enum": [
+                  "last_active_at"
+                ]
+              },
+              "minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20
+              }
+            }
+          },
+          "file_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Uploaded files to copy into the container."
+          }
+        }
+      },
+      "Container": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "name",
+          "status",
+          "last_active_at",
+          "expires_after",
+          "memory_limit"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "container"
+            ]
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "expired"
+            ],
+            "description": "The files and variables of an expired container are gone."
+          },
+          "last_active_at": {
+            "type": "integer"
+          },
+          "expires_after": {
+            "type": "object",
+            "properties": {
+              "anchor": {
+                "type": "string",
+                "enum": [
+                  "last_active_at"
+                ]
+              },
+              "minutes": {
+                "type": "integer"
+              }
+            }
+          },
+          "memory_limit": {
+            "type": "string"
+          }
+        }
+      },
+      "ContainerFile": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "container_id",
+          "created_at",
+          "bytes",
+          "path",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "container.file"
+            ]
+          },
+          "container_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string",
+            "description": "In the container, such as `/mnt/data/report.csv`."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "description": "Who has made the file."
+          }
+        }
+      },
+      "ContainerPage": {
+        "type": "object",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "enum": [
+              "list"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Container"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ContainerFilePage": {
+        "type": "object",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "enum": [
+              "list"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerFile"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
             "type": "boolean"
           }
         }
@@ -8606,6 +8917,591 @@
         }
       }
     },
+    "/v1/containers": {
+      "get": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "listContainers",
+        "summary": "List containers",
+        "description": "The containers of the calling API key, sorted by creation time. Expired ones stay for a while.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The containers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "createContainer",
+        "summary": "Create a container",
+        "description": "Starts a sandbox, in which the `code_interpreter` tool can run code.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainerCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The container.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Container"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/containers/{id}": {
+      "get": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "getContainer",
+        "summary": "Get a container",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The container.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Container"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "deleteContainer",
+        "summary": "Delete a container",
+        "description": "Its files and variables are gone after that.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "object",
+                    "deleted"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "object": {
+                      "type": "string",
+                      "enum": [
+                        "container.deleted"
+                      ]
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/containers/{id}/files": {
+      "get": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "listContainerFiles",
+        "summary": "List the files of a container",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerFilePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "createContainerFile",
+        "summary": "Put a file into a container",
+        "description": "Takes a form with the file, or the id of an uploaded one.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file_id"
+                ],
+                "properties": {
+                  "file_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/containers/{id}/files/{file_id}": {
+      "get": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "getContainerFile",
+        "summary": "Get a file of a container",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "deleteContainerFile",
+        "summary": "Delete a file of a container",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "object",
+                    "deleted"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "object": {
+                      "type": "string",
+                      "enum": [
+                        "container.file.deleted"
+                      ]
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/containers/{id}/files/{file_id}/content": {
+      "get": {
+        "tags": [
+          "Containers"
+        ],
+        "operationId": "downloadContainerFile",
+        "summary": "Download a file of a container",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The content, always as a download.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
     "/admin/api/login": {
       "post": {
         "tags": [
@@ -10861,6 +11757,7 @@
                     "openrouter_fallback",
                     "web_search",
                     "files",
+                    "code_interpreter",
                     "max_storage_mb",
                     "mcp_servers"
                   ],
@@ -10896,6 +11793,10 @@
                     "files": {
                       "type": "boolean",
                       "description": "Whether the key may upload files, and use them in Responses."
+                    },
+                    "code_interpreter": {
+                      "type": "boolean",
+                      "description": "Whether the `code_interpreter` tool of Responses may run code in the sandbox of the gateway, and whether the key may use containers."
                     },
                     "max_storage_mb": {
                       "type": [

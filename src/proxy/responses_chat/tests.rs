@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod code;
 mod computer;
 mod file_search;
 mod mcp;
@@ -29,6 +30,7 @@ fn refusal(request: &Value) -> String {
         image: Err("no image model".to_owned()),
         mcp: Err("no MCP server".to_owned()),
         files: Err("no such store".to_owned()),
+        code: Err("no sandbox".to_owned()),
     };
     to_chat(request.as_object().unwrap(), &hosted)
         .unwrap_err()
@@ -93,6 +95,7 @@ struct Scripted {
     file_searches: Arc<Mutex<Vec<(String, FileSearch)>>>,
     ordered: Arc<Mutex<Vec<Order>>>,
     called: Arc<Mutex<Vec<McpCall>>>,
+    codes: Arc<Mutex<Vec<String>>>,
 }
 
 impl Scripted {
@@ -169,6 +172,53 @@ impl Gateway for Scripted {
 
     fn max_file_searches(&self) -> usize {
         2
+    }
+
+    fn container(&self) -> String {
+        "cntr_1".to_owned()
+    }
+
+    fn made(&self) -> Vec<Made> {
+        vec![Made {
+            id: "cfile_old".to_owned(),
+            path: "old.csv".to_owned(),
+        }]
+    }
+
+    /// Prints the code and writes what comes after `write `.
+    fn run(&self, code: &str) -> impl Future<Output = Executed> + Send {
+        self.codes.lock().unwrap().push(code.to_owned());
+        let container = if code == "expired" {
+            "cntr_2"
+        } else {
+            "cntr_1"
+        };
+        let made = code.strip_prefix("write ").map(|path| Made {
+            id: format!("cfile_{path}"),
+            path: path.to_owned(),
+        });
+        let image = match code {
+            "plot" => Some("data:image/png;base64,AAAA".to_owned()),
+            "huge" => Some("A".repeat(MAX_PICTURE_BYTES + 1)),
+            _ => None,
+        };
+        let output = Output {
+            logs: code.to_owned(),
+            images: image.into_iter().collect(),
+            files: made.into_iter().collect(),
+        };
+        ready(Executed {
+            container: container.to_owned(),
+            output: if code == "broken" {
+                Err("it took too much memory".to_owned())
+            } else {
+                Ok(output)
+            },
+        })
+    }
+
+    fn max_runs(&self) -> usize {
+        3
     }
 
     /// Takes 40 seconds for each picture, whose content is the prompt.

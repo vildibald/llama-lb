@@ -250,19 +250,30 @@ fn row<T: Entity>(snapshot: &Snapshot, stored: &Stored, id: &str) -> Result<Over
     Ok(row.unwrap_or_else(|| Override::new(T::KIND, id, true)))
 }
 
+/// Encrypts the secret for a row.
+pub(super) fn sealed(
+    keys: &Keys,
+    kind: Kind,
+    row: &Override,
+    field: &str,
+    secret: Value,
+) -> Result<Vec<u8>, ChangeError> {
+    let secret = match secret {
+        Value::String(secret) => secret,
+        // An empty secret means that there is none, also when the YAML file has one.
+        Value::Null => String::new(),
+        _ => return Err(ChangeError::BadRequest(format!("{field} must be text"))),
+    };
+    let owner = secret_owner(kind, &row.id);
+    Ok(keys.encrypt(&owner, &Secret::new(secret.trim()))?)
+}
+
 /// Changes the given fields. A secret is encrypted and kept apart from the other fields.
 fn set(row: &mut Override, kind: Kind, keys: &Keys, mut fields: Patch) -> Result<(), ChangeError> {
     if kind != Kind::Model
         && let Some(secret) = fields.shift_remove("api_key")
     {
-        let secret = match secret {
-            Value::String(secret) => secret,
-            // An empty secret means that there is none, also when the YAML file has one.
-            Value::Null => String::new(),
-            _ => return Err(ChangeError::BadRequest("api_key must be text".to_owned())),
-        };
-        let owner = secret_owner(kind, &row.id);
-        row.secret_enc = Some(keys.encrypt(&owner, &Secret::new(secret.trim()))?);
+        row.secret_enc = Some(sealed(keys, kind, row, "api_key", secret)?);
     }
     row.patch.extend(fields);
     Ok(())
