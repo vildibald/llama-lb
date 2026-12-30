@@ -40,9 +40,18 @@ jobs:
       - name: Build the image
         run: make docker
 
+  # On both platforms, as a release tags the version before it builds the images.
   sandbox:
-    name: sandbox
-    runs-on: ubuntu-latest
+    name: sandbox (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - name: Load the AppArmor profile
