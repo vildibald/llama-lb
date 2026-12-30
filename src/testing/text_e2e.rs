@@ -347,6 +347,51 @@ pub async fn vector_store(server: &TestServer) -> Value {
     store["id"].clone()
 }
 
+/// Goes on after a search in files. If the model can decide on its own to search, it has to do so.
+pub async fn searches_files(engine: &TextEngine<'_>, can_decide: bool) {
+    let server = engine.server_with(|c| c.api_keys[0].files = true).await;
+    let store = vector_store(&server).await;
+    let path = "/v1/responses";
+    let mut body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 256, "stream": true,
+        "tools": [{"type": "file_search", "vector_store_ids": [store]}],
+        "input": [
+            {"role": "user", "content": "When does the canteen open?"},
+            {
+                "type": "file_search_call", "id": "fs_1", "status": "completed",
+                "queries": ["canteen"],
+                "results": [{
+                    "file_id": "file-1", "filename": "canteen.md", "score": 1, "attributes": {},
+                    "text": "The canteen opens at 11:45.",
+                }],
+            },
+        ],
+    });
+    if !can_decide {
+        // Fixed answers may not end before the limit.
+        body["max_output_tokens"] = json!(48);
+    }
+    let answer = events(&server, path, &body).await;
+    let last = &answer.last().unwrap()["type"];
+    if !can_decide {
+        assert!(!joined(&answer, "/delta").is_empty(), "{answer:?}");
+        assert_ne!(*last, "response.failed", "{answer:?}");
+        return;
+    }
+    assert_eq!(*last, "response.completed", "{answer:?}");
+    assert!(joined(&answer, "/delta").contains("45"), "{answer:?}");
+
+    body["input"] = json!("Search the files: on which day of the month is the salary paid?");
+    let answer = events(&server, path, &body).await;
+    let last = answer.last().unwrap();
+    assert_eq!(last["type"], "response.completed", "{answer:?}");
+    let output = last["response"]["output"].as_array().unwrap();
+    let mut searches = output.iter().filter(|i| i["type"] == "file_search_call");
+    let search = searches.next().unwrap();
+    assert_eq!(search["results"][0]["filename"], "pay.md", "{last}");
+    assert!(joined(&answer, "/delta").contains("15"), "{answer:?}");
+}
+
 /// Goes on after a call of an MCP server. If the model can decide on its own to call a tool, it has to
 /// do so, with an approval and without one.
 pub async fn calls_mcp_servers(engine: &TextEngine<'_>, can_decide: bool) {

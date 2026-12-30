@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     computer::{self, COMPUTER},
+    file_search::{self, FILE_SEARCH},
     images::{self, IMAGE_GENERATION},
     mcp,
     request::{Result, text, unsupported},
@@ -40,6 +41,8 @@ pub fn hosted(tool: &Value) -> Option<&'static str> {
         Some(IMAGE_GENERATION)
     } else if computer::is_tool(tool) {
         Some(COMPUTER)
+    } else if file_search::is_tool(tool) {
+        Some(FILE_SEARCH)
     } else {
         None
     }
@@ -51,6 +54,7 @@ pub struct Hosted {
     pub search: std::result::Result<(), String>,
     pub image: std::result::Result<(), String>,
     pub mcp: std::result::Result<(), String>,
+    pub files: std::result::Result<(), String>,
 }
 
 impl Hosted {
@@ -59,6 +63,7 @@ impl Hosted {
         search: Ok(()),
         image: Ok(()),
         mcp: Ok(()),
+        files: Ok(()),
     };
 }
 
@@ -69,6 +74,7 @@ pub enum ToolKind {
     Custom,
     /// Runs here and not at the client, as do the next ones.
     WebSearch,
+    FileSearch,
     Image,
     /// Of the server that is its namespace. Calls that need an approval end the response.
     Mcp {
@@ -135,6 +141,7 @@ pub struct Functions {
     pub tools: HashMap<String, Tool>,
     /// The only domains to search, if there are any.
     pub domains: Vec<String>,
+    pub files: file_search::Options,
     pub images: images::Options,
     pub computer: computer::Options,
     /// Labels of MCP servers whose tools have not been listed yet.
@@ -164,6 +171,13 @@ pub fn functions(request: &Map<String, Value>, hosted: &Hosted) -> Result<Functi
                 return unsupported(format!("`{at}`: {why}"));
             }
             found.add_search(tool, &at)?;
+        } else if file_search::is_tool(tool) {
+            if let Err(why) = &hosted.files {
+                return unsupported(format!("`{at}`: {why}"));
+            }
+            found.files = file_search::Options::read(tool, &at)?;
+            let function = file_search::function();
+            found.add_hosted(FILE_SEARCH, ToolKind::FileSearch, function, &at)?;
         } else if images::is_tool(tool) {
             if let Err(why) = &hosted.image {
                 return unsupported(format!("`{at}`: {why}"));

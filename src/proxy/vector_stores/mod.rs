@@ -20,13 +20,14 @@ use sqlx::types::Json as Stored;
 pub use self::{
     filter::Filter,
     index::{Indexer, run},
-    search::{Question, Ranking, search},
+    search::{Hit, Question, Ranking, search},
 };
 use super::{
     ListItemsQuery,
-    files::{caller, find as find_file, respond},
+    files::{caller, check_permission, find as find_file, respond},
     forward::new_id,
     internal, list_json, metadata, read_body,
+    responses_chat::FileSearch,
 };
 use crate::{
     db::{Counts, NewStoreFile, Store, StoreFile, StoreFilePage, StorePage, now_ms},
@@ -64,6 +65,36 @@ async fn store(app: &App, caller: &Caller, id: &str) -> Result<Store, ApiError> 
     let store = app.db.store(&caller.key.id, id).await;
     let store = store.map_err(|error| internal(&error))?;
     store.ok_or_else(|| missing("vector store", id))
+}
+
+/// Whether the caller has all stores that the `file_search` tools of a request name, or why the
+/// gateway cannot search in them. It does not tell whether somebody else has a store.
+pub async fn check(
+    app: &App,
+    caller: &Caller,
+    tools: &[&Value],
+) -> Result<Result<(), String>, ApiError> {
+    if tools.is_empty() {
+        return Ok(Ok(()));
+    }
+    if let Err(error) = check_permission(caller) {
+        return Ok(Err(error.message()));
+    }
+    let ids = tools.iter().flat_map(|tool| store_ids(tool));
+    for id in ids {
+        match store(app, caller, &id).await {
+            Ok(_) => {}
+            Err(error @ ApiError::Missing(_)) => return Ok(Err(error.message())),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// The stores of a `file_search` tool.
+pub fn store_ids(tool: &Value) -> Vec<String> {
+    let ids = tool["vector_store_ids"].as_array().into_iter().flatten();
+    ids.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 fn counts_json(counts: &Counts) -> Value {
@@ -716,4 +747,40 @@ pub async fn list_batch_files(
         files_page(&app, &caller, &id, Some(&batch), query).await
     };
     respond(list.await)
+}
+
+/// Searches for a model, and returns the results as they are in a `file_search_call`, or nothing if
+/// the search failed.
+pub async fn search_for_model(
+    app: &Arc<App>,
+    caller: &Caller,
+    query: &str,
+    options: &FileSearch,
+) -> Option<Vec<Value>> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    let default = caller.snapshot.config().file_search.max_results as usize;
+    let question = Question {
+        stores: &options.stores,
+        texts: &[query.to_owned()],
+        filter: options.filter.as_ref(),
+        ranking: options.ranking,
+        max_results: options.max_results.unwrap_or(default),
+    };
+    match search(app, caller, &question).await {
+        Ok(hits) => {
+            let result = |hit: Hit| {
+                json!({
+                    "file_id": hit.file_id, "filename": hit.name, "score": hit.score,
+                    "attributes": hit.attributes, "text": hit.text,
+                })
+            };
+            Some(hits.into_iter().map(result).collect())
+        }
+        Err(error) => {
+            tracing::error!("file search failed: {error:#}");
+            None
+        }
+    }
 }

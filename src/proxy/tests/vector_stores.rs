@@ -538,6 +538,163 @@ async fn pieces_count_for_the_storage_of_the_key() {
     assert!(why.contains("not enough space"), "{why}");
 }
 
+fn tool(store: &str, more: &Value) -> Value {
+    let mut body = json!({
+        "model": "model-a", "input": "When do I get paid?",
+        "tools": [{"type": "file_search", "vector_store_ids": [store]}],
+    });
+    let more = more.as_object().unwrap().clone();
+    body.as_object_mut().unwrap().extend(more);
+    body
+}
+
+/// The kinds of the items, after a check that the answer names the file.
+fn kinds_of_items(response: &Value) -> Vec<&str> {
+    let output = response["output"].as_array().unwrap();
+    let annotation = &output.last().unwrap()["content"][0]["annotations"][0];
+    assert_eq!(annotation["filename"], "money.md", "{response}");
+    assert_eq!(annotation["type"], "file_citation");
+    let kinds = output.iter().map(|item| item["type"].as_str().unwrap());
+    kinds.collect()
+}
+
+#[tokio::test]
+async fn a_model_searches_in_files() {
+    let engine = Searcher::start().await;
+    // Its own Responses API does not know the store.
+    for has_responses in [false, true] {
+        let server = with_stores(&engine, None, |c| {
+            if has_responses {
+                c.backends[0].api.push(Api::Responses);
+            }
+        })
+        .await;
+        let store = store_of(&server, &[("money.md", MONEY), ("dog.md", DOG)]).await;
+        let response = server
+            .post("/v1/responses", &tool(&store, &json!({"store": true})))
+            .await;
+        assert_eq!(response.status(), 200);
+        let whole: Value = response.json().await.unwrap();
+        assert_eq!(kinds_of_items(&whole), ["file_search_call", "message"]);
+        let search = &whole["output"][0];
+        assert_eq!(search["queries"], json!(["salary"]));
+        assert_eq!(search["results"].as_array().unwrap().len(), 1);
+        assert_eq!(search["results"][0]["text"], MONEY);
+        let (path, chat) = engine.requests().pop().unwrap();
+        assert_eq!(path, "/v1/chat/completions");
+        let told = chat["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(told["content"], format!("[money.md]\n{MONEY}"));
+
+        let body = tool(&store, &json!({"stream": true}));
+        let events = response_events(server.post("/v1/responses", &body).await).await;
+        let last = &events.last().unwrap()["response"];
+        assert_eq!(kinds_of_items(last), ["file_search_call", "message"]);
+
+        // The next request still knows what was found, without the tool.
+        let next =
+            json!({"model": "model-a", "input": "And then?", "previous_response_id": whole["id"]});
+        let response = server.post("/v1/responses", &next).await;
+        let next: Value = response.json().await.unwrap();
+        assert_eq!(next["status"], "completed", "{next}");
+        let (path, chat) = engine.requests().pop().unwrap();
+        assert_eq!(path, "/v1/chat/completions");
+        assert!(chat["messages"].to_string().contains("[money.md]"));
+
+        let body = tool(&store, &json!({"background": true, "store": true}));
+        let queued = server.post("/v1/responses", &body).await;
+        let queued: Value = queued.json().await.unwrap();
+        let path = format!("/v1/responses/{}", queued["id"].as_str().unwrap());
+        let mut task = queued;
+        for _ in 0..500 {
+            if task["status"] != "queued" && task["status"] != "in_progress" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            task = server.get(&path).await.json().await.unwrap();
+        }
+        assert_eq!(kinds_of_items(&task), ["file_search_call", "message"]);
+    }
+}
+
+#[tokio::test]
+async fn own_stores_stay_here_and_others_go_on() {
+    let (engine, cloud) = (Searcher::start().await, Mock::start().await);
+    let url = format!("{}/v1", cloud.url());
+    let server = with_stores(&engine, None, |c| {
+        c.routing.openrouter_fallback = true;
+        c.openrouter.base_url = url;
+    })
+    .await;
+    let store = store_of(&server, &[("money.md", MONEY)]).await;
+    let refused = |answer: &Value| answer["error"]["message"].as_str().unwrap().to_owned();
+
+    // A mistake in the tool is told, instead of asking somebody who does not know the store.
+    let mut wrong = tool(&store, &json!({}));
+    wrong["tools"][0]["max_num_results"] = 99.into();
+    let response = server.post("/v1/responses", &wrong).await;
+    assert_eq!(response.status(), 400);
+    let answer = response.json().await.unwrap();
+    assert!(refused(&answer).contains("max_num_results"));
+
+    engine.break_after(0);
+    let response = server
+        .post("/v1/responses", &tool(&store, &json!({})))
+        .await;
+    assert!(!response.status().is_success());
+    assert_eq!(cloud.requests().len(), 0);
+
+    // A store of the provider means something there.
+    let response = server
+        .post("/v1/responses", &tool("vs_cloud", &json!({})))
+        .await;
+    assert_eq!(response.status(), 200);
+    let seen = cloud.requests().pop().unwrap();
+    assert_eq!(
+        seen.body["tools"],
+        json!([{"type": "file_search", "vector_store_ids": ["vs_cloud"]}])
+    );
+}
+
+#[tokio::test]
+async fn tokens_are_still_counted_by_the_engine() {
+    let mock = Mock::start().await;
+    let url = mock.url();
+    let server = with_stores(&Searcher::start().await, None, |c| {
+        c.backends[0].base_url = url;
+        c.backends[0].api.push(Api::Responses);
+    })
+    .await;
+    let store = store_of(&server, &[("money.md", MONEY)]).await;
+    let path = "/v1/responses/input_tokens";
+    let response = server.post(path, &tool(&store, &json!({}))).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(mock.requests().pop().unwrap().path, path);
+}
+
+#[tokio::test]
+async fn unknown_stores_are_refused_by_engines_without_them() {
+    let engine = Searcher::start().await;
+    let server = with_stores(&engine, None, |_| {}).await;
+    let response = server
+        .post("/v1/responses", &tool("vs_nope", &json!({})))
+        .await;
+    assert_eq!(response.status(), 400);
+    let error: Value = response.json().await.unwrap();
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains("no vector store \"vs_nope\""), "{message}");
+    assert_eq!(engine.requests().len(), 0);
+
+    let server = with_stores(&engine, None, |c| {
+        c.backends[0].api.push(Api::Responses);
+    })
+    .await;
+    let response = server
+        .post("/v1/responses", &tool("vs_nope", &json!({"store": false})))
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(engine.requests().pop().unwrap().0, "/v1/responses");
+}
+
 /// `cargo test --release speed_of_searches -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "makes a database of hundreds of megabytes"]

@@ -25,8 +25,8 @@ use super::{
     modality, pictures,
     relay::{self, Format},
     responses,
-    responses_chat::{self, Drawn, Hosted, McpCall, Order, Preparation},
-    tool_names, web_search,
+    responses_chat::{self, Drawn, FileSearch, Hosted, McpCall, Order, Preparation},
+    tool_names, vector_stores, web_search,
 };
 use crate::{
     config::{Api, Backend, Engine, Model, OpenRouterAccount, Secret, WebSearch},
@@ -355,10 +355,11 @@ async fn generate(
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
     Box::pin(attachments::resolve(app, caller, endpoint, &mut body)).await?;
-    let hosted = hosted(caller, &body);
+    let hosted = hosted(app, caller, &body).await?;
+    let stays_here = has_own_stores(endpoint, &body, &hosted);
     let runs_tools = runs_tools(caller, endpoint, &body, &hosted);
     let chat = chat_for(app, caller, endpoint, &body, &hosted, runs_tools);
-    let (with_text, chat) = Box::pin(chat).await;
+    let (with_text, chat) = Box::pin(chat).await?;
     let (mut plan, chat) = plan_for(caller, model, endpoint, headers, &body, stateful, chat);
     let request = with_text.as_ref().unwrap_or(&body);
     let mut translation = Box::pin(Translation::of(caller, request, chat)).await?;
@@ -378,8 +379,10 @@ async fn generate(
         };
         let is_translated =
             !backend.serves(endpoint.api) || (runs_tools && backend.serves(Api::OpenAi));
-        if !is_translated && translation.as_ref().is_some_and(Translation::has_called) {
-            // It could not know the results.
+        if !is_translated
+            && (stays_here || translation.as_ref().is_some_and(Translation::has_called))
+        {
+            // It could not know the results, or the vector stores.
             plan.leave_out(&backend);
             continue;
         }
@@ -417,6 +420,7 @@ async fn generate(
         }
     }
     if !is_final
+        && !stays_here
         && !translation.as_ref().is_some_and(Translation::has_called)
         && let Some(target) = Target::openrouter(caller, endpoint)
     {
@@ -653,6 +657,14 @@ impl responses_chat::Gateway for Tools {
         self.config().max_searches as usize
     }
 
+    async fn search_files(&self, query: &str, options: &FileSearch) -> Option<Vec<Value>> {
+        vector_stores::search_for_model(&self.app, &self.caller, query, options).await
+    }
+
+    fn max_file_searches(&self) -> usize {
+        self.caller.snapshot.config().file_search.max_searches as usize
+    }
+
     async fn draw(&self, order: Order) -> Result<Drawn, String> {
         pictures::draw(&self.app, &self.caller, order).await
     }
@@ -666,7 +678,7 @@ impl responses_chat::Gateway for Tools {
 }
 
 /// Which tools the gateway can run for the caller, or why not.
-fn hosted(caller: &Caller, body: &Map<String, Value>) -> Hosted {
+async fn hosted(app: &App, caller: &Caller, body: &Map<String, Value>) -> Result<Hosted, ApiError> {
     let search = if caller.snapshot.config().web_search.url.is_none() {
         Err(responses_chat::NO_SEARCH_ENGINE.to_owned())
     } else if !caller.key.may_search_web() {
@@ -680,7 +692,21 @@ fn hosted(caller: &Caller, body: &Map<String, Value>) -> Hosted {
         Ok(())
     };
     let mcp = Servers::find(caller, body).map(|_| ());
-    Hosted { search, image, mcp }
+    let tools = responses_chat::file_search_tools(body);
+    let files = vector_stores::check(app, caller, &tools).await?;
+    Ok(Hosted {
+        search,
+        image,
+        mcp,
+        files,
+    })
+}
+
+/// Whether a request is to search in vector stores of the gateway, which `OpenRouter` does not have.
+fn has_own_stores(endpoint: Endpoint, body: &Map<String, Value>, hosted: &Hosted) -> bool {
+    endpoint.kind == EndpointKind::Responses
+        && hosted.files.is_ok()
+        && !responses_chat::file_search_tools(body).is_empty()
 }
 
 /// Whether the gateway takes care of tools that engines do not know in a request or its history. Then even backends with a
@@ -698,7 +724,8 @@ fn runs_tools(
         && hosted.mcp.is_ok()
         && responses_chat::needs_mcp(body);
     let clicks = responses_chat::needs_computer(body);
-    endpoint.kind == EndpointKind::Responses && (searches || draws || calls || clicks)
+    let reads = hosted.files.is_ok() && responses_chat::needs_file_search(body);
+    endpoint.kind == EndpointKind::Responses && (searches || draws || calls || clicks || reads)
 }
 
 /// What to ask the backends that have no Responses API, or why they cannot be asked. Also the request
@@ -710,9 +737,9 @@ async fn chat_for(
     body: &Map<String, Value>,
     hosted: &Hosted,
     runs_tools: bool,
-) -> (Option<Map<String, Value>>, Option<Chat>) {
+) -> Result<(Option<Map<String, Value>>, Option<Chat>), ApiError> {
     if endpoint.kind != EndpointKind::Responses {
-        return (None, None);
+        return Ok((None, None));
     }
     let mut backends = caller.snapshot.config().backends.iter();
     let is_needed =
@@ -722,17 +749,28 @@ async fn chat_for(
     } else {
         Ok(None)
     };
-    match with_text {
+    let (with_text, chat) = match with_text {
         Ok(with_text) => {
             let chat = responses_chat::to_chat(with_text.as_ref().unwrap_or(body), hosted);
-            (with_text, Some(chat.map_err(|error| error.to_string())))
+            (with_text, chat.map_err(|error| error.to_string()))
         }
-        Err(error) => (None, Some(Err(error.message()))),
-    }
+        Err(error) => (None, Err(error.message())),
+    };
+    check_own(has_own_stores(endpoint, body, hosted), &chat)?;
+    Ok((with_text, Some(chat)))
 }
 
 /// A translated request, or why there is none.
 type Chat = Result<Map<String, Value>, String>;
+
+/// A request that searches in vector stores of the gateway has to be translated, whatever the
+/// backends can do.
+fn check_own(stays_here: bool, chat: &Chat) -> Result<(), ApiError> {
+    match chat {
+        Err(why) if stays_here => Err(ApiError::BadRequest(why.clone())),
+        _ => Ok(()),
+    }
+}
 
 /// Where a request for text may go, and what to ask the backends that have no Responses API.
 fn plan_for<'a>(
@@ -2810,6 +2848,7 @@ impl Stateful {
 /// The guard is then transferred to the task, so saturation cannot create an
 /// unbounded set of queued rows and detached futures.
 async fn admit_background(
+    app: &App,
     caller: &Caller,
     endpoint: Endpoint,
     headers: &HeaderMap,
@@ -2818,10 +2857,12 @@ async fn admit_background(
 ) -> Result<Option<Admission>, ApiError> {
     let requested = requested_model(caller, body)?;
     let model = routing_model(caller, requested, Some(state))?;
-    let hosted = hosted(caller, body);
+    let hosted = hosted(app, caller, body).await?;
     // Only the kinds of content matter here, and reading files could take a while.
     let body = &attachments::stand_ins(body);
     let chat = responses_chat::to_chat(body, &hosted).map_err(|error| error.to_string());
+    let stays_here = has_own_stores(endpoint, body, &hosted);
+    check_own(stays_here, &chat)?;
     let (plan, _) = plan_for(
         caller,
         model,
@@ -2831,7 +2872,7 @@ async fn admit_background(
         Some(state),
         Some(chat),
     );
-    let fallback = Target::openrouter(caller, endpoint).is_some();
+    let fallback = !stays_here && Target::openrouter(caller, endpoint).is_some();
     let Some(choice) = plan.next().await else {
         // Without a slot the task goes to OpenRouter, unless one is free by then.
         if fallback {
@@ -2895,7 +2936,7 @@ async fn start_background(
     drop(preparation);
     // Admission precedes both durable state and task creation. If no slot is
     // available, the caller gets Busy and there is nothing to clean up.
-    let admission = match admit_background(caller, endpoint, headers, &body, &state).await {
+    let admission = match admit_background(app, caller, endpoint, headers, &body, &state).await {
         Ok(admission) => admission,
         Err(error) => {
             finish_background_start_error(recording, &error);

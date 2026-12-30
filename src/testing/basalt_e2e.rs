@@ -15,7 +15,8 @@ use super::{
     text_e2e::{
         TextEngine, answers_messages, answers_responses, calls_mcp_servers, chats, completes_texts,
         hides_a_wrong_key, is_healthy, is_up, makes_pictures, queues_for_a_slot, reads_files,
-        reports_progress_if_asked, searches_the_web, stops_when_the_client_leaves, uses_a_computer,
+        reports_progress_if_asked, searches_files, searches_the_web, stops_when_the_client_leaves,
+        uses_a_computer,
     },
 };
 use crate::{auth::api_key, config::Engine};
@@ -85,6 +86,7 @@ async fn basalt_e2e() {
     );
     // From here on, the steps do not look at the log.
     step!("a web search", searches_the_web(&engine, false));
+    step!("a file search", searches_files(&engine, false));
     step!("a file", reads_files(&engine, ""));
     step!("a tool of an MCP server", calls_mcp_servers(&engine, false));
     step!("a computer", uses_a_computer(&engine, false));

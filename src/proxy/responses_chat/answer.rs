@@ -1,12 +1,13 @@
 //! Answers: from `/v1/chat/completions` to `/v1/responses`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{Map, Value, json};
 
 use super::{
     citations::{Source, citations, sources},
     computer::Screen,
+    file_search,
     images::{self, Drawn, Options, Wish},
     mcp::{self, McpCall},
     tools::{self, Functions, Hosted, Tool, ToolKind},
@@ -44,6 +45,8 @@ pub struct Answer {
     lists_sources: bool,
     /// What the model may cite.
     sources: Vec<Source>,
+    /// Where to search in files, and how.
+    files: Arc<file_search::Options>,
     /// How the client has set up the image generation.
     images: Options,
     /// What the model sees of the client's computer.
@@ -63,6 +66,8 @@ pub struct Answer {
 pub enum HostedCall {
     /// What to search for.
     Search(String),
+    /// What to search for in files.
+    FileSearch(String),
     Image(Wish),
     Mcp(McpCall),
 }
@@ -263,6 +268,7 @@ impl Answer {
         let Functions {
             tools,
             domains,
+            files,
             images,
             computer,
             ..
@@ -288,6 +294,7 @@ impl Answer {
             domains,
             lists_sources,
             sources: history.iter().flat_map(sources).collect(),
+            files: Arc::new(files),
             images,
             screen: Screen::after(seen, computer),
             pending: Vec::new(),
@@ -312,9 +319,13 @@ impl Answer {
         tools.any(|tool| {
             matches!(
                 tool.kind,
-                ToolKind::WebSearch | ToolKind::Image | ToolKind::Mcp { .. }
+                ToolKind::WebSearch | ToolKind::FileSearch | ToolKind::Image | ToolKind::Mcp { .. }
             )
         })
+    }
+
+    pub const fn files(&self) -> &Arc<file_search::Options> {
+        &self.files
     }
 
     pub const fn images(&self) -> &Options {
@@ -454,6 +465,7 @@ impl Answer {
         let tool = self.tool(&call.name);
         match tool.kind {
             ToolKind::WebSearch => Some(HostedCall::Search(tools::query(&call.arguments))),
+            ToolKind::FileSearch => Some(HostedCall::FileSearch(tools::query(&call.arguments))),
             ToolKind::Image => Some(HostedCall::Image(Wish::read(&call.arguments))),
             ToolKind::Mcp { .. } => Some(HostedCall::Mcp(call.for_server(tool))),
             ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
@@ -501,6 +513,7 @@ impl Answer {
         let (_, call) = self.pending.iter().find(|(place, _)| *place == index)?;
         let state = match call {
             HostedCall::Search(_) => "web_search_call.searching",
+            HostedCall::FileSearch(_) => "file_search_call.searching",
             HostedCall::Image(_) => "image_generation_call.generating",
             HostedCall::Mcp(call) => {
                 let fields = json!({
@@ -530,6 +543,9 @@ impl Answer {
                     events.push(self.hosted_event("web_search_call.completed", index));
                 }
                 self.finish_search(index, &query, status, results, &mut events);
+            }
+            HostedCall::FileSearch(query) => {
+                self.finish_file_search(index, &query, outcome, &mut events);
             }
             HostedCall::Image(wish) => self.finish_image(index, &wish, outcome, &mut events),
             HostedCall::Mcp(call) => self.finish_mcp(index, &call, outcome, &mut events),
@@ -577,6 +593,26 @@ impl Answer {
     fn hosted_event(&mut self, state: &str, index: usize) -> Value {
         let fields = json!({"item_id": self.output[index]["id"], "output_index": index});
         self.event(&format!("response.{state}"), fields)
+    }
+
+    fn finish_file_search(
+        &mut self,
+        index: usize,
+        query: &str,
+        outcome: Outcome,
+        events: &mut Vec<Value>,
+    ) {
+        let (status, results) = match outcome {
+            Outcome::Found(results) => ("completed", Some(results)),
+            Outcome::NotRun => ("incomplete", None),
+            _ => ("failed", None),
+        };
+        if results.is_some() {
+            events.push(self.hosted_event("file_search_call.completed", index));
+        }
+        let item = file_search::item(&self.output[index]["id"], status, query, results.as_deref());
+        self.sources.extend(sources(&item));
+        self.finish_item(index, &item, events);
     }
 
     fn finish_image(
@@ -898,6 +934,7 @@ impl Answer {
                 }
                 ToolKind::Custom => call.item(&id("ctc_"), "in_progress", &tool, ""),
                 ToolKind::WebSearch => search_item(&id("ws_"), "in_progress", ""),
+                ToolKind::FileSearch => file_search::item(&id("fs_"), "in_progress", "", None),
                 ToolKind::Image => images::started(&id("ig_")),
                 ToolKind::Mcp { .. } => {
                     let call = McpCall {
@@ -911,6 +948,7 @@ impl Answer {
             self.calls[place].index = Some(index);
             let started = match tool.kind {
                 ToolKind::WebSearch => Some("web_search_call.in_progress"),
+                ToolKind::FileSearch => Some("file_search_call.in_progress"),
                 ToolKind::Image => Some("image_generation_call.in_progress"),
                 ToolKind::Mcp { .. } => Some("mcp_call.in_progress"),
                 ToolKind::Function | ToolKind::Custom | ToolKind::Computer => None,
@@ -940,6 +978,10 @@ impl Answer {
         match self.hosted_call(call) {
             Some(HostedCall::Search(query)) => {
                 self.finish_search(index, &query, "incomplete", None, events);
+                return;
+            }
+            Some(HostedCall::FileSearch(query)) => {
+                self.finish_file_search(index, &query, Outcome::NotRun, events);
                 return;
             }
             Some(HostedCall::Image(wish)) => {

@@ -1,6 +1,6 @@
 # Files
 
-Clients of the [Responses API](responses.md) can send files to any text model. Engines do not read files, so llama-lb gives the model their text. It can also keep files for clients, like OpenAI's Files API.
+Clients of the [Responses API](responses.md) can send files to any text model. Engines do not read files, so llama-lb gives the model their text. It can also keep files for clients, like OpenAI's Files API, and let models [search in them](file-search.md).
 
 ## Sending a file in a request
 
@@ -42,7 +42,7 @@ Pictures can be uploaded too, and used with their `file_id` in an `input_image` 
 | Setting | Default | |
 |---|---|---|
 | `files.max_file_mb` | 32 | for one file, at most 512 |
-| `files.max_storage_mb` | 1024 | for all files of an API key |
+| `files.max_storage_mb` | 1024 | for all files of an API key, and what [vector stores](file-search.md) make of them |
 | `max_storage_mb` of an API key | none | replaces the default for this key |
 | `max_storage_mb` of a user | none | for all keys of a standard user together |
 
