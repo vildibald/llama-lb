@@ -18,6 +18,7 @@ use crate::{
 
 pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListKeysResponse>, AdminError> {
     let stored = app.db.stored_config().await?;
+    let file_bytes = app.db.file_bytes().await?;
     let rows: HashMap<_, _> = stored.api_keys.iter().map(|row| (&row.id, row)).collect();
     let snapshot = app.live.snapshot();
     let origins = &snapshot.merged.origins;
@@ -37,6 +38,9 @@ pub async fn list(State(app): State<Arc<App>>) -> Result<Json<ListKeysResponse>,
                 openrouter_model: key.openrouter_model,
                 openrouter_fallback: key.openrouter_fallback,
                 web_search: key.web_search,
+                files: key.files,
+                max_storage_mb: key.max_storage_mb.map(i64::from),
+                file_bytes: file_bytes.get(&key.id).copied().unwrap_or(0),
                 mcp_servers: key.mcp_servers,
                 allow_model_fallback: key.allow_model_fallback,
                 max_slots: key.max_slots.map(i64::from),

@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::{
+    attachments,
     effort::{self, Effort, Step},
     mcp_client::{self, Servers},
     modality, pictures,
@@ -152,6 +153,7 @@ async fn forward(
         && ["previous_response_id", "conversation"]
             .into_iter()
             .any(|field| body.get(field).is_some_and(|value| !value.is_null()));
+    Box::pin(attachments::check(app, &caller, endpoint, &mut body)).await?;
     let preparation = if continuation {
         Some(STATEFUL_PREPARATION.lock().await)
     } else {
@@ -304,6 +306,20 @@ struct Admission {
     route: RouteKind,
 }
 
+/// Gets embeddings from OpenRouter.
+async fn embed(
+    app: &App,
+    target: &Target<'_>,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    mut body: Map<String, Value>,
+    recording: &mut Recording,
+) -> Result<Answer, SendError> {
+    recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
+    let (response, hide_progress) = send(app, target, endpoint, headers, &mut body).await?;
+    Ok((response, None, false, hide_progress))
+}
+
 /// Finds a target that answers. Also returns the slot, and whether to hide the usage and progress events.
 #[allow(clippy::too_many_arguments)]
 async fn generate(
@@ -314,18 +330,16 @@ async fn generate(
     mut body: Map<String, Value>,
     recording: &mut Recording,
     stateful: Option<&Stateful>,
-    admission: Option<Admission>,
+    mut admission: Option<Admission>,
 ) -> Result<Answer, ApiError> {
     if endpoint.kind == EndpointKind::Embeddings
         && let Some(name) = body.get("model").and_then(Value::as_str)
         && let Some(target) = Target::for_embeddings(caller, name)
     {
         let name = name.to_owned();
-        recording.sent_to(&target.name, target.model, RouteKind::OpenRouter);
-        return match send(app, &target, endpoint, headers, &mut body).await {
-            Ok((response, hide_progress)) => Ok((response, None, false, hide_progress)),
-            Err(error) => Err(error.for_name(&name)),
-        };
+        return embed(app, &target, endpoint, headers, body, recording)
+            .await
+            .map_err(|error| error.for_name(&name));
     }
     let requested = requested_model(caller, &body)?;
     // A stored backend pin is a hard route. Route with that backend's configured
@@ -340,17 +354,17 @@ async fn generate(
     if let Some(state) = stateful {
         state.drop_replayed_reasoning(&mut body, is_encrypted);
     }
+    Box::pin(attachments::resolve(app, caller, endpoint, &mut body)).await?;
     let hosted = hosted(caller, &body);
     let runs_tools = runs_tools(caller, endpoint, &body, &hosted);
-    let (mut plan, chat) = plan_for(caller, model, endpoint, headers, &body, stateful, &hosted);
-    let mut translation = match chat {
-        Some(chat) => Some(Box::pin(Translation::new(caller, &body, chat)).await?),
-        None => None,
-    };
+    let chat = chat_for(app, caller, endpoint, &body, &hosted, runs_tools);
+    let (with_text, chat) = Box::pin(chat).await;
+    let (mut plan, chat) = plan_for(caller, model, endpoint, headers, &body, stateful, chat);
+    let request = with_text.as_ref().unwrap_or(&body);
+    let mut translation = Box::pin(Translation::of(caller, request, chat)).await?;
     let mut failure = None;
     // Whether nothing else may be tried after the failure.
     let mut is_final = false;
-    let mut admission = admission;
     while plan.tried.len() < max_attempts {
         // Background admission already owns the first slot. Later attempts use
         // the plan normally, including model fallback after a send failure.
@@ -378,7 +392,10 @@ async fn generate(
             headers,
         };
         let (attempted, has_acted) = match translation.as_mut().filter(|_| is_translated) {
-            Some(translation) => translation.ask(&attempt, &body, recording).await?,
+            Some(translation) => {
+                let request = with_text.as_ref().unwrap_or(&body);
+                translation.ask(&attempt, request, recording).await?
+            }
             None => (attempt.ask(endpoint, &mut body, recording).await, false),
         };
         // Another backend would start again, and call the tools once more.
@@ -434,6 +451,18 @@ struct Translation {
 }
 
 impl Translation {
+    /// The one of a request that can be translated.
+    async fn of(
+        caller: &Caller,
+        body: &Map<String, Value>,
+        chat: Option<Map<String, Value>>,
+    ) -> Result<Option<Self>, ApiError> {
+        match chat {
+            Some(chat) => Self::new(caller, body, chat).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Lists the tools of MCP servers, unless the history has them.
     async fn new(
         caller: &Caller,
@@ -667,6 +696,39 @@ fn runs_tools(
     endpoint.kind == EndpointKind::Responses && (searches || draws || calls || clicks)
 }
 
+/// What to ask the backends that have no Responses API, or why they cannot be asked. Also the request
+/// that belongs to it, if it is not the same because of files in it.
+async fn chat_for(
+    app: &App,
+    caller: &Caller,
+    endpoint: Endpoint,
+    body: &Map<String, Value>,
+    hosted: &Hosted,
+    runs_tools: bool,
+) -> (Option<Map<String, Value>>, Option<Chat>) {
+    if endpoint.kind != EndpointKind::Responses {
+        return (None, None);
+    }
+    let mut backends = caller.snapshot.config().backends.iter();
+    let is_needed =
+        runs_tools || backends.any(|backend| backend.enabled && backend.emulates_responses());
+    let with_text = if is_needed {
+        attachments::with_text(app, body).await
+    } else {
+        Ok(None)
+    };
+    match with_text {
+        Ok(with_text) => {
+            let chat = responses_chat::to_chat(with_text.as_ref().unwrap_or(body), hosted);
+            (with_text, Some(chat.map_err(|error| error.to_string())))
+        }
+        Err(error) => (None, Some(Err(error.message()))),
+    }
+}
+
+/// A translated request, or why there is none.
+type Chat = Result<Map<String, Value>, String>;
+
 /// Where a request for text may go, and what to ask the backends that have no Responses API.
 fn plan_for<'a>(
     caller: &'a Caller,
@@ -675,7 +737,7 @@ fn plan_for<'a>(
     headers: &HeaderMap,
     body: &Map<String, Value>,
     stateful: Option<&Stateful>,
-    hosted: &Hosted,
+    chat: Option<Chat>,
 ) -> (Plan<'a>, Option<Map<String, Value>>) {
     let (session, needs) = if endpoint.kind == EndpointKind::Embeddings {
         // No engine gets faster by seeing a text again.
@@ -698,12 +760,10 @@ fn plan_for<'a>(
             plan = plan.waiting_like_a_session();
         }
     }
-    if endpoint.kind != EndpointKind::Responses {
-        return (plan, None);
-    }
-    match responses_chat::to_chat(body, hosted) {
-        Ok(chat) => (plan, Some(chat)),
-        Err(error) => (plan.without_emulation(error.to_string()), None),
+    match chat {
+        None => (plan, None),
+        Some(Ok(chat)) => (plan, Some(chat)),
+        Some(Err(why)) => (plan.without_emulation(why), None),
     }
 }
 
@@ -789,6 +849,7 @@ async fn count(
     if endpoint.api == Api::Responses && has_only_emulation(caller, model, pinned) {
         return Err(ApiError::no_responses_operation(&model.name));
     }
+    Box::pin(attachments::resolve(app, caller, endpoint, &mut body)).await?;
     let mut result = Err(unavailable(model));
     let candidates = router::candidates(
         &caller.snapshot,
@@ -2753,7 +2814,18 @@ async fn admit_background(
     let requested = requested_model(caller, body)?;
     let model = routing_model(caller, requested, Some(state))?;
     let hosted = hosted(caller, body);
-    let (plan, _) = plan_for(caller, model, endpoint, headers, body, Some(state), &hosted);
+    // Only the kinds of content matter here, and reading files could take a while.
+    let body = &attachments::stand_ins(body);
+    let chat = responses_chat::to_chat(body, &hosted).map_err(|error| error.to_string());
+    let (plan, _) = plan_for(
+        caller,
+        model,
+        endpoint,
+        headers,
+        body,
+        Some(state),
+        Some(chat),
+    );
     let fallback = Target::openrouter(caller, endpoint).is_some();
     let Some(choice) = plan.next().await else {
         // Without a slot the task goes to OpenRouter, unless one is free by then.

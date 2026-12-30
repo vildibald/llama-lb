@@ -32,6 +32,10 @@
       "description": "Conversation objects that stateful responses can be attached to."
     },
     {
+      "name": "Files",
+      "description": "Files for Responses. They need an API key with `files`. See docs/files.md."
+    },
+    {
       "name": "Account",
       "description": "For every user of the web UI: login, own API keys and own usage. Authenticated like the admin API."
     },
@@ -712,6 +716,9 @@
           "openrouter_model",
           "openrouter_fallback",
           "web_search",
+          "files",
+          "max_storage_mb",
+          "file_bytes",
           "mcp_servers",
           "allow_model_fallback",
           "max_slots",
@@ -763,6 +770,23 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of the key may take; null means the limit in the settings."
+          },
+          "file_bytes": {
+            "type": "integer",
+            "description": "Bytes that the files of the key take."
           },
           "mcp_servers": {
             "type": "array",
@@ -1375,6 +1399,19 @@
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of the key may take; null means the limit in the settings."
+          },
           "mcp_servers": {
             "type": "array",
             "items": {
@@ -1460,6 +1497,18 @@
           "web_search": {
             "type": "boolean",
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "files": {
+            "type": "boolean",
+            "description": "Whether the key may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of the key may take; null means the limit in the settings."
           },
           "mcp_servers": {
             "type": "array",
@@ -1625,6 +1674,24 @@
                 "type": "integer",
                 "minimum": 1,
                 "description": "Searches for one response."
+              }
+            }
+          },
+          "files": {
+            "type": "object",
+            "description": "Files that clients upload.",
+            "additionalProperties": false,
+            "properties": {
+              "max_file_mb": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512,
+                "description": "Largest file, in MiB."
+              },
+              "max_storage_mb": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "MiB for all files of an API key, or of all keys of a standard user, unless they have a limit of their own."
               }
             }
           },
@@ -2019,6 +2086,8 @@
           "openrouter_model",
           "openrouter_fallback",
           "web_search",
+          "files",
+          "max_storage_mb",
           "mcp_servers",
           "allow_model_fallback",
           "max_slots",
@@ -2082,6 +2151,19 @@
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether keys of the user may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of all keys of the user may take; null means the limit in the settings."
+          },
           "mcp_servers": {
             "type": "array",
             "items": {
@@ -2144,6 +2226,11 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the key may upload files, and use them in Responses."
           },
           "mcp_servers": {
             "type": "array",
@@ -3433,6 +3520,19 @@
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
           },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether keys of the user may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of all keys of the user may take; null means the limit in the settings."
+          },
           "mcp_servers": {
             "type": "array",
             "items": {
@@ -3500,6 +3600,19 @@
             "type": "boolean",
             "default": false,
             "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+          },
+          "files": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether keys of the user may upload files, and use them in Responses."
+          },
+          "max_storage_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "How many MiB the files of all keys of the user may take; null means the limit in the settings."
           },
           "mcp_servers": {
             "type": "array",
@@ -3698,6 +3811,10 @@
                   "integer",
                   "null"
                 ]
+              },
+              "file_bytes": {
+                "type": "integer",
+                "description": "Bytes that the files of the key take."
               }
             },
             "required": [
@@ -3708,15 +3825,167 @@
               "allow_model_fallback",
               "openrouter_fallback",
               "web_search",
+              "files",
               "mcp_servers",
               "scopes",
               "expires_at",
               "enabled",
               "key_prefix",
-              "last_used_at"
+              "last_used_at",
+              "file_bytes"
             ]
           }
         ]
+      },
+      "FileObject": {
+        "type": "object",
+        "description": "A file that was uploaded.",
+        "required": [
+          "id",
+          "object",
+          "bytes",
+          "created_at",
+          "expires_at",
+          "filename",
+          "purpose",
+          "status",
+          "status_details"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "file"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix seconds."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Unix seconds; null means never."
+          },
+          "filename": {
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/FilePurpose"
+          },
+          "status": {
+            "type": "string",
+            "example": "processed",
+            "description": "Always `processed`."
+          },
+          "status_details": {
+            "type": "null"
+          }
+        }
+      },
+      "FilePurpose": {
+        "type": "string",
+        "description": "What the file is for. It makes no difference here.",
+        "enum": [
+          "assistants",
+          "batch",
+          "fine-tune",
+          "vision",
+          "user_data",
+          "evals"
+        ]
+      },
+      "FilePage": {
+        "type": "object",
+        "description": "One page of files.",
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "properties": {
+          "object": {
+            "type": "string",
+            "example": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileObject"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "FileUpload": {
+        "type": "object",
+        "required": [
+          "file",
+          "purpose"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/FilePurpose"
+          },
+          "expires_after[anchor]": {
+            "type": "string",
+            "enum": [
+              "created_at"
+            ]
+          },
+          "expires_after[seconds]": {
+            "type": "integer",
+            "minimum": 3600,
+            "maximum": 2592000,
+            "description": "After this time the file is deleted."
+          }
+        }
+      },
+      "FileDeleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "deleted"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "example": "file"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
       }
     }
   },
@@ -6269,6 +6538,289 @@
         }
       }
     },
+    "/v1/files": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "listFiles",
+        "summary": "List files",
+        "description": "The files of the calling API key, sorted by creation time.",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The id of the file that the page follows."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 10000
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only files with this purpose."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "400": {
+            "description": "Invalid query parameter: an unknown parameter returns plain text from the extractor; gateway validation failures return the usual error body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientErrorOpenAi"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "uploadFile",
+        "summary": "Upload a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/FileUpload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ClientBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/ClientPayloadTooLarge"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/files/{id}": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "getFile",
+        "summary": "Retrieve a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileObject"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "deleteFile",
+        "summary": "Delete a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
+    "/v1/files/{id}/content": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "downloadFile",
+        "summary": "Download a file",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The content, always as a download.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ClientUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ClientForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ClientNotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/ClientBadGateway"
+          }
+        }
+      }
+    },
     "/admin/api/login": {
       "post": {
         "tags": [
@@ -8523,6 +9075,8 @@
                     "allow_model_fallback",
                     "openrouter_fallback",
                     "web_search",
+                    "files",
+                    "max_storage_mb",
                     "mcp_servers"
                   ],
                   "properties": {
@@ -8553,6 +9107,17 @@
                     "web_search": {
                       "type": "boolean",
                       "description": "Whether `web_search` of Responses may send queries to the search engine of the gateway."
+                    },
+                    "files": {
+                      "type": "boolean",
+                      "description": "Whether the key may upload files, and use them in Responses."
+                    },
+                    "max_storage_mb": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "How many MiB the files of all own keys may take together; null for an admin, whose keys count alone."
                     },
                     "mcp_servers": {
                       "type": "array",

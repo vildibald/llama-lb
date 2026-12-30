@@ -21,7 +21,7 @@ use tokio::time::timeout;
 
 use self::answer::{Answer, HostedCall, Outcome};
 pub use self::{
-    images::{Drawn, Order, model as image_model},
+    images::{Drawn, Order, decoded, model as image_model},
     mcp::{McpCall, object, without_credentials},
     request::to_chat,
     tools::Hosted,

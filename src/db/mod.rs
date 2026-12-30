@@ -1,6 +1,7 @@
 //! SQLite storage.
 
 mod events;
+mod files;
 mod log;
 mod media;
 mod overrides;
@@ -20,6 +21,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
+pub use files::{File, FilePage, Quota};
 pub use log::{
     LogEntry, LogFilter, MINUTE_MS, OwnRequest, Period, RequestsOf, Stats, TimedRequest, minute_of,
 };

@@ -6,13 +6,15 @@
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::{
-    McpStandIn, Mock, SearXng, TestServer,
+    KEY, McpStandIn, Mock, SearXng, TestServer,
     e2e::{json, logged},
     eventually,
+    files::pdf,
 };
 use crate::{
     config::{Api, Config, Engine, Modality, Secret},
@@ -289,6 +291,34 @@ pub async fn searches_the_web(engine: &TextEngine<'_>, can_decide: bool) {
     assert!(joined(&answer, "/delta").contains("17"), "{answer:?}");
     let (query, _) = web.searches().remove(0);
     assert!(query["q"].contains("Paris"), "{query:?}");
+}
+
+/// Answers a question about an uploaded PDF file. Only a model that reads can say what it expects.
+pub async fn reads_files(engine: &TextEngine<'_>, expected: &str) {
+    let server = engine.server_with(|c| c.api_keys[0].files = true).await;
+    let pdf = pdf(&["Project report", "The secret word is marmalade."]);
+    let part = Part::bytes(pdf).file_name("report.pdf");
+    let form = Form::new().part("file", part).text("purpose", "user_data");
+    let request = server.http.post(server.url("/v1/files")).multipart(form);
+    let file = json(request.bearer_auth(KEY).send().await.unwrap(), 200).await;
+    let body = json!({
+        "model": "model-a", "temperature": 0, "max_output_tokens": 48, "stream": true,
+        "input": [{"role": "user", "content": [
+            {"type": "input_file", "file_id": file["id"]},
+            {"type": "input_text", "text": "What is the secret word in the file?"},
+        ]}],
+    });
+    let answer = events(&server, "/v1/responses", &body).await;
+    let last = answer.last().unwrap();
+    assert!(
+        matches!(
+            last["type"].as_str(),
+            Some("response.completed" | "response.incomplete")
+        ),
+        "{answer:?}"
+    );
+    let text = joined(&answer, "/delta").to_lowercase();
+    assert!(!text.is_empty() && text.contains(expected), "{text}");
 }
 
 /// Goes on after a call of an MCP server. If the model can decide on its own to call a tool, it has to

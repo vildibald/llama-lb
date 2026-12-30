@@ -16,6 +16,7 @@ use crate::{
     config::{ApiKey, Scope},
     db::{Db, NewResponse, now_ms},
     error::ApiError,
+    files,
     jobs::Jobs,
     live::{Live, Snapshot},
     metrics::Metrics,
@@ -477,6 +478,8 @@ pub struct App {
     pub jobs: Jobs,
     /// Pictures of the MCP tools.
     pub pictures: Pictures,
+    /// The text of files that clients send.
+    pub files: files::Reader,
     /// Turns true when the server shuts down, for answers that would otherwise never end.
     pub shutdown: watch::Sender<bool>,
     /// When `last_used_at` was last written, per API key.
@@ -509,6 +512,7 @@ impl App {
             refusals: Refusals::default(),
             jobs: Jobs::default(),
             pictures: Pictures::default(),
+            files: files::Reader::default(),
             live,
             db: db.clone(),
             http,

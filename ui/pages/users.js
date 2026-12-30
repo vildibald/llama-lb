@@ -46,7 +46,7 @@ export function users(main, context) {
       ...(context.user.rauthy ? [{ name: "email", label: "Email for single sign-on", type: "text", createOnly: true, hint: "Filled in: the account is created in Rauthy too, and the user logs in there. Empty: a password user." }] : []),
       // The single sign-on would set it again at the next login.
       ...(user?.sso ? [] : [{ name: "role", label: "Role", type: "select", options: ROLES, initial: "standard" }]),
-      ...limitFields(data, { slots: "How many local slots all keys of the user may hold together." }),
+      ...limitFields(data, { slots: "How many local slots all keys of the user may hold together.", space: "For the files of all keys of the user together." }),
     ],
     actions: (user, tools) => (isMe(user) || user.sso ? [] : [["Set password", () => password(user, tools)]]),
     created: ({ username }) => h("p", { class: "message info", role: "status" }, `${username} was created and can log in on this page.`),

@@ -10,13 +10,14 @@ use axum::{
 };
 
 use super::{
-    ListItemsQuery, comfyui,
+    ListItemsQuery, comfyui, files,
     forward::{self, Endpoint},
     mcp, media, videos,
 };
 use crate::{
     api::{
-        Client, ClientPublic, Conversations, DownloadVideoQuery, ListVideosQuery, Responses, Server,
+        Client, ClientPublic, Conversations, DownloadVideoQuery, Files, ListVideosQuery, Responses,
+        Server,
     },
     config::Api,
     install,
@@ -354,5 +355,32 @@ impl Conversations for Server {
         path: Path<(String, String)>,
     ) -> Response {
         super::delete_conversation_item(app, parts.headers, path).await
+    }
+}
+
+impl Files for Server {
+    type Context = Parts;
+
+    async fn list_files(app: State<Arc<App>>, mut parts: Parts) -> Response {
+        match extract::<Query<files::ListQuery>>(&app, &mut parts).await {
+            Ok(query) => files::list(app, parts.headers, query).await,
+            Err(rejection) => rejection,
+        }
+    }
+
+    async fn upload_file(app: State<Arc<App>>, parts: Parts, body: Body) -> Response {
+        files::upload(app, parts.headers, body).await
+    }
+
+    async fn get_file(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
+        files::get(app, parts.headers, id).await
+    }
+
+    async fn delete_file(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
+        files::delete(app, parts.headers, id).await
+    }
+
+    async fn download_file(app: State<Arc<App>>, parts: Parts, id: Path<String>) -> Response {
+        files::download(app, parts.headers, id).await
     }
 }

@@ -644,7 +644,9 @@ fn part(part: &Value, at: &str) -> Result<Value> {
 
 fn unsupported_part<T>(part: &Value, at: &str) -> Result<T> {
     if !part["file_id"].is_null() {
-        return unsupported(format!("`{at}.file_id`: there are no uploaded files"));
+        return unsupported(format!(
+            "`{at}.file_id`: uploaded files are not supported here"
+        ));
     }
     unsupported(format!(
         "`{at}`: content of type {} is not supported here",

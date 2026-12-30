@@ -1,8 +1,10 @@
 //! The API for clients.
 
 mod api;
+mod attachments;
 pub mod comfyui;
 pub mod effort;
+mod files;
 mod forward;
 mod mcp;
 pub mod mcp_client;
@@ -41,7 +43,10 @@ use serde_json::{Map, Value, json};
 
 use self::forward::new_id;
 use crate::{
-    api::{Server, client_public_routes, client_routes, conversations_routes, responses_routes},
+    api::{
+        Server, client_public_routes, client_routes, conversations_routes, files_routes,
+        responses_routes,
+    },
     config::{Api, Scope},
     db::{
         ConversationState, ConversationSummary, Db, NewConversation, NewConversationItem,
@@ -57,6 +62,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(client_routes::<Server>())
         .merge(responses_routes::<Server>())
         .merge(conversations_routes::<Server>())
+        .merge(files_routes::<Server>())
         .merge(comfyui::more_routes())
 }
 

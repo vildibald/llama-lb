@@ -76,7 +76,10 @@ pub fn capabilities(snapshot: &Snapshot, model: &Model) -> Option<Value> {
 
 /// The whole body, up to the configured size.
 pub async fn read_bytes(caller: &Caller, body: Body) -> Result<Bytes, ApiError> {
-    let limit = caller.snapshot.config().server.max_body_mb << 20;
+    read_limited(caller.snapshot.config().server.max_body_mb << 20, body).await
+}
+
+async fn read_limited(limit: usize, body: Body) -> Result<Bytes, ApiError> {
     to_bytes(body, limit).await.map_err(|error| {
         if error.into_inner().is::<LengthLimitError>() {
             ApiError::BodyTooLarge
@@ -140,7 +143,16 @@ impl Part {
 
 impl MediaBody {
     pub async fn read(caller: &Caller, headers: &HeaderMap, body: Body) -> Result<Self, ApiError> {
-        let bytes = read_bytes(caller, body).await?;
+        let limit = caller.snapshot.config().server.max_body_mb << 20;
+        Self::read_up_to(limit, headers, body).await
+    }
+
+    pub async fn read_up_to(
+        limit: usize,
+        headers: &HeaderMap,
+        body: Body,
+    ) -> Result<Self, ApiError> {
+        let bytes = read_limited(limit, body).await?;
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
@@ -183,6 +195,15 @@ impl MediaBody {
                 std::str::from_utf8(&parts.iter().find(is_field)?.data).ok()
             }
         }
+    }
+
+    /// The name and the content of a file.
+    pub fn file(&self, name: &str) -> Option<(&str, &Bytes)> {
+        let Self::Form(parts) = self else {
+            return None;
+        };
+        let mut files = parts.iter().filter(|part| part.name == name);
+        files.find_map(|part| Some((part.file_name.as_deref()?, &part.data)))
     }
 
     /// The content types of the attached files and data URLs.

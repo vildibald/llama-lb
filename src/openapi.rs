@@ -312,6 +312,19 @@ mod tests {
             ],
         ),
         ("post", "/v1/responses/{id}/cancel", &[("id", "path", true)]),
+        (
+            "get",
+            "/v1/files",
+            &[
+                ("after", "query", false),
+                ("limit", "query", false),
+                ("order", "query", false),
+                ("purpose", "query", false),
+            ],
+        ),
+        ("get", "/v1/files/{id}", &[("id", "path", true)]),
+        ("delete", "/v1/files/{id}", &[("id", "path", true)]),
+        ("get", "/v1/files/{id}/content", &[("id", "path", true)]),
         ("get", "/v1/conversations", PAGINATION_PARAMS),
         ("get", "/v1/conversations/{id}", &[("id", "path", true)]),
         ("post", "/v1/conversations/{id}", &[("id", "path", true)]),
@@ -946,6 +959,11 @@ mod tests {
             ("/v1/conversations/{id}/items", "post"),
             ("/v1/conversations/{id}/items/{item_id}", "get"),
             ("/v1/conversations/{id}/items/{item_id}", "delete"),
+            ("/v1/files", "get"),
+            ("/v1/files", "post"),
+            ("/v1/files/{id}", "get"),
+            ("/v1/files/{id}", "delete"),
+            ("/v1/files/{id}/content", "get"),
         ] {
             assert_eq!(
                 paths[path][method]["responses"]["502"]["$ref"],
@@ -957,6 +975,7 @@ mod tests {
             ("/v1/conversations", "post"),
             ("/v1/conversations/{id}", "post"),
             ("/v1/conversations/{id}/items", "post"),
+            ("/v1/files", "post"),
         ] {
             assert_eq!(
                 paths[path][method]["responses"]["400"]["$ref"],
@@ -1163,6 +1182,7 @@ mod tests {
                 "retention",
                 "clients",
                 "web_search",
+                "files",
                 "openrouter"
             ]
         );
@@ -1190,6 +1210,7 @@ mod tests {
         );
         let schema = &sections["web_search"];
         check_fields("web_search", schema, &config.web_search, &[], |_| true);
+        check_fields("files", &sections["files"], &config.files, &[], |_| true);
         let schema = &sections["openrouter"];
         check_fields(
             "openrouter",

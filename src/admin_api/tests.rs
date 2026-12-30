@@ -316,6 +316,7 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/settings", json!({"routing": 1}), 400),
         ("/settings", json!({"web_search": {"url": "10.0.0.5"}}), 422),
         ("/settings", json!({"web_search": {"max_searches": 0}}), 422),
+        ("/settings", json!({"files": {"max_file_mb": 1000}}), 422),
         ("/settings", json!({"security": {}}), 404),
         ("/settings", json!({"openrouter": {"accounts": []}}), 400),
         ("/keys/laptop", json!({"models": ["nope"]}), 404),
@@ -1261,6 +1262,54 @@ async fn a_standard_user_reaches_nothing_but_their_own() {
     assert_eq!(keys["items"], json!([]));
 }
 
+async fn upload_with(admin: &Admin, key: &str, size: usize) -> u16 {
+    use reqwest::multipart::{Form, Part};
+
+    let file = Part::bytes(vec![1; size]).file_name("a.bin");
+    let form = Form::new().part("file", file).text("purpose", "user_data");
+    let request = admin.server.http.post(admin.server.url("/v1/files"));
+    let response = request.bearer_auth(key).multipart(form).send().await;
+    response.unwrap().status().as_u16()
+}
+
+#[tokio::test]
+async fn new_keys_bring_a_user_no_more_space_for_files() {
+    let admin = Admin::start().await;
+    let mut bob = bob();
+    bob["files"] = true.into();
+    bob["max_storage_mb"] = 1.into();
+    let (id, token) = add_user(&admin, bob).await;
+    let mut keys = Vec::new();
+    for name in ["one", "two"] {
+        let body = json!({"name": name, "files": true});
+        let (_, new) = as_user(&admin, &token, Method::POST, "/my/keys", body).await;
+        keys.push(new["key"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(upload_with(&admin, &keys[0], 600 << 10).await, 200);
+    assert_eq!(upload_with(&admin, &keys[1], 600 << 10).await, 400);
+    assert_eq!(upload_with(&admin, &keys[1], 400 << 10).await, 200);
+    let used = admin.item("/keys", "bob-one").await["file_bytes"].take();
+    assert_eq!(used, 600 << 10);
+    let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(mine["max_storage_mb"], 1);
+    let sizes: Vec<_> = mine["items"].as_array().unwrap().iter().collect();
+    assert!(sizes.iter().any(|key| key["file_bytes"] == 400 << 10));
+    // The files go with their key, and with the user.
+    let db = &admin.server.app.db;
+    let deleted = as_user(
+        &admin,
+        &token,
+        Method::DELETE,
+        "/my/keys/bob-one",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(deleted.0, 204);
+    assert_eq!(db.prune_files(0).await.unwrap(), 1);
+    assert_eq!(admin.delete(&format!("/users/{id}")).await, 204);
+    assert_eq!(db.prune_files(0).await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn own_keys_stay_within_the_limits_of_the_user() {
     let admin = Admin::start().await;
@@ -1271,6 +1320,7 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
         json!({"name": "a", "openrouter_account": "personal"}),
         json!({"name": "a", "openrouter_model": "expensive"}),
         json!({"name": "a", "mcp_servers": ["wiki"]}),
+        json!({"name": "a", "max_storage_mb": 9999}),
         json!({"name": "a", "user": 1}),
         json!({"models": ["*"]}),
     ] {
@@ -1321,6 +1371,17 @@ async fn own_keys_stay_within_the_limits_of_the_user() {
     assert!(of_bob().may_search_web());
     let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
     assert_eq!(mine["web_search"], true);
+    // The same goes for files.
+    let files = json!({"files": true});
+    let own = as_user(&admin, &token, Method::PATCH, path, files.clone()).await;
+    assert!(own.0 == 204 && !of_bob().may_use_files());
+    assert_eq!(admin.patch(&users, files).await, 204);
+    assert!(of_bob().may_use_files());
+    let (_, mine) = as_user(&admin, &token, Method::GET, "/my/keys", Value::Null).await;
+    assert_eq!(
+        (&mine["files"], &mine["max_storage_mb"]),
+        (&json!(true), &json!(1024))
+    );
     // The same goes for MCP servers.
     assert_eq!(mine["mcp_servers"], json!([]));
     let servers = json!({"mcp_servers": ["*"]});
