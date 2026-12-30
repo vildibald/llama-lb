@@ -14,7 +14,7 @@ use rust_embed::{Embed, EmbeddedFile};
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
 
 #[derive(Embed)]
-#[folder = "ui/"]
+#[folder = "ui/static/"]
 struct Files;
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
