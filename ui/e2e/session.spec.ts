@@ -124,3 +124,33 @@ test.describe("below a base path", () => {
     ).toHaveValue(`curl -fsSL ${lb.url}/install/opencode | bash`);
   });
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the pages are in a menu", async ({ page, lb }) => {
+    await page.goto(`${lb.url}/admin/`);
+    await page.getByLabel("Username").fill("root");
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Log in" }).click();
+    const nav = page.getByRole("navigation", { name: "Pages" });
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Dashboard",
+    );
+    await expect(nav).toBeHidden();
+    const menu = page.getByRole("button", { name: "Open the menu" });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await menu.click();
+    await nav.getByRole("link", { name: "Backends" }).click();
+    await expect(nav).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Backends",
+    );
+    // The form stays on the screen, although its table is wider.
+    await page.getByRole("button", { name: "Edit a1" }).click();
+    await expect(page.getByLabel("Address")).toBeInViewport({ ratio: 1 });
+    await menu.click();
+    await page.keyboard.press("Escape");
+    await expect(nav).toBeHidden();
+  });
+});

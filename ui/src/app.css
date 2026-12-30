@@ -465,6 +465,15 @@ tfoot td {
 .editing > td {
   padding: 0 0 16px;
 }
+/* An open form stays on the screen when its table is wider than that. */
+.scroll {
+  container-type: inline-size;
+}
+.editing form {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+}
 .badge {
   padding: 1px 8px;
   border: 1px solid var(--axis);

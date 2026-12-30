@@ -69,12 +69,12 @@
   });
 </script>
 
-<div>
+<div class="buttons">
   <button type="button" onclick={() => (comparing = true)}>
     Compare with YAML
   </button>
 </div>
-<div aria-live="polite">
+<div class="note" aria-live="polite">
   {#if note}<Message kind="info" text={note} />{/if}
   {#if failure}<Message kind="error" text={failure} />{/if}
 </div>
@@ -108,3 +108,9 @@
 {#if comparing}
   <DiffDialog onclose={() => (comparing = false)} />
 {/if}
+
+<style>
+  .note {
+    margin-top: 1rem;
+  }
+</style>

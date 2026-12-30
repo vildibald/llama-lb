@@ -54,7 +54,7 @@
   <div class="layout">
     <Sidebar {pages} current={page.id} {user} bind:open={menu} />
     <div class="content">
-      <div class="bar">
+      <div class="topbar">
         <button
           type="button"
           class="icon"
@@ -102,7 +102,7 @@
     overflow: auto;
   }
 
-  .bar {
+  .topbar {
     display: none;
   }
 
@@ -111,7 +111,7 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
-    .bar {
+    .topbar {
       display: flex;
       align-items: center;
       gap: 0.5rem;

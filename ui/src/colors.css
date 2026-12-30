@@ -22,14 +22,15 @@
   --warning: light-dark(#b83a14, #ff7a52);
   --critical: light-dark(#c7162b, #d17b85);
   --info: light-dark(#24598f, #7aa6d6);
-  /* Lines and areas of charts. */
-  --series-1: light-dark(#cc7400, #d98a1f);
-  --series-2: light-dark(#2a6fb0, #4f8fd0);
-  --series-3: light-dark(#0e8420, #4f9e5b);
-  --series-4: light-dark(#8a4fbf, #a57fe0);
-  --series-5: light-dark(#c7306e, #e0689a);
-  --series-6: light-dark(#0b8793, #36a3ad);
-  --series-7: light-dark(#7a6a00, #a8961a);
-  --series-8: light-dark(#c7162b, #e06a6a);
+  /* Lines and areas of charts, in an order that stays readable with a color vision deficiency.
+     Gold comes first. Some are light on white, so every chart also has its data as a table. */
+  --series-1: light-dark(#f2a600, #d28e05);
+  --series-2: light-dark(#ee7fac, #e24d8b);
+  --series-3: light-dark(#008a17, #0aac23);
+  --series-4: light-dark(#6a4ce2, #9887ef);
+  --series-5: light-dark(#ec4647, #eb6263);
+  --series-6: light-dark(#257de0, #338ced);
+  --series-7: light-dark(#f47230, #e76624);
+  --series-8: light-dark(#00b894, #00a888);
   --other: light-dark(#aea79f, #6e6e6e);
 }
