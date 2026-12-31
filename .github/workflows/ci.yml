@@ -59,8 +59,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      # The layer with the dependencies takes minutes. Only main saves it, or every pull request
+      # would push other caches out.
       - name: Build the image
-        run: make docker
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: LTO=thin
+          cache-from: type=gha
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
   # On both platforms, as a release tags the version before it builds the images.
   sandbox:
