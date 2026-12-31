@@ -164,7 +164,7 @@ Make the workflow in ComfyUI, save it with **Export (API)**, and replace the val
 | `frames` | `seconds` × `fps` + 1; needs a placeholder `{{fps=16}}`, usually in the node that creates the video |
 | any other | the field of the same name, such as `num_inference_steps`, `guidance_scale` or `strength` |
 
-- All but the first three rows and `model` need a default, except for files. A file without a default is required. The default of a file is a name in ComfyUI's `input` folder.
+- All but the first three rows and `model` need a default, except for files. A file without a default is required. The default of a file is a name in ComfyUI's `input` folder, or empty for an [optional file](#reference-pictures).
 - A field without a placeholder is refused with 400, if no other backend can take the request. While another one is only full, the client gets 429 as usual.
 - The answer has the pictures of all nodes that save some, or else those of the preview nodes. A video is the first video file.
 - `output_format` can be `png` (default), `jpeg` or `webp`. `response_format: url` and `/v1/images/mask` are not possible.
@@ -177,6 +177,25 @@ Make the workflow in ComfyUI, save it with **Export (API)**, and replace the val
 `make test-e2e-comfyui` tests most of this with a real ComfyUI: [what it covers](building.md#comfyui).
 
 **API keys that share a server are not fully separated.** ComfyUI has one folder for all files, so a client that guesses a name can read or overwrite the files of others. A workflow can also do whatever the installed nodes allow. Give access only to people you trust with the server, or use a server and a model name for each group, and limit the keys with `models`.
+
+#### Reference pictures
+
+`POST /v1/images/edits` takes several pictures, as repeated `image[]` fields. The first one fills `{{image}}`, the second `{{image_2}}`, and so on. `max_reference_images` in the `capabilities` says how many a model takes.
+
+Give all but the first an **empty default**, `"{{image_2=}}"`, so that requests may have fewer. Without the file, llama-lb removes the node with the placeholder and the links to it. A node that then has no link left, such as one that only scales the picture, disappears too. The input that remains without a link must be optional in ComfyUI. This works for `mask`, `first_frame` and `last_frame` too.
+
+Qwen-Image-2.1 takes up to 16 pictures. For three, the edit workflow has these nodes:
+
+```json
+"21": {"class_type": "LoadImage", "inputs": {"image": "{{image}}"}},
+"22": {"class_type": "LoadImage", "inputs": {"image": "{{image_2=}}"}},
+"23": {"class_type": "LoadImage", "inputs": {"image": "{{image_3=}}"}},
+"4": {"class_type": "TextEncodeQwenImage21", "inputs": {
+  "clip": ["2", 0], "vae": ["3", 0], "prompt": "{{prompt}}", "negative_prompt": "{{negative_prompt}}", "resolution": 1024,
+  "images.image_1": ["21", 0], "images.image_2": ["22", 0], "images.image_3": ["23", 0]}}
+```
+
+`latent_image` of the sampler is `["4", 2]`, so the result has the shape of the first picture. Prompts name the pictures `<image1>`, `<image2>` and so on.
 
 #### Masks
 

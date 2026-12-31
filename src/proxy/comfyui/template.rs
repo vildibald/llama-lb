@@ -2,8 +2,9 @@
 //!
 //! A placeholder looks like `{{seed}}`, or `{{steps=20}}` with a default. A text that is nothing else
 //! becomes a value of the right type, and inside of a longer text it is replaced with text.
+//! A file with an empty default, `{{image_2=}}`, is optional: without it, its node disappears.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -32,13 +33,16 @@ pub fn is_file(name: &str) -> bool {
     is_file_of(Purpose::Edits, name) || is_file_of(Purpose::Videos, name)
 }
 
+/// Whether a placeholder of this name stands for a picture to edit or to use as a reference.
+pub fn is_reference(name: &str) -> bool {
+    let number = name.strip_prefix("image_").map(str::parse::<u32>);
+    name == "image" || matches!(number, Some(Ok(2..)))
+}
+
 fn is_file_of(purpose: Purpose, name: &str) -> bool {
     match purpose {
         Purpose::Generations => false,
-        Purpose::Edits => {
-            let number = name.strip_prefix("image_").map(str::parse::<u32>);
-            matches!(name, "image" | "mask") || matches!(number, Some(Ok(2..)))
-        }
+        Purpose::Edits => name == "mask" || is_reference(name),
         Purpose::Videos => matches!(name, "first_frame" | "last_frame"),
     }
 }
@@ -147,10 +151,53 @@ pub fn typed(text: &str) -> Value {
 /// What comes from the values is not searched for placeholders again.
 pub fn fill(graph: &Graph, values: &HashMap<String, Value>) -> Result<Graph, String> {
     let mut filled = graph.clone();
+    remove_without_file(&mut filled, values);
     for node in filled.values_mut() {
         fill_value(&mut node["inputs"], values)?;
     }
     Ok(filled)
+}
+
+/// Removes the nodes of optional files that are not there, and the links to them. A node that has no
+/// other link, such as one that scales the picture, disappears too.
+fn remove_without_file(graph: &mut Graph, values: &HashMap<String, Value>) {
+    let is_absent = |input: &Value| {
+        let pieces = input.as_str().and_then(|text| split(text).ok());
+        matches!(
+            pieces.as_deref(),
+            Some([Piece::Placeholder(Placeholder { name, default: Some("") })])
+                if is_file(name) && !values.contains_key(*name)
+        )
+    };
+    let inputs = |node: &Value| node["inputs"].as_object().cloned().unwrap_or_default();
+    let mut removed: HashSet<String> = graph
+        .iter()
+        .filter(|(_, node)| inputs(node).values().any(is_absent))
+        .map(|(id, _)| id.clone())
+        .collect();
+    while !removed.is_empty() {
+        graph.retain(|id, _| !removed.contains(id));
+        let mut next = HashSet::new();
+        for (id, node) in graph.iter_mut() {
+            let Some(inputs) = node["inputs"].as_object_mut() else {
+                continue;
+            };
+            let before = inputs.len();
+            inputs.retain(|_, input| link(input).is_none_or(|to| !removed.contains(to)));
+            if inputs.len() < before && !inputs.values().any(|input| link(input).is_some()) {
+                next.insert(id.clone());
+            }
+        }
+        removed = next;
+    }
+}
+
+/// The node whose output an input takes.
+fn link(input: &Value) -> Option<&str> {
+    match input.as_array()?.as_slice() {
+        [Value::String(id), Value::Number(_)] => Some(id),
+        _ => None,
+    }
 }
 
 fn fill_value(value: &mut Value, values: &HashMap<String, Value>) -> Result<(), String> {
@@ -242,6 +289,39 @@ mod tests {
             filled(&inputs, &values).unwrap()["text"],
             "a photo of {{seed}} \"größer\", 20 steps {x}"
         );
+    }
+
+    #[test]
+    fn nodes_of_missing_optional_files_disappear() {
+        let node = |inputs: Value| json!({"class_type": "Node", "inputs": inputs});
+        let graph = json!({
+            "1": node(json!({"image": "{{image}}"})),
+            "2": node(json!({"image": "{{image_2=}}"})),
+            "3": node(json!({"image": ["2", 0], "megapixels": 1})),
+            "4": node(json!({"image": "{{image_3=}}"})),
+            "5": node(json!({
+                "clip": ["9", 0], "text": "{{style=}}",
+                "images.image_1": ["1", 0], "images.image_2": ["3", 0], "images.image_3": ["4", 0],
+            })),
+        });
+        let fill = |values: Value| {
+            let values = values.as_object().unwrap().clone().into_iter().collect();
+            Value::from(fill(graph.as_object().unwrap(), &values).unwrap())
+        };
+        assert_eq!(
+            fill(json!({"image": "a.png"})),
+            json!({
+                "1": node(json!({"image": "a.png"})),
+                "5": node(json!({
+                    "clip": ["9", 0], "text": "", "images.image_1": ["1", 0],
+                })),
+            })
+        );
+        let two = fill(json!({"image": "a.png", "image_2": "b.png"}));
+        assert_eq!(two["2"]["inputs"]["image"], "b.png");
+        assert_eq!(two["5"]["inputs"]["images.image_2"], json!(["3", 0]));
+        assert!(two.get("4").is_none());
+        assert!(two["5"]["inputs"].get("images.image_3").is_none());
     }
 
     #[test]
