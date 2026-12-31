@@ -458,6 +458,7 @@
         "description": "A backend as stored in configuration, plus origin. Secrets are masked.",
         "required": [
           "id",
+          "display_name",
           "model",
           "base_url",
           "upstream_model",
@@ -475,6 +476,13 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the id; null means the id. Must differ from the ids and display names of other backends."
           },
           "model": {
             "type": "string"
@@ -541,6 +549,7 @@
         "type": "object",
         "required": [
           "name",
+          "display_name",
           "aliases",
           "fallback_order",
           "input",
@@ -555,6 +564,13 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the name; null means the name. Clients cannot request it. Must differ from the names and display names of other models."
           },
           "aliases": {
             "type": "array",
@@ -924,6 +940,13 @@
             "type": "string",
             "minLength": 1
           },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the id; null means the id. Must differ from the ids and display names of other backends."
+          },
           "model": {
             "type": "string",
             "description": "Name of the model it serves, which has to exist."
@@ -1000,6 +1023,13 @@
         "description": "Changes of a backend. Fields that are missing stay as they are. The id cannot be changed.",
         "additionalProperties": false,
         "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the id; null means the id. Must differ from the ids and display names of other backends."
+          },
           "model": {
             "type": "string",
             "description": "Name of the model it serves, which has to exist."
@@ -1074,6 +1104,13 @@
             "type": "string",
             "minLength": 1,
             "description": "The name clients send; also the model's id."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the name; null means the name. Clients cannot request it. Must differ from the names and display names of other models."
           },
           "aliases": {
             "type": "array",
@@ -1168,6 +1205,13 @@
         "description": "Changes of a model. Fields that are missing stay as they are. The name is its id and cannot be changed.",
         "additionalProperties": false,
         "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What people see instead of the name; null means the name. Clients cannot request it. Must differ from the names and display names of other models."
+          },
           "aliases": {
             "type": "array",
             "items": {
@@ -1834,8 +1878,20 @@
                 "id": {
                   "type": "string"
                 },
+                "display_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "model": {
                   "type": "string"
+                },
+                "model_display_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "enabled": {
                   "type": "boolean"

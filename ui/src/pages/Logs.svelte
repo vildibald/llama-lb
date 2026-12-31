@@ -6,8 +6,9 @@
   import Status from "../components/Status.svelte";
   import { api, ApiError, explain, query } from "../lib/api.ts";
   import { duration, NONE, number, speed, time } from "../lib/format.ts";
+  import { namer } from "../lib/names.ts";
   import { pageSignal } from "../lib/page.ts";
-  import type { List, LogEntry } from "../lib/types.ts";
+  import type { Backend, List, LogEntry } from "../lib/types.ts";
 
   interface Props {
     params: URLSearchParams;
@@ -188,6 +189,7 @@
   }
 
   let names = $state.raw(new Map<string, string>());
+  let backendName = $state.raw(namer([]));
   let options = $state.raw<Record<Name, [string, string][]>>({
     key: [],
     model: [],
@@ -200,16 +202,20 @@
     const [keys, models, backends, accounts] = await Promise.all([
       api<List<{ id: string; name?: string | null }>>("keys", { signal }),
       api<List<{ name: string }>>("models", { signal }),
-      api<List<{ id: string }>>("backends", { signal }),
+      api<List<Backend>>("backends", { signal }),
       api<List<{ id: string }>>("openrouter", { signal }),
     ]);
     names = new Map(keys.items.map((key) => [key.id, key.name || key.id]));
+    backendName = namer(backends.items);
     options = {
       ...options,
       key: [...names],
       model: models.items.map(({ name }) => [name, name]),
       target: [
-        ...backends.items.map(({ id }): [string, string] => [id, id]),
+        ...backends.items.map(({ id }): [string, string] => [
+          id,
+          backendName(id),
+        ]),
         ...accounts.items.map(({ id }): [string, string] => [
           `openrouter:${id}`,
           `OpenRouter (${id})`,
@@ -264,7 +270,7 @@
               {modelOf(entry)}
               {#if entry.error}<div class="problem">{entry.error}</div>{/if}
             </td>
-            <td>{entry.target ?? NONE}</td>
+            <td>{entry.target ? backendName(entry.target) : NONE}</td>
             <td>{routeOf(entry)}</td>
             <td>
               <div>

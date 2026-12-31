@@ -18,10 +18,12 @@
 
   interface Props {
     period: Period;
-    /** The points of every line by its label. */
+    /** The points of every line by its key. */
     groups: Map<string, Point[]>;
-    /** All labels, also those that are filtered out: the position of a line decides its colour. */
+    /** All keys, also those that are filtered out: the position of a line decides its colour. */
     order: string[];
+    /** What a line is called, if not like its key. */
+    label?: (key: string) => string;
     kind: Kind;
     /** What the lines are. */
     first: string;
@@ -33,23 +35,29 @@
     };
   }
 
-  let { period, groups, order, kind, first, summed }: Props = $props();
+  let {
+    period,
+    groups,
+    order,
+    label = (key) => key,
+    kind,
+    first,
+    summed,
+  }: Props = $props();
 
-  const lines = $derived(order.filter((label) => groups.has(label)));
-  const drawn = $derived(
-    lines.filter((label) => order.indexOf(label) < COLORS),
-  );
+  const lines = $derived(order.filter((line) => groups.has(line)));
+  const drawn = $derived(lines.filter((line) => order.indexOf(line) < COLORS));
   const times = $derived(steps(period));
   const kinds = $derived(measures(kind));
   const sums = $derived(summed ? kinds.filter((m) => m.key) : []);
 
   const perRequest = (measure: Measure): Series[] =>
     drawn
-      .map((label) => ({
-        label,
-        color: color(order.indexOf(label)),
+      .map((line) => ({
+        label: label(line),
+        color: color(order.indexOf(line)),
         values: overTime(
-          groups.get(label)!,
+          groups.get(line)!,
           period,
           times.length,
           measure.value,
@@ -67,11 +75,11 @@
       return at.map((t) => found.get(t) ?? null);
     };
     const series: Series[] = order
-      .filter((label, i) => i < COLORS && data.lines.has(label))
-      .map((label) => ({
-        label,
-        color: color(order.indexOf(label)),
-        values: values(data.lines.get(label)!.points),
+      .filter((line, i) => i < COLORS && data.lines.has(line))
+      .map((line) => ({
+        label: label(line),
+        color: color(order.indexOf(line)),
+        values: values(data.lines.get(line)!.points),
       }));
     if (data.total.points.length) {
       series.push({
@@ -149,10 +157,10 @@
           </tr>
         </thead>
         <tbody>
-          {#each lines as label (label)}
-            {const points = $derived(groups.get(label)!)}
+          {#each lines as line (line)}
+            {const points = $derived(groups.get(line)!)}
             <tr>
-              <th scope="row">{label}</th>
+              <th scope="row">{label(line)}</th>
               {#each ["requests", "prompt_tokens", "completion_tokens"] as const as key (key)}
                 <td class="number">
                   {number(points.reduce((total, p) => total + p[key], 0))}
@@ -163,7 +171,7 @@
               {/each}
               {#each sums as { key } (key)}
                 <td class="number">
-                  {speed(summed!.data.lines.get(label)?.overall[key!] ?? null)}
+                  {speed(summed!.data.lines.get(line)?.overall[key!] ?? null)}
                 </td>
               {/each}
             </tr>

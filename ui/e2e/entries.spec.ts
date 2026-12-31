@@ -38,6 +38,30 @@ test("a backend is added, changed, disabled and deleted", async ({
   await expect(row(page, "c1")).toHaveCount(0);
 });
 
+test("a backend and a model get display names", async ({ page }) => {
+  await open(page, "Backends");
+  await press(page, "Edit a1");
+  await page.getByLabel("Display name").fill("b1");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "already the name" }),
+  ).toBeVisible();
+  await page.getByLabel("Display name").fill("GPU box");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("GPU box was saved.")).toBeVisible();
+  await expect(row(page, "GPU box a1")).toBeVisible();
+
+  await open(page, "Models");
+  await press(page, "Edit model-a");
+  await page.getByLabel("Display name").fill("Model A");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(row(page, /^Model A model-a/)).toContainText("GPU box");
+
+  await open(page, "Dashboard");
+  const card = page.getByRole("region", { name: "GPU box", exact: true });
+  await expect(card).toContainText("Model A");
+});
+
 test("a problem of the server stands at its field", async ({ page }) => {
   await open(page, "Backends");
   await press(page, "Edit a1");

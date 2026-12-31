@@ -6,10 +6,18 @@
   import Select from "../components/Select.svelte";
   import SpeedReport from "../components/SpeedReport.svelte";
   import { api, explain, query } from "../lib/api.ts";
+  import { namer } from "../lib/names.ts";
   import { pageSignal, refresh } from "../lib/page.ts";
   import { range, RANGE_OPTIONS, RANGES } from "../lib/ranges.ts";
   import { groupBy, type Kind } from "../lib/speeds.ts";
-  import type { List, Model, Period, Point, Throughput } from "../lib/types.ts";
+  import type {
+    Backend,
+    List,
+    Model,
+    Period,
+    Point,
+    Throughput,
+  } from "../lib/types.ts";
 
   interface Props {
     params: URLSearchParams;
@@ -41,8 +49,8 @@
     points: Point[];
     throughput: Throughput;
     by: string;
-    backends: string[];
-    models: string[];
+    backends: Backend[];
+    models: Model[];
   } | null>(null);
   let loading = $state(false);
   let failure = $state("");
@@ -64,7 +72,7 @@
           signal,
         }),
         api<Throughput>(`throughput${query({ from, by, model })}`, { signal }),
-        api<List<{ id: string }>>("backends", { signal }),
+        api<List<Backend>>("backends", { signal }),
         api<List<Model>>("models", { signal }),
       ]);
       // Something else was chosen in the meantime.
@@ -79,8 +87,8 @@
         ...stats,
         throughput,
         by,
-        backends: backends.items.map((b) => b.id),
-        models: models.items.map((m) => m.name),
+        backends: backends.items,
+        models: models.items,
       };
       failure = "";
     } catch (error) {
@@ -89,45 +97,56 @@
     loading = false;
   }
 
-  /** How a line is called. */
-  const name = $derived(
+  /** Which line something belongs to. */
+  const key = $derived(
     filters.by === "backend"
-      ? (p: { target: string; model: string }) =>
-          p.target.startsWith(OPENROUTER)
-            ? `OpenRouter (${p.target.slice(OPENROUTER.length)})`
-            : p.target
+      ? (p: { target: string; model: string }) => p.target
       : (p: { target: string; model: string }) =>
-          p.target.startsWith(OPENROUTER) ? `${p.model} (OpenRouter)` : p.model,
+          p.target.startsWith(OPENROUTER) ? OPENROUTER + p.model : p.model,
   );
+  const backendName = $derived(namer(data?.backends ?? []));
+  const modelName = $derived(namer(data?.models ?? []));
+  /** How a line is called. */
+  const label = $derived((line: string) => {
+    const isBackend = filters.by === "backend";
+    if (!line.startsWith(OPENROUTER)) {
+      return isBackend ? backendName(line) : modelName(line);
+    }
+    const rest = line.slice(OPENROUTER.length);
+    return isBackend ? `OpenRouter (${rest})` : `${rest} (OpenRouter)`;
+  });
   // Until the answer for another grouping is here, the old one does not fit the lines.
   const fits = $derived(data && data.by === filters.by ? data : null);
   // Lines keep their colour whatever the filter is: it comes from the position among all of them.
   const order = $derived.by(() => {
     if (!fits) return [];
-    const known = fits.by === "backend" ? fits.backends : fits.models;
-    const found = [...new Set(fits.points.map(name))].sort();
-    return [...known, ...found.filter((label) => !known.includes(label))];
+    const known =
+      fits.by === "backend"
+        ? fits.backends.map((b) => b.id)
+        : fits.models.map((m) => m.name);
+    const found = [...new Set(fits.points.map(key))].sort();
+    return [...known, ...found.filter((line) => !known.includes(line))];
   });
   const groups = $derived(
     groupBy(
       fits?.points.filter((p) => !filters.model || p.model === filters.model) ??
         [],
-      name,
+      key,
     ),
   );
   const models = $derived(
     [
       ...new Set([
-        ...(data?.models ?? []),
+        ...(data?.models.map((m) => m.name) ?? []),
         ...(data?.points.map((p) => p.model) ?? []),
       ]),
-    ].map((model): [string, string] => [model, model]),
+    ].map((model): [string, string] => [model, modelName(model)]),
   );
   const summed = $derived(
     fits && {
       data: {
         ...fits.throughput,
-        lines: new Map(fits.throughput.lines.map((line) => [name(line), line])),
+        lines: new Map(fits.throughput.lines.map((line) => [key(line), line])),
       },
       modes: { tg: filters.tg, prefill: filters.prefill },
       choose: (key: "tg" | "prefill", chosen: Mode) => set(key, chosen),
@@ -177,6 +196,7 @@
       period={fits.period}
       {groups}
       {order}
+      {label}
       kind={filters.kind}
       first={filters.by === "backend" ? "Backend" : "Model"}
       {summed}

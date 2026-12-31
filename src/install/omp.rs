@@ -212,7 +212,7 @@ fn models_yaml(setup: &Setup) -> String {
     out.push_str("    models:\n");
     for model in &setup.models {
         let _ = writeln!(out, "      - id: \"{}\"", yaml_quote(&model.name));
-        let _ = writeln!(out, "        name: \"{}\"", yaml_quote(&model.name));
+        let _ = writeln!(out, "        name: \"{}\"", yaml_quote(&model.label));
         if !model.efforts.is_empty() {
             // omp spells the lowest level `minimal`, not `none`; map `none`
             // back with a compat rule, unless `minimal` is listed too.
@@ -332,6 +332,7 @@ mod tests {
     fn model(name: &str) -> SetupModel {
         SetupModel {
             name: name.to_owned(),
+            label: name.to_owned(),
             input: vec!["text", "image"],
             output: vec!["text"],
             context_window: Some(393_216),
@@ -348,6 +349,15 @@ mod tests {
             models: vec![model("model-a")],
             main_model: None,
         }
+    }
+
+    #[test]
+    fn shows_the_display_name_but_sends_the_name() {
+        let mut setup = setup();
+        setup.models[0].label = "Model A".into();
+        let models = models_yaml(&setup);
+        assert!(models.contains("- id: \"model-a\"\n        name: \"Model A\""));
+        assert!(roles_yaml(&setup).contains("llama-lb/model-a"));
     }
 
     #[test]

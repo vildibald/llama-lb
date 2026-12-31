@@ -59,12 +59,13 @@ Limits and reasoning efforts come from the model configuration:
 ```yaml
 models:
   - name: muse-glimmer-1.5-30b
+    display_name: Muse Glimmer 1.5 30B
     context_window: 393216
     max_output_tokens: 131072
     reasoning_efforts: [none, low, medium, high, xhigh, max]
     default_reasoning_effort: xhigh
 ```
 
-Without them, the script leaves limits and reasoning to the tool. `none` becomes omp's `minimal` with a `reasoningEffortMap` back to `none`; a listed `minimal` is kept as is. opencode keeps `minimal` and `none` as distinct variants. Without `default_reasoning_effort`, the first effort in the list is used.
+The tools show the `display_name`, or else the name. Without the others, the script leaves limits and reasoning to the tool. `none` becomes omp's `minimal` with a `reasoningEffortMap` back to `none`; a listed `minimal` is kept as is. opencode keeps `minimal` and `none` as distinct variants. Without `default_reasoning_effort`, the first effort in the list is used.
 
 The scripts download the upstream installers from `opencode.ai` and `omp.sh` and run them, like the upstream documentation does. Set `server.public_url` to an `https://` URL when the server sits behind a reverse proxy, so the bootstrap always sends the key to the right address over HTTPS. Without it, a derived plain-`http` address for a non-loopback host is refused, since the scripts would send the key in cleartext.

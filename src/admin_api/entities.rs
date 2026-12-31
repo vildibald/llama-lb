@@ -36,6 +36,7 @@ impl Shown for Model {
         let model = self.clone();
         api::Model {
             name: model.name,
+            display_name: model.display_name,
             aliases: model.aliases,
             fallback_order: model.fallback_order,
             input: model.input.into_iter().collect(),
@@ -57,6 +58,7 @@ impl Shown for Backend {
     fn view(&self, config: &Config, origin: Origin) -> api::Backend {
         api::Backend {
             id: self.id.clone(),
+            display_name: self.display_name.clone(),
             model: self.model.clone(),
             base_url: self.base_url.clone(),
             upstream_model: self.upstream_model.clone(),

@@ -1,8 +1,10 @@
 <script lang="ts">
+  import EntryName from "../components/EntryName.svelte";
   import Entries, { type Tools } from "../components/Entries.svelte";
   import Status from "../components/Status.svelte";
   import { api, explainAll } from "../lib/api.ts";
   import { MODALITIES, type Field } from "../lib/fields.ts";
+  import { nameOf } from "../lib/names.ts";
   import type { Backend, List, Model, Settings } from "../lib/types.ts";
 
   /** From the least to the most effort, as in `src/proxy/effort.rs`. */
@@ -28,10 +30,11 @@
   }
 
   function actions(
-    { name }: Model,
+    model: Model,
     { main }: Data,
     { say, reload }: Tools,
   ): [string, () => void][] {
+    const { name } = model;
     const toggle = async () => {
       try {
         await api("settings", {
@@ -43,7 +46,7 @@
           "info",
           name === main
             ? "There is no main model now. Setups of opencode and omp use the first model the key may use."
-            : `${name} is the main model now. Setups of opencode and omp make it the default.`,
+            : `${nameOf(model)} is the main model now. Setups of opencode and omp make it the default.`,
         );
       } catch (error) {
         say("error", explainAll(error));
@@ -60,6 +63,13 @@
       required: true,
       createOnly: true,
       hint: "What clients ask for. It cannot be changed later.",
+    },
+    {
+      name: "display_name",
+      label: "Display name",
+      type: "text",
+      placeholder: item?.name ?? "Mistral 5 Nano",
+      hint: "What people see on these pages, and in opencode and omp after their next setup. Clients cannot ask for it. Empty: the name.",
     },
     {
       name: "aliases",
@@ -138,6 +148,7 @@
   kind="model"
   idField="name"
   noun="model"
+  label={(model: Model) => nameOf(model)}
   {load}
   titles={["Model", "Aliases", "Falls back to", "Backends", "State"]}
   {actions}
@@ -145,7 +156,7 @@
 >
   {#snippet cells(model: Model, { backends, main }: Data)}
     <th scope="row">
-      {model.name}
+      <EntryName item={model} />
       {#if model.name === main}
         <span
           class="badge changed"
@@ -160,7 +171,7 @@
     <td>
       {backends
         .filter((b) => b.model === model.name)
-        .map((b) => b.id)
+        .map(nameOf)
         .join(", ") || "none"}
     </td>
     <td>

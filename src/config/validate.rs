@@ -159,6 +159,14 @@ impl Config {
     fn check_models(&self, out: &mut Vec<String>) {
         check_ids("models", self.models.iter().map(|m| m.name.as_str()), out);
         self.check_model_names(out);
+        let names = self.models.iter();
+        check_display_names(
+            "models",
+            &names
+                .map(|m| (m.name.as_str(), m.display_name.as_deref()))
+                .collect::<Vec<_>>(),
+            out,
+        );
         for model in &self.models {
             let at = format!("models.{}", model.name);
             for target in &model.fallback_order {
@@ -238,6 +246,14 @@ impl Config {
 
     fn check_backends(&self, out: &mut Vec<String>) {
         check_ids("backends", self.backends.iter().map(|b| b.id.as_str()), out);
+        let names = self.backends.iter();
+        check_display_names(
+            "backends",
+            &names
+                .map(|b| (b.id.as_str(), b.display_name.as_deref()))
+                .collect::<Vec<_>>(),
+            out,
+        );
         for backend in &self.backends {
             let at = format!("backends.{}", backend.id);
             // Stored responses tell OpenRouter's answers apart by this.
@@ -456,6 +472,25 @@ fn check_ids<'a>(field: &str, ids: impl Iterator<Item = &'a str>, out: &mut Vec<
     }
 }
 
+/// Entries that look the same could not be told apart. `entries` are ids with their display names.
+fn check_display_names(field: &str, entries: &[(&str, Option<&str>)], out: &mut Vec<String>) {
+    for (i, (id, name)) in entries.iter().enumerate() {
+        let Some(name) = name else { continue };
+        let at = format!("{field}.{id}.display_name");
+        if name.trim().is_empty() {
+            out.push(format!("{at}: must not be empty"));
+            continue;
+        }
+        let is_taken = entries.iter().enumerate().any(|(j, (other, shown))| {
+            // Of two equal display names, only the second one is reported.
+            other != id && (other == name || (j < i && shown.as_ref() == Some(name)))
+        });
+        if is_taken {
+            out.push(format!("{at}: {name:?} is already the name of another one"));
+        }
+    }
+}
+
 fn shared_name(name: &str) -> String {
     format!("models: {name:?} names more than one enabled model")
 }
@@ -547,6 +582,16 @@ mod tests {
             => "oidc.rauthy_api_key: must look like name$secret";
         relative_base_path: |c| c.server.public_base_path = "llm".into()
             => "server.public_base_path: must start with /";
+        empty_display_name: |c| c.backends[0].display_name = Some(" ".into())
+            => "backends.a1.display_name: must not be empty";
+        display_name_of_another_backend: |c| {
+            c.backends[0].display_name = Some("GPU box".into());
+            c.backends[1].display_name = Some("GPU box".into());
+        } => "backends.a2.display_name: \"GPU box\" is already the name of another one";
+        display_name_like_another_id: |c| c.backends[0].display_name = Some("a2".into())
+            => "backends.a1.display_name: \"a2\" is already the name of another one";
+        display_name_like_another_model: |c| c.models[0].display_name = Some("model-b".into())
+            => "models.model-a.display_name: \"model-b\" is already the name of another one";
         zero_interval: |c| c.health.interval_secs = 0
             => "health.interval_secs: must be at least 1";
         search_without_scheme: |c| c.web_search.url = Some("ftp://10.0.0.5".into())

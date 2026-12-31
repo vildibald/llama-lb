@@ -10,6 +10,7 @@
   import { color, steps } from "../lib/charts.ts";
   import { NONE, number } from "../lib/format.ts";
   import { onOverview } from "../lib/live.ts";
+  import { nameOf, namer } from "../lib/names.ts";
   import { pageSignal, refresh } from "../lib/page.ts";
   import { range, RANGE_OPTIONS, RANGES } from "../lib/ranges.ts";
   import type { Overview, SlotUsage } from "../lib/types.ts";
@@ -112,6 +113,16 @@
       id;
     return key?.deleted ? `${known} (deleted)` : known;
   }
+
+  const backendName = $derived(namer(overview?.backends ?? []));
+  const modelName = $derived(
+    namer(
+      (overview?.backends ?? []).map((b) => ({
+        id: b.model,
+        display_name: b.model_display_name,
+      })),
+    ),
+  );
 
   /** The busiest keys of the period get a colour. Filters do not change it. */
   function assignColors() {
@@ -235,7 +246,7 @@
     for (const holder of holders) {
       const r = row(holder.api_key_id);
       r.now += holder.slots;
-      r.where.push(`${holder.backend_id} ${holder.slots}`);
+      r.where.push(`${backendName(holder.backend_id)} ${holder.slots}`);
     }
     for (const r of found.values()) r.share = total ? r.now / total : 0;
     return [...found.values()];
@@ -322,11 +333,11 @@
     backend: unique([
       ...seen.map((e) => e.backend_id),
       ...(overview?.backends ?? []).map((b) => b.id),
-    ]).map((id): [string, string] => [id, id]),
+    ]).map((id): [string, string] => [id, backendName(id)]),
     model: unique([
       ...seen.map((e) => e.model),
       ...(overview?.backends ?? []).map((b) => b.model),
-    ]).map((id): [string, string] => [id, id]),
+    ]).map((id): [string, string] => [id, modelName(id)]),
   });
 
   const swatch = (id: string) => `var(${color(colors.get(id) ?? -1)})`;
@@ -400,7 +411,7 @@
       {/if}
       <div class="bars">
         {#each bars as { backend, groups, inUse, text, context } (backend.id)}
-          <div>{backend.id}</div>
+          <div>{nameOf(backend)}</div>
           <div role="img" aria-label={text}>
             <div
               class="track"

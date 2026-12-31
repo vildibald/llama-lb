@@ -419,6 +419,9 @@ pub struct Clients {
 pub struct Model {
     /// The name clients send; also the model's id.
     pub name: String,
+    /// What people see instead of the name. Clients cannot request it.
+    #[serde(default)]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
     /// Models to fall back to, in order. Empty: any other model, most free slots first.
@@ -452,6 +455,9 @@ pub struct Model {
 #[serde(deny_unknown_fields)]
 pub struct Backend {
     pub id: String,
+    /// What people see instead of the id.
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub model: String,
     pub base_url: String,
     /// Written into `model` when forwarding; the model's name when unset.
