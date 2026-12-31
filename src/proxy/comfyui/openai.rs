@@ -1,6 +1,9 @@
 //! Requests in the format of `OpenAI`, for which a `ComfyUI` server executes a configured workflow.
 
-use std::{collections::HashMap, io::Cursor};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+};
 
 use axum::{
     body::Bytes,
@@ -69,9 +72,17 @@ pub fn capabilities<'a>(backends: impl Iterator<Item = &'a Backend>) -> Option<V
                 .any(|p| p.name == name)
         })
     };
+    let references = |workflow| {
+        let placeholders = template::placeholders(workflow);
+        let names = placeholders.iter().map(|p| p.name);
+        let names: HashSet<_> = names.filter(|name| template::is_reference(name)).collect();
+        names.len()
+    };
+    let references = workflows(Purpose::Edits).map(references).max();
     Some(json!({
         "image_generation": has(Purpose::Generations),
         "image_edit": has(Purpose::Edits),
+        "max_reference_images": references.unwrap_or(0),
         "mask": takes(Purpose::Edits, "mask"),
         "video_generation": has(Purpose::Videos),
         "first_frame": takes(Purpose::Videos, "first_frame"),
@@ -1125,9 +1136,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn models_tell_whether_they_take_a_mask() {
+    async fn models_tell_which_files_they_take() {
         let without = workflow(&json!({"a": "{{image}}", "text": "{{prompt}}"}));
-        for (edits, takes_one) in [(workflows().edits, true), (without, false)] {
+        for (edits, takes_one, references) in [(workflows().edits, true, 2), (without, false, 1)] {
             let comfy = ComfyMock::start().await;
             let server = server(comfy.url(), |c| c.backends[0].workflows.edits = edits).await;
             let models = json(server.get("/v1/models").await, 200).await;
@@ -1135,6 +1146,7 @@ mod tests {
             let model = models.find(|m| m["id"] == "model-a").unwrap();
             assert_eq!(model["capabilities"]["image_edit"], true);
             assert_eq!(model["capabilities"]["mask"], takes_one);
+            assert_eq!(model["capabilities"]["max_reference_images"], references);
         }
     }
 }
