@@ -7,6 +7,9 @@ RUN npm run build
 
 FROM rust:1-bookworm AS build
 WORKDIR /src
+# CI only tries whether the image builds, and uses "thin", which is faster.
+ARG LTO=fat
+ENV CARGO_PROFILE_RELEASE_LTO=$LTO
 # Dependencies are built in their own layer, so a source change does not rebuild them.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \

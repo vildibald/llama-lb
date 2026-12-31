@@ -22,7 +22,7 @@ Linux and macOS are supported. You need Rust 1.94 or newer, a C and C++ compiler
 
 `RUST_LOG` sets the log level, for example `RUST_LOG=debug make run`.
 
-`make lint` and `make test` must pass before every commit. CI runs both and `make test-e2e-ui`, builds the Docker image and runs `make test-sandbox`. The latter needs Docker and the AppArmor profile from [code-interpreter.md](code-interpreter.md#setting-up-the-sandbox), or another one that allows user namespaces and mounts, in `SANDBOX_APPARMOR`.
+`make lint` and `make test` must pass before every commit. CI runs both and `make test-e2e-ui`, builds the Docker image (with thin LTO, which is faster than the fat LTO of releases) and runs `make test-sandbox`. The latter needs Docker and the AppArmor profile from [code-interpreter.md](code-interpreter.md#setting-up-the-sandbox), or another one that allows user namespaces and mounts, in `SANDBOX_APPARMOR`.
 
 ## API
 
