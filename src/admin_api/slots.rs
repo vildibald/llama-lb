@@ -75,6 +75,7 @@ pub fn live(State(app): State<Arc<App>>) -> Json<Value> {
             let (slots, in_flight) = (pool.capacity(), pool.in_flight());
             json!({
                 "id": backend.id,
+                "display_name": backend.display_name,
                 "model": backend.model,
                 "enabled": backend.enabled,
                 "slots": slots,

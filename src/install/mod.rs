@@ -231,6 +231,8 @@ impl Setup {
 /// One model, as a setup script writes it.
 pub struct SetupModel {
     pub name: String,
+    /// What the tool shows: the display name, or else the name.
+    pub label: String,
     pub input: Vec<&'static str>,
     pub output: Vec<&'static str>,
     pub context_window: Option<u32>,
@@ -266,6 +268,7 @@ impl SetupModel {
             .or_else(|| model.reasoning_efforts.first().cloned());
         Self {
             name: model.name.clone(),
+            label: model.display_name.as_ref().unwrap_or(&model.name).clone(),
             input: modalities(&input),
             output: modalities(&output),
             context_window: model.context_window,
@@ -425,6 +428,7 @@ mod tests {
             api_key: "llb_test".into(),
             models: vec![SetupModel {
                 name: "model-a".into(),
+                label: "Model \"A\"".into(),
                 input: vec!["text", "image"],
                 output: vec!["text"],
                 context_window: Some(393_216),

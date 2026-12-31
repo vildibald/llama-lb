@@ -126,6 +126,7 @@ pub fn models_report(snapshot: &Snapshot, name: &str, allows: impl Fn(&str) -> b
                 });
             json!({
                 "name": model.name,
+                "display_name": model.display_name,
                 "allowed": allows(&model.name),
                 "slots": slots,
                 "in_use": in_use,
@@ -368,8 +369,8 @@ mod tests {
         assert_eq!(
             models["models"],
             json!([
-                {"name": "model-a", "allowed": true, "slots": 6, "in_use": 3},
-                {"name": "model-b", "allowed": true, "slots": 4, "in_use": 1},
+                {"name": "model-a", "display_name": null, "allowed": true, "slots": 6, "in_use": 3},
+                {"name": "model-b", "display_name": null, "allowed": true, "slots": 4, "in_use": 1},
             ])
         );
         let performance: Value = serde_json::from_str(&performance).unwrap();

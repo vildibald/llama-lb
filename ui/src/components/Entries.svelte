@@ -93,6 +93,10 @@
 
   const idOf = (item: Item) => String(item[idField]);
   const nameOf = (item: Item) => label?.(item) ?? idOf(item);
+  const nameById = (id: string) => {
+    const item = list?.items.find((item) => idOf(item) === id);
+    return item ? nameOf(item) : id;
+  };
   const url = (id: string, rest = "") =>
     `${path}/${encodeURIComponent(id)}${rest}`;
 
@@ -143,7 +147,7 @@
       ? { kind: "created", answer }
       : {
           kind: "info",
-          text: createdText?.(answer) ?? `${answer.id} was created.`,
+          text: createdText?.(answer) ?? `${nameById(answer.id)} was created.`,
         };
   }
 
@@ -153,7 +157,7 @@
     }
     open = null;
     await reload();
-    tools.say("info", `${nameOf(item)} was saved.`);
+    tools.say("info", `${nameById(idOf(item))} was saved.`);
   }
 
   async function resetField(id: string, field: string) {
@@ -178,7 +182,7 @@
   const reset = (id: string) =>
     act(
       () => api(url(id, "/reset"), { method: "POST" }),
-      `${id} is as in the YAML file again.`,
+      `${nameById(id)} is as in the YAML file again.`,
     );
 
   onMount(() => {

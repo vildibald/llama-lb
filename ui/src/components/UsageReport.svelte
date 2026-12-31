@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
 
   import { api, explain, query } from "../lib/api.ts";
+  import { nameOf, namer, type Named } from "../lib/names.ts";
   import { pageSignal, refresh } from "../lib/page.ts";
   import { range, RANGE_OPTIONS, RANGES } from "../lib/ranges.ts";
   import { groupBy, type Kind } from "../lib/speeds.ts";
@@ -27,10 +28,13 @@
   let { path = "", params, remember, who, refused }: Props = $props();
 
   const LIVE_MS = 5000;
+  /** Starts the key of a line for a model at OpenRouter. */
+  const OPENROUTER = "openrouter:";
   const signal = pageSignal();
 
   interface LiveModel {
     name: string;
+    display_name?: string | null;
     slots: number;
     in_use: number;
     allowed: boolean;
@@ -45,7 +49,7 @@
   let models = $state.raw<LiveModel[]>([]);
   let days = $state<number | null>(null);
   /** Only changes when the models do, so that the charts are not drawn anew every few seconds. */
-  let names = $state.raw<string[]>([]);
+  let known = $state.raw<Named[]>([]);
   let data = $state.raw<{ period: Period; points: Point[] } | null>(null);
   let loading = $state(false);
   let warning = $state("");
@@ -54,13 +58,20 @@
   const groups = $derived(
     data &&
       groupBy(data.points, (point) =>
-        point.openrouter ? `${point.model} (OpenRouter)` : point.model,
+        point.openrouter ? OPENROUTER + point.model : point.model,
       ),
+  );
+  const names = $derived(known.map((model) => model.name!));
+  const nameById = $derived(namer(known));
+  const label = $derived((line: string) =>
+    line.startsWith(OPENROUTER)
+      ? `${line.slice(OPENROUTER.length)} (OpenRouter)`
+      : nameById(line),
   );
   const order = $derived([
     ...names,
     ...[...(groups?.keys() ?? [])]
-      .filter((label) => !names.includes(label))
+      .filter((line) => !names.includes(line))
       .sort(),
   ]);
 
@@ -78,8 +89,11 @@
         days: number;
         models: LiveModel[];
       }>(`${path}models`, { signal });
-      const found = answer.models.map(({ name }) => name);
-      if (found.join("\n") !== names.join("\n")) names = found;
+      const found = answer.models.map(({ name, display_name }) => ({
+        name,
+        display_name,
+      }));
+      if (JSON.stringify(found) !== JSON.stringify(known)) known = found;
       who?.(answer.key);
       days = answer.days;
       models = answer.models;
@@ -130,8 +144,8 @@
   </p>
   <div class="cards">
     {#each models as model (model.name)}
-      <section class="card" aria-label={model.name}>
-        <h3>{model.name}</h3>
+      <section class="card" aria-label={nameOf(model)}>
+        <h3>{nameOf(model)}</h3>
         <SlotMeter used={model.in_use} total={model.slots} />
         {#if !model.allowed}<p class="muted">{refused}</p>{/if}
       </section>
@@ -165,6 +179,7 @@
         period={data.period}
         {groups}
         {order}
+        {label}
         kind={filters.kind}
         first="Model"
       />

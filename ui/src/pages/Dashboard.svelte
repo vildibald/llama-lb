@@ -8,6 +8,7 @@
   import Speeds from "../components/Speeds.svelte";
   import { NONE, number, speed } from "../lib/format.ts";
   import { onOverview } from "../lib/live.ts";
+  import { nameOf } from "../lib/names.ts";
   import type { Overview, Stats } from "../lib/types.ts";
 
   const WINDOW_MINUTES = 5;
@@ -121,17 +122,17 @@
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
         <section
           class={["card", "clickable", { open: isOpen }]}
-          aria-label={backend.id}
+          aria-label={nameOf(backend)}
           onclick={(event) => {
             const target = event.target as Element;
             if (!target.closest(".slot-details")) toggle(backend.id);
           }}
         >
           <div class="row">
-            <h2>{backend.id}</h2>
+            <h2>{nameOf(backend)}</h2>
             <BackendState {backend} now={ts} />
           </div>
-          <p class="muted">{backend.model}</p>
+          <p class="muted">{backend.model_display_name ?? backend.model}</p>
           <SlotMeter used={backend.in_flight} total={backend.slots} />
           {#if backend.text && slots.length > 0}
             <p class="muted">

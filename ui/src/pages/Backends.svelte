@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
 
   import BackendState from "../components/BackendState.svelte";
+  import EntryName from "../components/EntryName.svelte";
   import Entries, { type Tools } from "../components/Entries.svelte";
   import Status from "../components/Status.svelte";
   import { api, explain } from "../lib/api.ts";
   import { MODALITIES, type Field, type Option } from "../lib/fields.ts";
   import { NONE, time } from "../lib/format.ts";
   import { onOverview } from "../lib/live.ts";
+  import { nameOf, namer } from "../lib/names.ts";
   import type {
     Backend,
     BackendEvent,
@@ -30,38 +32,42 @@
   ];
 
   interface Data {
-    models: string[];
+    models: Model[];
     events: BackendEvent[];
+    backends: Backend[];
   }
 
   let overview = $state.raw<Overview | null>(null);
   onMount(() => onOverview((latest) => (overview = latest)));
 
   async function load(signal: AbortSignal): Promise<Data> {
-    const [models, events] = await Promise.all([
+    const [models, events, backends] = await Promise.all([
       api<List<Model>>("models", { signal }),
       api<List<BackendEvent>>("backend-events?limit=50", { signal }),
+      api<List<Backend>>("backends", { signal }),
     ]);
     return {
-      models: models.items.map((model) => model.name),
+      models: models.items,
       events: events.items,
+      backends: backends.items,
     };
   }
 
   function actions(
-    { id }: Backend,
+    backend: Backend,
     _: Data,
     { say, reload }: Tools,
   ): [string, () => void][] {
+    const name = nameOf(backend);
     const check = async () => {
       try {
         const health = await api<{ state: string; last_error?: string }>(
-          `backends/${encodeURIComponent(id)}/check`,
+          `backends/${encodeURIComponent(backend.id)}/check`,
           { method: "POST" },
         );
         await reload();
-        if (health.state === "up") say("info", `${id} is up.`);
-        else say("error", `${id} is down: ${health.last_error}`);
+        if (health.state === "up") say("info", `${name} is up.`);
+        else say("error", `${name} is down: ${health.last_error}`);
       } catch (error) {
         say("error", explain(error));
       }
@@ -76,7 +82,14 @@
       type: "text",
       required: true,
       createOnly: true,
-      hint: "A short name. It cannot be changed later.",
+      hint: "For the API, headers of answers and the YAML file. It cannot be changed later.",
+    },
+    {
+      name: "display_name",
+      label: "Display name",
+      type: "text",
+      placeholder: item?.id ?? "GPU box 1",
+      hint: "What to call it on these pages. Empty: its id.",
     },
     {
       name: "model",
@@ -84,7 +97,7 @@
       type: "select",
       options: [
         ...(item ? [] : [["", "Choose…"] as Option]),
-        ...models.map((m): Option => [m, m]),
+        ...models.map((m): Option => [m.name, nameOf(m)]),
       ],
     },
     {
@@ -182,17 +195,18 @@
   path="backends"
   kind="backend"
   noun="backend"
+  label={(backend: Backend) => nameOf(backend)}
   {load}
   titles={["Backend", "Model", "State", "Takes → makes", "Address"]}
   {actions}
   {fields}
 >
-  {#snippet cells(backend: Backend & { model: string })}
+  {#snippet cells(backend: Backend, { models }: Data)}
     {const live = $derived(
       overview?.backends.find(({ id }) => id === backend.id),
     )}
-    <th scope="row">{backend.id}</th>
-    <td>{backend.model}</td>
+    <th scope="row"><EntryName item={backend} /></th>
+    <td>{namer(models)(backend.model)}</td>
     <td>
       {#if live}
         <BackendState backend={live} now={overview!.ts} />
@@ -204,7 +218,8 @@
     <td>{takesAndMakes(backend)}</td>
     <td>{backend.base_url}</td>
   {/snippet}
-  {#snippet more({ events }: Data)}
+  {#snippet more({ events, backends }: Data)}
+    {const name = $derived(namer(backends))}
     <section class="card">
       <h2>Up and down history</h2>
       {#if events.length}
@@ -221,7 +236,7 @@
               {#each events as event, i (i)}
                 <tr>
                   <td>{time(event.ts)}</td>
-                  <td>{event.backend_id}</td>
+                  <td>{name(event.backend_id)}</td>
                   <td>
                     <Status
                       kind={event.kind === "up" ? "good" : "critical"}

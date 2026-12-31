@@ -192,6 +192,8 @@ pub struct ListBackendsResponse {
 #[derive(Serialize)]
 pub struct Backend {
     pub id: String,
+    /// What people see instead of the id; null means the id. Must differ from the ids and display names of other backends.
+    pub display_name: Option<String>,
     pub model: String,
     pub base_url: String,
     /// The model's name on the backend; null means the same name.
@@ -232,6 +234,8 @@ pub struct ListModelEntriesResponse {
 #[derive(Serialize)]
 pub struct Model {
     pub name: String,
+    /// What people see instead of the name; null means the name. Clients cannot request it. Must differ from the names and display names of other models.
+    pub display_name: Option<String>,
     pub aliases: Vec<String>,
     pub fallback_order: Vec<String>,
     /// What requests may contain, for backends without their own `input`. Empty: the preset of the engine.

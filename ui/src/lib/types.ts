@@ -24,6 +24,7 @@ export interface List<T> {
 
 export interface Model {
   name: string;
+  display_name?: string | null;
   aliases: string[];
   fallback_order: string[];
   enabled: boolean;
@@ -32,6 +33,7 @@ export interface Model {
 
 export interface Backend {
   id: string;
+  display_name?: string | null;
   model: string;
   base_url: string;
   api: string[];
@@ -134,7 +136,9 @@ export interface Health {
 
 export interface LiveBackend {
   id: string;
+  display_name?: string | null;
   model: string;
+  model_display_name?: string | null;
   enabled: boolean;
   model_enabled?: boolean;
   health: Health;

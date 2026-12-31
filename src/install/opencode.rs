@@ -243,7 +243,7 @@ fn provider(setup: &Setup) -> Value {
     let mut models = serde_json::Map::new();
     for model in &setup.models {
         let mut entry = json!({
-            "name": model.name,
+            "name": model.label,
             "capabilities": {
                 "tools": true,
                 "input": model.input,
@@ -307,6 +307,7 @@ mod tests {
     fn model(name: &str) -> SetupModel {
         SetupModel {
             name: name.to_owned(),
+            label: name.to_owned(),
             input: vec!["text", "image"],
             output: vec!["text"],
             context_window: Some(393_216),
@@ -337,6 +338,15 @@ mod tests {
         assert!(text.contains("\"context\": 393216"));
         assert!(text.contains("\"reasoningEffort\": \"xhigh\""));
         assert!(text.contains("chmod 600 \"$config\""));
+    }
+
+    #[test]
+    fn shows_the_display_name_but_sends_the_name() {
+        let mut setup = setup();
+        setup.models[0].label = "Model A".into();
+        let provider = provider(&setup);
+        assert_eq!(provider["models"]["model-a"]["name"], "Model A");
+        assert!(script(&setup).contains("llama-lb/model-a"));
     }
 
     #[test]

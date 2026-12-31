@@ -108,6 +108,40 @@ async fn a_changed_backend_is_used_at_once_and_can_be_reset() {
 }
 
 #[tokio::test]
+async fn display_names_can_be_changed_and_leave_the_ids_alone() {
+    let admin = Admin::start().await;
+    assert_eq!(
+        admin.item("/backends", "a1").await["display_name"],
+        Value::Null
+    );
+    for name in ["GPU box", "Bigger GPU box"] {
+        let patch = json!({"display_name": name});
+        assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+        assert_eq!(admin.item("/backends", "a1").await["display_name"], name);
+    }
+    let patch = json!({"display_name": "Model A"});
+    assert_eq!(admin.patch("/models/model-a", patch).await, 204);
+
+    let overview = admin.get("/overview").await;
+    let backend = &overview["backends"][0];
+    assert_eq!(backend["id"], "a1");
+    assert_eq!(backend["display_name"], "Bigger GPU box");
+    assert_eq!(backend["model"], "model-a");
+    assert_eq!(backend["model_display_name"], "Model A");
+
+    // Null means none, and a reset brings back what the YAML file says.
+    let patch = json!({"display_name": null});
+    assert_eq!(admin.patch("/backends/a1", patch).await, 204);
+    let (status, _) = admin
+        .post("/backends/a1/reset?field=display_name", Value::Null)
+        .await;
+    assert_eq!(status, 204);
+    let backend = admin.item("/backends", "a1").await;
+    assert_eq!(backend["display_name"], Value::Null);
+    assert_eq!(backend["origin"]["overridden"], json!([]));
+}
+
+#[tokio::test]
 async fn backend_tags_are_shown_with_their_defaults_and_can_be_set() {
     let admin = Admin::start().await;
     let backend = admin.item("/backends", "a1").await;
@@ -305,6 +339,9 @@ async fn bad_changes_are_refused_and_change_nothing() {
         ("/backends/a1", json!({"slots": 0}), 422),
         ("/backends/a1", json!({"typo": 1}), 422),
         ("/backends/a1", json!({"id": "x"}), 400),
+        ("/backends/a1", json!({"display_name": "a2"}), 422),
+        ("/models/model-a", json!({"display_name": ""}), 422),
+        ("/models/model-a", json!({"name": "x"}), 400),
         ("/backends/a1", json!({"api_key": 5}), 400),
         ("/backends/nope", json!({"slots": 1}), 404),
         ("/models/model-a", json!({"fallback_order": ["nope"]}), 422),

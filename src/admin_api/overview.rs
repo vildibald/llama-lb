@@ -34,9 +34,13 @@ fn overview(app: &App) -> Value {
     let backends: Vec<_> = snapshot
         .backends()
         .map(|(backend, pool)| {
+            let models = &snapshot.config().models;
+            let model = models.iter().find(|model| model.name == backend.model);
             json!({
                 "id": backend.id,
+                "display_name": backend.display_name,
                 "model": backend.model,
+                "model_display_name": model.and_then(|model| model.display_name.as_ref()),
                 "enabled": backend.enabled,
                 "model_enabled": snapshot.model_named(&backend.model).is_some(),
                 // Without it, there is nothing to count in tokens.

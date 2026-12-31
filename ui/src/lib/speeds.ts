@@ -40,16 +40,16 @@ export const measures = (kind: Kind): Measure[] => [
   },
 ];
 
-/** Points by the label that `name` gives them. */
+/** Points by the key that `key` gives them. */
 export function groupBy(
   points: Point[],
-  name: (point: Point) => string,
+  key: (point: Point) => string,
 ): Map<string, Point[]> {
   const groups = new Map<string, Point[]>();
   for (const point of points) {
-    const label = name(point);
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label)!.push(point);
+    const line = key(point);
+    if (!groups.has(line)) groups.set(line, []);
+    groups.get(line)!.push(point);
   }
   return groups;
 }
