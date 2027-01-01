@@ -362,8 +362,6 @@ async fn stops_prompts(server: &TestServer, last: &mut Option<i64>) {
 
 const GENERATIONS: &str = "/v1/images/generations";
 const EDITS: &str = "/v1/images/edits";
-/// The mask of edits without one. It lets everything change.
-const NO_MASK: &str = "everything.png";
 const VIDEOS: &str = "/v1/videos";
 /// The frames of a video.
 const FRAMES: u32 = 5;
@@ -384,9 +382,8 @@ fn workflows() -> Workflows {
 
     let mut edits = pictures.clone();
     edits["1"] = json!({"class_type": "LoadImage", "inputs": {"image": "{{image}}"}});
-    let mask = format!("{{{{mask={NO_MASK}}}}}");
     edits["2"] = json!({"class_type": "LoadImageMask", "inputs": {
-        "image": mask, "channel": "alpha",
+        "image": "{{mask=}}", "channel": "alpha",
     }});
     // As in docs/media.md. Without a size, the picture keeps its own.
     edits["11"] = json!({"class_type": "ImageScale", "inputs": {
@@ -525,10 +522,10 @@ async fn edits_a_picture(server: &TestServer, last: &mut Option<i64>) {
     assert!(with < 30.0 && with < without / 2.0, "{with}, {without}");
 }
 
-/// A picture whose left half is transparent, or all of it.
-fn mask(all: bool) -> Vec<u8> {
+/// A picture whose left half is transparent.
+fn mask() -> Vec<u8> {
     let mask = RgbaImage::from_fn(SIZE, SIZE, |x, _| {
-        let alpha = if all || x < SIZE / 2 { 0 } else { 255 };
+        let alpha = if x < SIZE / 2 { 0 } else { 255 };
         Rgba([0, 0, 0, alpha])
     });
     let mut png = Cursor::new(Vec::new());
@@ -561,7 +558,7 @@ async fn edits_with_a_mask(server: &TestServer, last: &mut Option<i64>) {
     for (more, count, expected) in [(&[][..], 1, (SIZE, SIZE)), (&scaled[..], 2, (wide, high))] {
         let mut form = Form::new()
             .part("image", Part::bytes(gradient(SIZE)).file_name("start.png"))
-            .part("mask", Part::bytes(mask(false)).file_name("mask.png"));
+            .part("mask", Part::bytes(mask()).file_name("mask.png"));
         let fields = [
             ("model", "model-a"),
             ("prompt", "a lighthouse at sunset"),
@@ -730,11 +727,6 @@ async fn comfyui_e2e() {
         describes_the_workflows(&server)
     );
     step!("OpenAI: pictures", makes_pictures(&server, &mut last));
-    // The default of the workflow, which whoever writes it puts into the folder of ComfyUI.
-    let file = Part::bytes(mask(true)).file_name(NO_MASK);
-    let upload = reqwest::Client::new().post(format!("{url}/upload/image"));
-    let answer = upload.multipart(Form::new().part("image", file)).send();
-    assert_eq!(json(answer.await.unwrap(), 200).await["name"], NO_MASK);
     step!("OpenAI: an edit", edits_a_picture(&server, &mut last));
     step!("OpenAI: a mask", edits_with_a_mask(&server, &mut last));
     step!("OpenAI: a video", makes_a_video(&server, &mut last));

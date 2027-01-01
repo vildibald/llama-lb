@@ -3,6 +3,7 @@
 //! A placeholder looks like `{{seed}}`, or `{{steps=20}}` with a default. A text that is nothing else
 //! becomes a value of the right type, and inside of a longer text it is replaced with text.
 //! A file with an empty default, `{{image_2=}}`, is optional: without it, its node disappears.
+//! Without a mask, the sampler gets what would have been masked.
 
 use std::collections::{HashMap, HashSet};
 
@@ -159,7 +160,8 @@ pub fn fill(graph: &Graph, values: &HashMap<String, Value>) -> Result<Graph, Str
 }
 
 /// Removes the nodes of optional files that are not there, and the links to them. A node that has no
-/// other link, such as one that scales the picture, disappears too.
+/// other link, such as one that scales the picture, disappears too. `SetLatentNoiseMask` needs a mask,
+/// so it is skipped without one.
 fn remove_without_file(graph: &mut Graph, values: &HashMap<String, Value>) {
     let is_absent = |input: &Value| {
         let pieces = input.as_str().and_then(|text| split(text).ok());
@@ -178,14 +180,33 @@ fn remove_without_file(graph: &mut Graph, values: &HashMap<String, Value>) {
     while !removed.is_empty() {
         graph.retain(|id, _| !removed.contains(id));
         let mut next = HashSet::new();
+        let mut skipped = Vec::new();
         for (id, node) in graph.iter_mut() {
+            let is_masking = node["class_type"] == "SetLatentNoiseMask";
             let Some(inputs) = node["inputs"].as_object_mut() else {
                 continue;
             };
             let before = inputs.len();
             inputs.retain(|_, input| link(input).is_none_or(|to| !removed.contains(to)));
-            if inputs.len() < before && !inputs.values().any(|input| link(input).is_some()) {
+            if inputs.len() == before {
+                continue;
+            }
+            let samples = inputs.get("samples").filter(|input| link(input).is_some());
+            if let Some(samples) = samples.filter(|_| is_masking) {
+                skipped.push((id.clone(), samples.clone()));
+            } else if !inputs.values().any(|input| link(input).is_some()) {
                 next.insert(id.clone());
+            }
+        }
+        for (id, samples) in skipped {
+            graph.remove(&id);
+            let inputs = graph
+                .values_mut()
+                .filter_map(|n| n["inputs"].as_object_mut());
+            for input in inputs.flat_map(Map::values_mut) {
+                if link(input) == Some(&id) {
+                    *input = samples.clone();
+                }
             }
         }
         removed = next;
@@ -322,6 +343,35 @@ mod tests {
         assert_eq!(two["5"]["inputs"]["images.image_2"], json!(["3", 0]));
         assert!(two.get("4").is_none());
         assert!(two["5"]["inputs"].get("images.image_3").is_none());
+    }
+
+    #[test]
+    fn without_a_mask_nothing_is_masked() {
+        let node = |kind: &str, inputs: Value| json!({"class_type": kind, "inputs": inputs});
+        let sampler = |latent: &str| node("KSampler", json!({"latent_image": [latent, 0]}));
+        let graph = json!({
+            "1": node("LoadImage", json!({"image": "{{image}}"})),
+            "2": node("VAEEncode", json!({"pixels": ["1", 0]})),
+            "3": node("LoadImageMask", json!({"image": "{{mask=}}", "channel": "alpha"})),
+            "4": node("GrowMask", json!({"mask": ["3", 0], "expand": 8})),
+            "5": node("SetLatentNoiseMask", json!({"samples": ["2", 0], "mask": ["4", 0]})),
+            "6": sampler("5"),
+        });
+        let fill = |values: Value| {
+            let values = values.as_object().unwrap().clone().into_iter().collect();
+            Value::from(fill(graph.as_object().unwrap(), &values).unwrap())
+        };
+        assert_eq!(
+            fill(json!({"image": "a.png"})),
+            json!({
+                "1": node("LoadImage", json!({"image": "a.png"})),
+                "2": node("VAEEncode", json!({"pixels": ["1", 0]})),
+                "6": sampler("2"),
+            })
+        );
+        let masked = fill(json!({"image": "a.png", "mask": "m.png"}));
+        assert_eq!(masked["3"]["inputs"]["image"], "m.png");
+        assert_eq!(masked["6"], sampler("5"));
     }
 
     #[test]

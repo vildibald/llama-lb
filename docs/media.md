@@ -202,11 +202,11 @@ Qwen-Image-2.1 takes up to 16 pictures. For three, the edit workflow has these n
 Load the mask with its alpha channel, and put `SetLatentNoiseMask` between `VAEEncode` and the sampler. `/v1/models` then lists `"mask": true` for the model.
 
 ```json
-"20": {"class_type": "LoadImageMask", "inputs": {"image": "{{mask=everything.png}}", "channel": "alpha"}},
+"20": {"class_type": "LoadImageMask", "inputs": {"image": "{{mask=}}", "channel": "alpha"}},
 "21": {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["10", 0], "mask": ["20", 0]}}
 ```
 
-Here, `10` is `VAEEncode`, and `latent_image` of the sampler becomes `["21", 0]`. `everything.png` is for edits without a mask: put a **completely transparent** PNG of any size into the `input` folder of ComfyUI under this name. Without the default, every edit needs a mask. With an opaque picture, such edits change nothing.
+Here, `10` is `VAEEncode`, and `latent_image` of the sampler becomes `["21", 0]`. The empty default makes the mask optional: without one, llama-lb removes `LoadImageMask` and `SetLatentNoiseMask`, and the sampler gets the samples directly. With `{{mask}}`, every edit needs a mask.
 
 **If the sampler begins with an empty latent**, as in many workflows for Qwen-Image-Edit, where the picture is only an input of the text encoder, a mask is not enough: outside of it, the result would be empty instead of the picture. Encode the picture for the sampler too:
 
@@ -218,3 +218,22 @@ Here, `10` is `VAEEncode`, and `latent_image` of the sampler becomes `["21", 0]`
 ```
 
 `1` is `LoadImage` with `{{image}}`, and `4` loads the VAE. This keeps `size` and `n` working, which the empty latent had before. With the default `0`, the picture keeps its size. Leave the inputs of the text encoder as they are and `denoise` at 1. If the workflow crops the picture before this, crop the mask in the same way. Scaling needs nothing, because ComfyUI fits the mask to the latent.
+
+**Qwen-Image-2.1** makes an empty latent in `TextEncodeQwenImage21`. For a mask, the picture itself takes its place, in exactly the same size. So scale each picture before that node, and set its `resolution` to 0, which keeps the size:
+
+```json
+"21": {"class_type": "LoadImage", "inputs": {"image": "{{image}}"}},
+"22": {"class_type": "LoadImage", "inputs": {"image": "{{image_2=}}"}},
+"23": {"class_type": "LoadImage", "inputs": {"image": "{{image_3=}}"}},
+"31": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["21", 0], "upscale_method": "lanczos", "megapixels": 1, "resolution_steps": 32}},
+"32": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["22", 0], "upscale_method": "lanczos", "megapixels": 1, "resolution_steps": 32}},
+"33": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["23", 0], "upscale_method": "lanczos", "megapixels": 1, "resolution_steps": 32}},
+"4": {"class_type": "TextEncodeQwenImage21", "inputs": {
+  "clip": ["2", 0], "vae": ["3", 0], "prompt": "{{prompt}}", "negative_prompt": "{{negative_prompt}}", "resolution": 0,
+  "images.image_1": ["31", 0], "images.image_2": ["32", 0], "images.image_3": ["33", 0]}},
+"10": {"class_type": "VAEEncode", "inputs": {"pixels": ["31", 0], "vae": ["3", 0]}},
+"20": {"class_type": "LoadImageMask", "inputs": {"image": "{{mask=}}", "channel": "alpha"}},
+"24": {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["10", 0], "mask": ["20", 0]}}
+```
+
+`latent_image` of the sampler becomes `["24", 0]`, and `denoise` stays at 1. `make test-e2e-comfyui` tests masks with Stable Diffusion, not this workflow, so try it with and without a mask. Outside of the mask, small differences remain, because the VAE encodes the whole picture.
