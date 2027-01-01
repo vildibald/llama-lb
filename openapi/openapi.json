@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "llama-lb",
-    "version": "0.15.1",
+    "version": "0.15.2",
     "description": "Slot-aware load balancer and API gateway for self-hosted LLM engines. Client endpoints pass requests through to local backends (or OpenRouter on fallback); the admin API manages configuration and shows live state. Routes are also served below `server.public_base_path` when one is configured. Client request and response bodies follow the upstream OpenAI and Anthropic APIs; see the linked specifications.\n\nSome routes are served but left out of this document on purpose:\n\n- The pages of the web UI and their files (`/`, `/admin`, `/usage` and what is below them, except `/admin/api/` and `/usage/api/`), and `/docs` without the slash and the files of Swagger UI: they are for browsers and not an API.\n- Methods other than GET and POST below `/comfyui/{model}/`: they only reach routes of custom nodes that `comfyui.allowed_paths` allows, and what they do depends on the node.\n- The copies of all routes below `server.public_base_path`: they are the same operations, at another address.",
     "license": {
       "name": "MIT"
