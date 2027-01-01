@@ -62,10 +62,12 @@ export function draw(
     }
   }
   const drawn = stacked ? [...series].reverse() : series;
+  // Not the variables, because extensions that darken pages only change the styles of elements.
+  const style = getComputedStyle(plot);
   const axis = {
-    stroke: () => css("--ink-2"),
+    stroke: () => style.color,
     font: "12px system-ui, sans-serif",
-    grid: { stroke: () => css("--grid"), width: 1 },
+    grid: { stroke: () => style.borderTopColor, width: 1 },
     ticks: { show: false },
   };
   const chart = new uPlot(
@@ -96,7 +98,7 @@ export function draw(
         ...drawn.map(({ color: name }): uPlot.Series =>
           stacked
             ? {
-                stroke: () => css("--surface"),
+                stroke: () => style.backgroundColor,
                 width: 1,
                 fill: () => css(name),
                 paths: uPlot.paths.stepped!({ align: 1 }),
