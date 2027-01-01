@@ -329,6 +329,10 @@ form > .primary {
   position: relative;
   min-height: 240px;
   margin-top: 8px;
+  /* What charts.ts draws text, lines and gaps with. */
+  background-color: var(--surface);
+  border-color: var(--grid);
+  color: var(--ink-2);
 }
 .empty {
   padding: 32px 0;
@@ -343,6 +347,7 @@ form > .primary {
   background: var(--surface);
   border: 1px solid var(--axis);
   border-radius: 8px;
+  color: var(--ink);
   font-size: 13px;
   white-space: nowrap;
   pointer-events: none;
