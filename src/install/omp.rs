@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 
-use super::{Setup, shell_quote};
+use super::{Setup, homebrew, shell_quote};
 
 #[allow(clippy::too_many_lines)]
 pub fn script(setup: &Setup) -> String {
@@ -29,6 +29,7 @@ if [ -z "${{HOME:-}}" ]; then
 fi
 # The installer puts omp in ~/.local/bin, which this shell does not know yet.
 export PATH="$HOME/.local/bin:$PATH"
+{homebrew}
 BASE_URL={base_url}
 case "$BASE_URL" in
   http://localhost|http://localhost:*|http://localhost/*|http://127.0.0.1|http://127.0.0.1:*|http://127.0.0.1/*|https://*) ;;
@@ -64,7 +65,11 @@ install_upstream() {{
   rm -f "$tmp"
   return $status
 }}
-if command -v omp >/dev/null 2>&1; then
+if [ -n "$BREW" ]; then
+  # This also upgrades an installed formula.
+  brew_run install can1357/tap/omp || {{ echo "llama-lb: installing omp with Homebrew failed" >&2; exit 1; }}
+  warn_other_copy
+elif command -v omp >/dev/null 2>&1; then
   omp update </dev/null || install_upstream
 else
   install_upstream
@@ -91,6 +96,7 @@ chmod 600 "$models_file"
 omp models llama-lb </dev/null || echo "llama-lb: could not list the models; check the configuration" >&2
 echo {done}
 "#,
+        homebrew = homebrew("omp"),
         base_url = shell_quote(&setup.base_url),
         roles_arg = shell_quote(&roles),
         python = python_merge(&models, setup.replaces_default()),
@@ -395,7 +401,10 @@ mod tests {
             "#!/bin/sh\nmkdir -p \"$HOME/.local/bin\"\nprintf '#!/bin/sh\\ncase \"${1:-}\" in\\n  --version) echo \"omp 1.2.3\" ;;\\n  models) exit 0 ;;\\nesac\\nexit 0\\n' > \"$HOME/.local/bin/omp\"\nchmod +x \"$HOME/.local/bin/omp\"\n",
         )
         .unwrap();
-        std::fs::set_permissions(bin.join("curl"), PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("uname"), "#!/bin/sh\necho Linux\n").unwrap();
+        for stub in ["curl", "uname"] {
+            std::fs::set_permissions(bin.join(stub), PermissionsExt::from_mode(0o755)).unwrap();
+        }
         let script_path = dir.path().join("install.sh");
         std::fs::write(&script_path, script(&setup())).unwrap();
         let output = std::process::Command::new("/usr/bin/env")
@@ -418,6 +427,36 @@ mod tests {
         let config = std::fs::read_to_string(home.join(".omp/agent/config.yml")).unwrap();
         assert!(config.contains("modelRoles"), "{config}");
         assert!(config.contains("llama-lb/model-a"), "{config}");
+    }
+
+    #[test]
+    fn macos_installs_from_homebrew_only() {
+        let mac = crate::install::testing::Mac::new();
+        mac.stub(
+            "brew",
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/brew.log"
+case "$1" in
+  --prefix) echo "$HOME/brew" ;;
+  install)
+    mkdir -p "$HOME/brew/bin"
+    printf '#!/bin/sh\necho "omp 1.2.3"\n' > "$HOME/brew/bin/omp"
+    chmod +x "$HOME/brew/bin/omp"
+    ;;
+esac
+"#,
+        );
+        let output = mac.run("sh", &script(&setup()));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(!stderr.contains("another omp"), "{stderr}");
+        assert_eq!(mac.read("brew.log"), "--prefix\ninstall can1357/tap/omp\n");
+        assert!(mac.read(".omp/agent/models.yml").contains("llb_test"));
+    }
+
+    #[test]
+    fn macos_without_homebrew_is_an_error() {
+        crate::install::testing::Mac::new().refuses_without_brew("sh", &script(&setup()));
     }
 
     #[test]

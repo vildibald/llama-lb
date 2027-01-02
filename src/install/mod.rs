@@ -305,6 +305,104 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Shell code (POSIX) that finds Homebrew on macOS, or stops the script without it.
+/// It sets `BREW` there, empty elsewhere, and defines `brew_run` and `warn_other_copy`.
+fn homebrew(tool: &str) -> String {
+    HOMEBREW.replace("@TOOL@", tool)
+}
+
+const HOMEBREW: &str = r#"# On macOS the tool comes from Homebrew only.
+BREW=""
+other_copy=""
+if [ "$(uname -s)" = Darwin ]; then
+  # A shell without the Homebrew setup does not have brew in its PATH.
+  for candidate in brew /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      BREW=$candidate
+      break
+    fi
+  done
+  if [ -z "$BREW" ]; then
+    echo "llama-lb: Homebrew is required to install @TOOL@ on macOS, but brew was not found." >&2
+    echo "llama-lb: install it from https://brew.sh and run this again." >&2
+    exit 1
+  fi
+  brew_bin="$("$BREW" --prefix)/bin"
+  other_copy=$(command -v @TOOL@ || true)
+  [ "$other_copy" != "$brew_bin/@TOOL@" ] || other_copy=""
+  export PATH="$brew_bin:$PATH"
+fi
+# Not with the umask of this script: other users may share the Homebrew prefix.
+brew_run() {
+  (umask 022 && "$BREW" "$@") </dev/null
+}
+warn_other_copy() {
+  if [ -n "$other_copy" ]; then
+    echo "llama-lb: warning: another @TOOL@ at $other_copy may hide the one from Homebrew; consider removing it" >&2
+  fi
+}"#;
+
+#[cfg(test)]
+mod testing {
+    use std::{os::unix::fs::PermissionsExt, path::Path, process::Output};
+
+    /// A home directory and stubs that make a script believe it runs on macOS.
+    /// Any use of curl, so of an upstream installer, fails.
+    pub struct Mac(tempfile::TempDir);
+
+    impl Mac {
+        pub fn new() -> Self {
+            let mac = Self(tempfile::tempdir().unwrap());
+            std::fs::create_dir(mac.0.path().join("bin")).unwrap();
+            mac.stub("uname", "#!/bin/sh\necho Darwin\n");
+            mac.stub("curl", "#!/bin/sh\nexit 1\n");
+            mac
+        }
+
+        pub fn stub(&self, name: &str, text: &str) {
+            let path = self.0.path().join("bin").join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+
+        pub fn read(&self, path: &str) -> String {
+            std::fs::read_to_string(self.0.path().join(path)).unwrap()
+        }
+
+        pub fn run(&self, shell: &str, script: &str) -> Output {
+            let home = self.0.path();
+            let path = home.join("install.sh");
+            std::fs::write(&path, script).unwrap();
+            std::process::Command::new(shell)
+                .arg(&path)
+                .env("HOME", home)
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("PI_CODING_AGENT_DIR")
+                .env("PATH", format!("{}/bin:/usr/bin:/bin", home.display()))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        }
+
+        /// The script stops with an error and writes no configuration.
+        pub fn refuses_without_brew(&self, shell: &str, script: &str) {
+            // The scripts also look there, so a Mac with Homebrew cannot test this.
+            if ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+                .iter()
+                .any(|brew| Path::new(brew).exists())
+            {
+                return;
+            }
+            let output = self.run(shell, script);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains("Homebrew is required"), "{stderr}");
+            assert!(!self.0.path().join(".config").exists());
+            assert!(!self.0.path().join(".omp").exists());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

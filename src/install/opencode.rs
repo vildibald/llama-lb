@@ -4,7 +4,7 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::{Setup, shell_quote};
+use super::{Setup, homebrew, shell_quote};
 
 #[allow(clippy::too_many_lines)]
 pub fn script(setup: &Setup) -> String {
@@ -44,6 +44,7 @@ fi
 if [ -n "${{HOME:-}}" ]; then
   export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$PATH"
 fi
+{homebrew}
 BASE_URL={base_url}
 case "$BASE_URL" in
   http://localhost|http://localhost:*|http://localhost/*|http://127.0.0.1|http://127.0.0.1:*|http://127.0.0.1/*|https://*) ;;
@@ -76,7 +77,23 @@ is_opencode_v2() {{
   esac
   [ "${{_v%%.*}}" -ge 2 ]
 }}
-if command -v opencode >/dev/null 2>&1; then
+if [ -n "$BREW" ]; then
+  brew_failed() {{ echo "llama-lb: installing opencode with Homebrew failed" >&2; exit 1; }}
+  # The formulas opencode and opencode-v2 conflict. Keep an installed opencode
+  # that is v2 after the upgrade, and replace one that stays on v1.
+  if brew_run list --versions opencode >/dev/null 2>&1; then
+    brew_run upgrade opencode || brew_failed
+    hash -r
+    if ! is_opencode_v2; then
+      brew_run uninstall opencode || brew_failed
+      brew_run install anomalyco/tap/opencode-v2 || brew_failed
+    fi
+  else
+    # This also upgrades an installed formula.
+    brew_run install anomalyco/tap/opencode-v2 || brew_failed
+  fi
+  warn_other_copy
+elif command -v opencode >/dev/null 2>&1; then
   if is_opencode_v2; then
     opencode upgrade </dev/null || curl -fsSL https://opencode.ai/v2/install | bash
   else
@@ -96,7 +113,7 @@ fi
 hash -r
 # The configuration below is the v2 format; a v1 install would not read it.
 if ! is_opencode_v2; then
-  echo "llama-lb: opencode v2 was not installed; install it with https://opencode.ai/v2/install and run this again." >&2
+  echo "llama-lb: opencode v2 was not installed; install it from https://opencode.ai and run this again." >&2
   exit 1
 fi
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' 2>/dev/null; then
@@ -119,6 +136,7 @@ chmod 600 "$config"
 opencode --version </dev/null
 echo {done}
 "#,
+        homebrew = homebrew("opencode"),
         base_url = shell_quote(&setup.base_url),
         default_arg = shell_quote(default.as_deref().unwrap_or("")),
         python = python_merge(&provider, setup.replaces_default()),
@@ -443,7 +461,8 @@ mod tests {
             "#!/bin/sh\nmkdir -p \"$HOME/.opencode/bin\"\ntouch \"$HOME/.opencode/bin/.installer-ran\"\nprintf '#!/bin/sh\\necho \"opencode v2.1.0\"\\n' > \"$HOME/.opencode/bin/opencode\"\nchmod +x \"$HOME/.opencode/bin/opencode\"\n",
         )
         .unwrap();
-        for stub in ["opencode", "curl"] {
+        std::fs::write(bin.join("uname"), "#!/bin/sh\necho Linux\n").unwrap();
+        for stub in ["opencode", "curl", "uname"] {
             std::fs::set_permissions(bin.join(stub), PermissionsExt::from_mode(0o755)).unwrap();
         }
         let script_path = dir.path().join("install.sh");
@@ -470,6 +489,57 @@ mod tests {
             .expect("the v2 config was written");
         assert!(merged.contains("\"llama-lb\""), "{merged}");
         assert!(merged.contains("llb_test"), "{merged}");
+    }
+
+    #[test]
+    fn macos_installs_from_homebrew_only() {
+        const INSTALL: &str = "install anomalyco/tap/opencode-v2\n";
+        // The version of the installed `opencode` formula, and the brew calls it leads to.
+        for (installed, calls) in [
+            ("", INSTALL.to_owned()),
+            ("2.5.1", "upgrade opencode\n".to_owned()),
+            (
+                "1.19.4",
+                format!("upgrade opencode\nuninstall opencode\n{INSTALL}"),
+            ),
+        ] {
+            let mac = crate::install::testing::Mac::new();
+            mac.stub(
+                "brew",
+                &r#"#!/bin/sh
+put() {
+  mkdir -p "$HOME/brew/bin"
+  printf '#!/bin/sh\necho "%s"\n' "$1" > "$HOME/brew/bin/opencode"
+  chmod +x "$HOME/brew/bin/opencode"
+}
+case "$1" in
+  --prefix) echo "$HOME/brew"; exit ;;
+  list) [ -n "@INSTALLED@" ]; exit ;;
+  upgrade) put "@INSTALLED@" ;;
+  uninstall) rm "$HOME/brew/bin/opencode" ;;
+  install) put "opencode v2.7.0" ;;
+esac
+echo "$*" >> "$HOME/brew.log"
+"#
+                .replace("@INSTALLED@", installed),
+            );
+            // A copy of the upstream installer is not used, only reported.
+            mac.stub("opencode", "#!/bin/sh\necho 1.0.0\n");
+            let output = mac.run("bash", &script(&setup()));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{installed:?}: {stderr}");
+            assert!(stderr.contains("another opencode at"), "{stderr}");
+            assert_eq!(mac.read("brew.log"), calls, "{installed:?}");
+            assert!(
+                mac.read(".config/opencode/opencode.jsonc")
+                    .contains("llb_test")
+            );
+        }
+    }
+
+    #[test]
+    fn macos_without_homebrew_is_an_error() {
+        crate::install::testing::Mac::new().refuses_without_brew("bash", &script(&setup()));
     }
 
     #[test]
