@@ -66,6 +66,8 @@ Rejected levels are remembered for an hour, per backend, model, endpoint and set
 
 This works for `reasoning_effort`, `reasoning.effort`, `output_config.effort` and `chat_template_kwargs.reasoning_effort`. When a client sets several of them, all are changed together. It does not count as an attempt for `routing.max_attempts`. If the model accepts no level, the client gets the error for the level it asked for. Levels with other names are passed on and never replaced.
 
+For clients that let people choose, `/v1/models` lists `reasoning_efforts` and `default_reasoning_effort` of a model as they are in the [configuration](configuration.md). They are missing if they are not set. They are only a hint: llama-lb does not check requests against them, and adds no effort to requests without one.
+
 ## Health checks
 
 Every backend is checked with `GET` on its `health_path`, every `health.interval_secs`, and every `health.dead_interval_secs` while it is down. It is up when the answer is a 2xx. With `engine: basalt`, a model must also be loaded. With `engine: strata`, an unloaded model is still eligible because Strata can load it on the next request. If the path does not exist, `/v1/models` is checked instead. With `engine: comfyui`, `/api/system_stats` is checked unless `health_path` is set.

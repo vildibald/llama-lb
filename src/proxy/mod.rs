@@ -100,6 +100,12 @@ fn models(State(app): State<Arc<App>>, headers: &HeaderMap) -> Response {
                     if let Some(capabilities) = &capabilities {
                         entry["capabilities"] = capabilities.clone();
                     }
+                    if !model.reasoning_efforts.is_empty() {
+                        entry["reasoning_efforts"] = json!(model.reasoning_efforts);
+                    }
+                    if let Some(effort) = &model.default_reasoning_effort {
+                        entry["default_reasoning_effort"] = json!(effort);
+                    }
                     entry
                 })
         })
