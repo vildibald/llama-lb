@@ -443,10 +443,11 @@ pub struct Model {
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
     /// Reasoning efforts a client may ask for, e.g. `none`, `low`, `high`, `xhigh`, `max`.
-    /// Empty: setup scripts leave reasoning to the client.
+    /// `/v1/models` lists them. Empty: setup scripts leave reasoning to the client.
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
-    /// The effort setup scripts choose by default; must be in [`Self::reasoning_efforts`].
+    /// The effort clients and setup scripts choose by default, also in `/v1/models`; must be in
+    /// [`Self::reasoning_efforts`].
     #[serde(default)]
     pub default_reasoning_effort: Option<String>,
 }

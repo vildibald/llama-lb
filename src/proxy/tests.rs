@@ -6712,6 +6712,24 @@ async fn lists_the_formats_that_the_enabled_backends_of_a_model_take() {
     assert_eq!(of("model-b"), json!(["openai", "responses"]));
 }
 
+#[tokio::test]
+async fn lists_the_reasoning_efforts_of_a_model() {
+    let server = TestServer::start(|c| {
+        c.models[0].reasoning_efforts = vec!["none".into(), "high".into()];
+        c.models[0].default_reasoning_effort = Some("high".into());
+    })
+    .await;
+    let body: Value = server.get("/v1/models").await.json().await.unwrap();
+    // The second one is an alias of the first.
+    for model in &body["data"].as_array().unwrap()[..2] {
+        assert_eq!(model["reasoning_efforts"], json!(["none", "high"]));
+        assert_eq!(model["default_reasoning_effort"], "high");
+    }
+    let other = body["data"][2].as_object().unwrap();
+    assert!(!other.contains_key("reasoning_efforts"));
+    assert!(!other.contains_key("default_reasoning_effort"));
+}
+
 /// The JSON events of a Responses stream.
 async fn response_events(response: reqwest::Response) -> Vec<Value> {
     assert_eq!(response.status(), StatusCode::OK);

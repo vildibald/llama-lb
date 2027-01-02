@@ -406,6 +406,19 @@
                 "capabilities": {
                   "type": "object",
                   "description": "What an image or video model can do, as reported by Radiance or WanGP, or as it follows from the workflows for ComfyUI. Absent for text models, and until the engine has reported it."
+                },
+                "reasoning_efforts": {
+                  "type": "array",
+                  "description": "Reasoning efforts a client may ask for, from the config. Absent when none are configured.",
+                  "items": {
+                    "type": "string",
+                    "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+                  }
+                },
+                "default_reasoning_effort": {
+                  "type": "string",
+                  "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+                  "description": "The effort clients should choose by default, one of reasoning_efforts. llama-lb does not add it to requests. Absent when none is configured."
                 }
               }
             }
@@ -653,7 +666,7 @@
               "max",
               null
             ],
-            "description": "The effort client setup scripts choose by default; must be in reasoning_efforts."
+            "description": "The effort clients and their setup scripts choose by default; must be in reasoning_efforts."
           }
         }
       },
@@ -1196,7 +1209,7 @@
               "max",
               null
             ],
-            "description": "The effort client setup scripts choose by default; must be in reasoning_efforts."
+            "description": "The effort clients and their setup scripts choose by default; must be in reasoning_efforts."
           }
         }
       },
@@ -1290,7 +1303,7 @@
               "max",
               null
             ],
-            "description": "The effort client setup scripts choose by default; must be in reasoning_efforts."
+            "description": "The effort clients and their setup scripts choose by default; must be in reasoning_efforts."
           }
         }
       },

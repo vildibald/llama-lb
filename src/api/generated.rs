@@ -251,7 +251,7 @@ pub struct Model {
     pub max_output_tokens: Option<i64>,
     /// Reasoning efforts a client may ask for.
     pub reasoning_efforts: Vec<String>,
-    /// The effort client setup scripts choose by default; must be in reasoning_efforts.
+    /// The effort clients and their setup scripts choose by default; must be in reasoning_efforts.
     pub default_reasoning_effort: Option<String>,
 }
 
